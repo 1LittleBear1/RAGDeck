@@ -65,6 +65,7 @@ rag:
     enable_audit_center: false
     enable_vector_ops: false
     enable_governance_alerts: false
+    enable_semantic_cache: true
   thresholds:
     max_retry_count: 3
     retry_backoff_ms: 500
@@ -113,7 +114,7 @@ Embedding:
   Region: "${EMBEDDING_REGION}"
   Timeout: 30s
   RetryTimes: 3
-  Dimensions: 2048
+  Dimensions: 1024  # BGE 模型实际输出 1024 维，非 OpenAI 模型不传 dimensions 参数
   BatchSize: 10
   User: ""
 

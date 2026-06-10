@@ -2,14 +2,38 @@ package retrieval
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"interview-agents/pkg/cache"
+	"log"
 	"time"
 
 	milvusRetriever "github.com/cloudwego/eino-ext/components/retriever/milvus"
 	"github.com/cloudwego/eino/schema"
 	milvusClient "github.com/milvus-io/milvus-sdk-go/v2/client"
 	"github.com/milvus-io/milvus-sdk-go/v2/entity"
+	"github.com/prometheus/client_golang/prometheus"
 )
+
+// CacheHit 缓存命中次数
+var CacheHit = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "rag_cache_hit_total",
+		Help: "Total number of semantic cache hits",
+	},
+)
+
+// CacheMiss 缓存未命中次数
+var CacheMiss = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "rag_cache_miss_total",
+		Help: "Total number of semantic cache misses",
+	},
+)
+
+func init() {
+	prometheus.MustRegister(CacheHit, CacheMiss)
+}
 
 const DenseRetrieverVersion = "phase1-dense-v1"
 
@@ -102,7 +126,7 @@ func SearchWithExpr(
 	expr string,
 	opts *RetrieveOptions,
 ) ([]*schema.Document, error) {
-	result, err := SearchWithExprAndMetrics(ctx, client, config, query, expr, opts)
+	result, err := SearchWithExprAndMetrics(ctx, client, config, query, expr, opts, nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +140,8 @@ func SearchWithExprAndMetrics(
 	query string,
 	expr string,
 	opts *RetrieveOptions,
+	semanticCache *cache.SemanticCache,
+	kbID string,
 ) (*SearchResult, error) {
 	embedder := config.Embedding
 	if embedder == nil {
@@ -130,6 +156,29 @@ func SearchWithExprAndMetrics(
 	}
 	if len(vectors) == 0 {
 		return nil, fmt.Errorf("empty embedding result")
+	}
+
+	// ★ 语义缓存：查缓存
+	if semanticCache != nil && kbID != "" {
+		cached, hit, cacheErr := semanticCache.Get(ctx, kbID, vectors[0])
+		if cacheErr == nil && hit {
+			// 命中缓存，直接返回
+			var documents []*schema.Document
+			if jsonErr := json.Unmarshal(cached.Results, &documents); jsonErr == nil {
+				CacheHit.Inc()
+				return &SearchResult{
+					Documents: documents,
+					Metrics: SearchMetrics{
+						EmbeddingMs:       embeddingMs,
+						Strategy:          "cache",
+						RetrieverVersion:  DenseRetrieverVersion,
+						DenseHits:         len(documents),
+						DenseContribution: len(documents),
+					},
+				}, nil
+			}
+		}
+		CacheMiss.Inc()
 	}
 
 	queryVector := make([]float32, len(vectors[0]))
@@ -230,6 +279,15 @@ func SearchWithExprAndMetrics(
 		}
 	}
 	postprocessMs := time.Since(postprocessStart).Milliseconds()
+
+	// ★ 语义缓存：写入缓存（异步，不阻塞返回）
+	if semanticCache != nil && kbID != "" && len(documents) > 0 {
+		go func() {
+			if setErr := semanticCache.Set(context.Background(), kbID, query, vectors[0], documents); setErr != nil {
+				log.Printf("[SemanticCache] async Set failed: %v", setErr)
+			}
+		}()
+	}
 
 	return &SearchResult{
 		Documents: documents,

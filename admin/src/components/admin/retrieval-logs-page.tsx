@@ -189,6 +189,15 @@ export function RetrievalLogsPage() {
         render: (value: number) => `${value ?? 0} ms`,
       },
       {
+        title: 'Cache',
+        dataIndex: 'semantic_cache_hit',
+        key: 'semantic_cache_hit',
+        width: 80,
+        render: (value: boolean) => value
+          ? <Tag color="green">命中</Tag>
+          : <Tag color="default">未命中</Tag>,
+      },
+      {
         title: 'Status',
         dataIndex: 'result_status',
         key: 'result_status',

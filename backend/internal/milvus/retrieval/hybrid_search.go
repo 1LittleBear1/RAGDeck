@@ -2,8 +2,10 @@ package retrieval
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"interview-agents/internal/observability/metrics"
+	"interview-agents/pkg/cache"
 )
 
 const (
@@ -61,6 +64,7 @@ type HybridRetriever struct {
 	parentChild     *parentChildPostProcessor
 	citationChecker *CitationConsistencyChecker
 	config          *HybridRetrieverConfig
+	semanticCache   *cache.SemanticCache
 }
 
 type HybridRetrieverConfig struct {
@@ -190,7 +194,50 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 		req.ReleaseID = strings.TrimSpace(opts.ReleaseID)
 	}
 
-	return h.SearchWithRequestAndMetrics(ctx, req)
+	// ★ 语义缓存：先 Embedding 再查缓存
+	var queryVectors []float64 // 保存向量，后面写缓存复用，避免重复 Embedding
+	if h.semanticCache != nil && opts.ActiveGlobalKBID > 0 {
+		embedder := h.retriever.config.Embedding
+		if embedder != nil {
+			vectors, embedErr := embedder.EmbedStrings(ctx, []string{query})
+			if embedErr == nil && len(vectors) > 0 {
+				queryVectors = vectors[0]
+				kbIDStr := strconv.FormatUint(opts.ActiveGlobalKBID, 10)
+				cached, hit, cacheErr := h.semanticCache.Get(ctx, kbIDStr, vectors[0])
+				if cacheErr == nil && hit {
+					var documents []*schema.Document
+					if jsonErr := json.Unmarshal(cached.Results, &documents); jsonErr == nil {
+						CacheHit.Inc()
+						return &SearchResult{
+							Documents: documents,
+							Metrics: SearchMetrics{
+								EmbeddingMs:       0,
+								Strategy:          "cache",
+								RetrieverVersion:  HybridRetrieverVersion,
+								DenseHits:         len(documents),
+								DenseContribution: len(documents),
+							},
+						}, nil
+					}
+				}
+				CacheMiss.Inc()
+			}
+		}
+	}
+
+	result, err := h.SearchWithRequestAndMetrics(ctx, req)
+
+	// ★ 语义缓存：异步写缓存（复用上面算好的 queryVectors，不再重复 Embedding）
+	if h.semanticCache != nil && opts.ActiveGlobalKBID > 0 && err == nil && len(result.Documents) > 0 && len(queryVectors) > 0 {
+		go func() {
+			kbIDStr := strconv.FormatUint(opts.ActiveGlobalKBID, 10)
+			if setErr := h.semanticCache.Set(context.Background(), kbIDStr, query, queryVectors, result.Documents); setErr != nil {
+				log.Printf("[SemanticCache] async Set failed: %v", setErr)
+			}
+		}()
+	}
+
+	return result, err
 }
 
 func (h *HybridRetriever) SearchWithRequest(ctx context.Context, req *HybridSearchRequest) ([]*schema.Document, error) {
@@ -594,6 +641,11 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	result.Metrics.ParentFillFallback = parentFillStats.FallbackCount
 	result.Metrics.ParentFillTokens = parentFillStats.FilledTokens
 	return result, nil
+}
+
+// SetSemanticCache 设置语义缓存实例，传 nil 可禁用
+func (h *HybridRetriever) SetSemanticCache(sc *cache.SemanticCache) {
+	h.semanticCache = sc
 }
 
 func (h *HybridRetriever) buildHybridResultMetrics(

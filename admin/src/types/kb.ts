@@ -122,6 +122,7 @@ export interface KBRetrieveLog {
   sparse_hits: number;
   dense_contribution: number;
   sparse_contribution: number;
+  semantic_cache_hit: boolean;
   result_status: RetrieveResultStatus;
   error_code?: string;
   error_msg?: string;

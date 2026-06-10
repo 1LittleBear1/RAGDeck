@@ -149,6 +149,7 @@ type citationCheckResponse struct {
 type retrieveResponse struct {
 	RequestID          string                 `json:"request_id"`
 	Items              []retrieveItem         `json:"items"`
+	Strategy           string                 `json:"strategy"`
 	EvidenceGateResult string                 `json:"evidence_gate_result,omitempty"`
 	CitationCheck      *citationCheckResponse `json:"citation_check,omitempty"`
 	Refusal            *refusalPayload        `json:"refusal,omitempty"`
@@ -1035,7 +1036,10 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	if searchResult == nil {
 		searchResult = &retrieval.SearchResult{}
 	}
-	searchResult.Metrics.Strategy = releaseDecision.Strategy
+	// 保留语义缓存的 strategy 标识，避免被 releaseDecision 覆盖
+	if searchResult.Metrics.Strategy != "cache" {
+		searchResult.Metrics.Strategy = releaseDecision.Strategy
+	}
 	searchResult.Metrics.ReleaseStage = releaseDecision.Stage
 	searchResult.Metrics.ReleaseReason = releaseDecision.Reason
 	searchResult.Metrics.QueryType = queryType
@@ -1122,6 +1126,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			SparseHits:             searchResult.Metrics.SparseHits,
 			DenseContribution:      searchResult.Metrics.DenseContribution,
 			SparseContribution:     searchResult.Metrics.SparseContribution,
+			SemanticCacheHit:       searchResult.Metrics.Strategy == "cache",
 			DurationMs:             durationMs,
 			TimeoutMs:              retrieveTimeout.Milliseconds(),
 		}
@@ -1276,6 +1281,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		SparseHits:             searchMetrics.SparseHits,
 		DenseContribution:      searchMetrics.DenseContribution,
 		SparseContribution:     searchMetrics.SparseContribution,
+		SemanticCacheHit:       searchMetrics.Strategy == "cache",
 		EvidenceGateResult:     searchMetrics.EvidenceGateResult,
 		RefusalReason:          searchMetrics.RefusalReason,
 		CitationSupported:      searchMetrics.CitationSupported,
@@ -1363,6 +1369,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, retrieveResponse{
 		RequestID:          requestID,
 		Items:              items,
+		Strategy:           searchMetrics.Strategy,
 		EvidenceGateResult: searchMetrics.EvidenceGateResult,
 		CitationCheck:      citationCheck,
 		Refusal:            refusal,

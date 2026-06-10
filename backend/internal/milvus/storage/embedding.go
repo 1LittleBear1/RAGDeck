@@ -105,8 +105,10 @@ func newOpenAIEmbedder(ctx context.Context, cfg *config.EmbeddingConfig) (embedd
 		return nil, fmt.Errorf("openai provider requires APIKey")
 	}
 
+	// Dimensions 参数仅 OpenAI 原生 API 支持，SiliconFlow 等兼容服务不接受该参数
 	var dimensions *int
-	if cfg.Dimensions > 0 {
+	isNativeOpenAI := strings.Contains(cfg.BaseURL, "api.openai.com")
+	if isNativeOpenAI && cfg.Dimensions > 0 {
 		dimensions = &cfg.Dimensions
 	}
 

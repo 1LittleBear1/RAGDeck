@@ -16,6 +16,8 @@ import (
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/milvus/splitter"
 	"interview-agents/internal/milvus/storage"
+	"interview-agents/internal/repository"
+	"interview-agents/pkg/cache"
 )
 
 // MilvusManager Milvus服务管理器，负责初始化和管理所有Milvus相关服务
@@ -216,6 +218,27 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 	}
 	manager.HybridRetriever = hybridRetriever
 	log.Println("Hybrid Retriever Service initialized")
+
+	// 7. 初始化语义缓存（Semantic Cache）
+	if cfg.RAG.FeatureFlags.EnableSemanticCache {
+		log.Println("Initializing Semantic Cache...")
+		rdb := repository.GetRedis()
+		if rdb == nil {
+			log.Println("WARNING: Semantic Cache enabled but Redis is not available, skipping")
+		} else {
+			// 默认参数：阈值 0.95，TTL 24 小时
+			semanticCache := cache.NewSemanticCache(
+				rdb,
+				resolvedDim,
+				0.8,
+				24*time.Hour,
+				true,
+			)
+			retrieverService.SetSemanticCache(semanticCache)
+			hybridRetriever.SetSemanticCache(semanticCache)
+			log.Printf("Semantic Cache initialized: Dim=%d, SimilarityThreshold=0.95, TTL=24h", resolvedDim)
+		}
+	}
 
 	// 保存到全局变量
 	globalManager = manager

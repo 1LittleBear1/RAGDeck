@@ -1,4 +1,4 @@
-﻿package config
+package config
 
 import (
 	"bytes"
@@ -43,17 +43,17 @@ type Config struct {
 	Feishu           FeishuConfig       `yaml:"feishu"`       // 椋炰功閰嶇疆
 	Email            EmailConfig        `yaml:"email"`        // 閭欢閰嶇疆
 	RateLimit        LLMRateLimitConfig `yaml:"rate_limit"`   // LLM API 闄愭祦閰嶇疆
-	Payment          PaymentConfig      `yaml:"payment"`      
+	Payment          PaymentConfig      `yaml:"payment"`
 	RAGPlatform      RAGPlatformConfig  `yaml:"rag_platform"` // RAG Platform client config
 	ConfigVersion    string             `yaml:"-"`
 }
 
 // RAGPlatformConfig RAG Platform client config
 type RAGPlatformConfig struct {
-	Enabled      bool     `yaml:"enabled"`       // enable RAG Platform calls
-	BaseURL      string   `yaml:"base_url"`      // RAG Platform address
-	APIKey       string   `yaml:"api_key"`       // API Key
-	AppID        string   `yaml:"app_id"`        // client app ID
+	Enabled      bool     `yaml:"enabled"`        // enable RAG Platform calls
+	BaseURL      string   `yaml:"base_url"`       // RAG Platform address
+	APIKey       string   `yaml:"api_key"`        // API Key
+	AppID        string   `yaml:"app_id"`         // client app ID
 	DefaultKBIDs []uint64 `yaml:"default_kb_ids"` // default knowledge base IDs
 }
 
@@ -266,6 +266,7 @@ type RAGFeatureFlags struct {
 	EnableAuditCenter           bool `yaml:"enable_audit_center"`
 	EnableVectorOps             bool `yaml:"enable_vector_ops"`
 	EnableGovernanceAlerts      bool `yaml:"enable_governance_alerts"`
+	EnableSemanticCache         bool `yaml:"enable_semantic_cache"`
 }
 
 func (f RAGFeatureFlags) Phase3StrategyFlags() map[string]bool {
