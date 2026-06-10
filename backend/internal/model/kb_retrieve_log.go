@@ -90,6 +90,8 @@ type (
 		DenseContribution      int                  `json:"dense_contribution"`
 		SparseContribution     int                  `json:"sparse_contribution"`
 		SemanticCacheHit       bool                 `json:"semantic_cache_hit" gorm:"default:false"`
+		CacheMaxSimilarity     string               `json:"cache_max_similarity" gorm:"size:20"`
+		CacheBestMatchQuery    string               `json:"cache_best_match_query" gorm:"size:2000"`
 		ResultStatus           RetrieveResultStatus `json:"result_status" gorm:"size:20;not null;default:'success';index"`
 		ErrorCode              string               `json:"error_code" gorm:"size:64"`
 		ErrorMsg               string               `json:"error_msg" gorm:"size:1000"`

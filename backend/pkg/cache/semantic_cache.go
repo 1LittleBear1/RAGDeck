@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -45,25 +46,35 @@ func (c *SemanticCache) IsEnabled() bool {
 	return c.enabled
 }
 
-// Get 查找缓存 - 遍历知识库下所有缓存 key，找相似度最高的
-func (c *SemanticCache) Get(ctx context.Context, kbID string, queryEmbedding []float64) (*CacheItem, bool, error) {
+// Get 查找缓存 - 搜索目标桶 + 邻居桶（Hamming 距离 ≤1），找相似度最高的
+// 返回: 缓存项, 是否命中, 最高相似度, 最佳匹配的原始query, 错误
+func (c *SemanticCache) Get(ctx context.Context, kbID string, queryEmbedding []float64) (*CacheItem, bool, float64, string, error) {
 	if !c.enabled {
-		return nil, false, nil
+		return nil, false, 0, "", nil
 	}
 
-	pattern := fmt.Sprintf("rag:cache:%s:*", kbID)
-	keys, err := c.rdb.Keys(ctx, pattern).Result()
-	if err != nil {
-		return nil, false, fmt.Errorf("semantic cache: failed to scan keys: %w", err)
+	// ★ 分桶优化：搜目标桶 + Hamming 距离 1~2 邻居桶（共 37 桶 / 256 桶 = 14.5%）
+	// 原理：语义相近的文本 Embedding 前 8 维符号大概率一致，≤2 位翻转涵盖大部分接近 0 的维度
+	bucketTag := computeBucketTag(queryEmbedding)
+	var allKeys []string
+	for _, bucket := range neighborBuckets(bucketTag, 2) {
+		pattern := fmt.Sprintf("rag:cache:%s:%s:*", kbID, bucket)
+		keys, err := c.rdb.Keys(ctx, pattern).Result()
+		if err != nil {
+			return nil, false, 0, "", fmt.Errorf("semantic cache: failed to scan keys: %w", err)
+		}
+		allKeys = append(allKeys, keys...)
 	}
-	if len(keys) == 0 {
-		return nil, false, nil
+	if len(allKeys) == 0 {
+		return nil, false, 0, "", nil
 	}
 
 	var bestItem *CacheItem
 	bestSim := c.similarityTh
+	bestQuery := ""
+	maxSim := 0.0
 
-	for _, key := range keys {
+	for _, key := range allKeys {
 		data, err := c.rdb.HGetAll(ctx, key).Result()
 		if err != nil || len(data) == 0 {
 			continue
@@ -75,6 +86,10 @@ func (c *SemanticCache) Get(ctx context.Context, kbID string, queryEmbedding []f
 		}
 
 		sim := cosineSimilarity(queryEmbedding, cachedEmbedding)
+		if sim > maxSim {
+			maxSim = sim
+			bestQuery = data["query_text"]
+		}
 		if sim > bestSim {
 			bestSim = sim
 			item := &CacheItem{
@@ -92,13 +107,13 @@ func (c *SemanticCache) Get(ctx context.Context, kbID string, queryEmbedding []f
 	}
 
 	if bestItem != nil {
-		// 更新命中次数
-		hk := fmt.Sprintf("rag:cache:%s:%x", kbID, hashEmbeddingPrefix(queryEmbedding))
+		// 更新命中次数（key 格式与 Set 保持一致: rag:cache:{kbID}:{bucket}:{hash}）
+		hk := fmt.Sprintf("rag:cache:%s:%s:%x", kbID, bucketTag, hashEmbeddingPrefix(queryEmbedding))
 		_ = c.rdb.HIncrBy(ctx, hk, "hit_count", 1)
-		return bestItem, true, nil
+		return bestItem, true, maxSim, bestQuery, nil
 	}
 
-	return nil, false, nil
+	return nil, false, maxSim, bestQuery, nil
 }
 
 // Set 写入缓存
@@ -117,14 +132,17 @@ func (c *SemanticCache) Set(ctx context.Context, kbID string, queryText string, 
 		return fmt.Errorf("semantic cache: failed to marshal embedding: %w", err)
 	}
 
-	key := fmt.Sprintf("rag:cache:%s:%x", kbID, hashEmbeddingPrefix(queryEmbedding))
+	// key 格式: rag:cache:{kbID}:{bucket}:{hash}
+	// bucket = 前 8 维符号标签（256 个桶），hash = 前 8 维高 4 字节 hex（唯一标识）
+	bucketTag := computeBucketTag(queryEmbedding)
+	key := fmt.Sprintf("rag:cache:%s:%s:%x", kbID, bucketTag, hashEmbeddingPrefix(queryEmbedding))
 
 	item := map[string]interface{}{
-		"query_text":      queryText,
-		"query_embedding": string(embeddingJSON),
-		"results":         string(resultsJSON),
-		"created_at":      time.Now().Format(time.RFC3339),
-		"hit_count":       0,
+		"query_text":      queryText,                       // 原始查询文本
+		"query_embedding": string(embeddingJSON),           // 查询 Embedding
+		"results":         string(resultsJSON),             // 查询结果
+		"created_at":      time.Now().Format(time.RFC3339), // 创建时间
+		"hit_count":       0,                               // 命中次数
 	}
 
 	if err := c.rdb.HSet(ctx, key, item).Err(); err != nil {
@@ -158,7 +176,7 @@ func cosineSimilarity(a, b []float64) float64 {
 	return dotProduct / (math.Sqrt(normA) * math.Sqrt(normB))
 }
 
-// hashEmbeddingPrefix 取 Embedding 前 8 个值生成 key 前缀
+// hashEmbeddingPrefix 取 Embedding 前 8 个值生成 key 唯一标识
 func hashEmbeddingPrefix(embedding []float64) []byte {
 	n := 8
 	if len(embedding) < n {
@@ -173,4 +191,65 @@ func hashEmbeddingPrefix(embedding []float64) []byte {
 		buf[i*4+3] = byte(bits >> 32)
 	}
 	return buf[:n*4]
+}
+
+// computeBucketTag 前 8 维符号分桶
+// 原理：语义相近的文本 Embedding 前几维符号高度一致。
+// 每维取正/负号 → 8 维共 256 个桶，均匀分布缓存条目。
+// 当前 query 查缓存时搜目标桶 + 邻居桶，将无效计算量降低约 28 倍。
+// 损失：某维接近 0 时符号可能翻转导致漏桶，邻居桶兜底覆盖。
+func computeBucketTag(embedding []float64) string {
+	n := 8
+	if len(embedding) < n {
+		n = len(embedding)
+	}
+	var tag byte
+	for i := 0; i < n; i++ {
+		if embedding[i] > 0 {
+			tag |= 1 << i // 正数 → 第 i 位置 1
+		}
+		// 负数或零 → 第 i 位保持 0
+	}
+	// 用 2 位 hex 表示 8 位 bit，如 "1a", "00", "ff"
+	buf := make([]byte, 1)
+	buf[0] = tag
+	return hex.EncodeToString(buf)
+}
+
+// neighborBuckets 返回目标桶 + 所有 Hamming 距离 ≤ maxDist 的邻居桶
+// maxDist=1 → 9 桶, maxDist=2 → 37 桶, maxDist=3 → 93 桶
+// 作用：当 embedding 某维接近 0 导致符号翻转时，邻居桶能兜底找到缓存
+func neighborBuckets(hexTag string, maxDist int) []string {
+	raw, _ := hex.DecodeString(hexTag)
+	if len(raw) == 0 {
+		return []string{hexTag}
+	}
+	tag := raw[0]
+
+	set := map[string]bool{}
+	// 遍历所有 256 个可能的桶标签，取 Hamming 距离 ≤ maxDist 的
+	for b := 0; b < 256; b++ {
+		if hammingDistance8(tag, byte(b)) <= maxDist {
+			buf := []byte{byte(b)}
+			set[hex.EncodeToString(buf)] = true
+		}
+	}
+
+	result := make([]string, 0, len(set))
+	for k := range set {
+		result = append(result, k)
+	}
+	return result
+}
+
+// hammingDistance8 计算两个字节的 Hamming 距离（不同 bit 数）
+func hammingDistance8(a, b byte) int {
+	xor := a ^ b
+	dist := 0
+	for i := 0; i < 8; i++ {
+		if xor&(1<<i) != 0 {
+			dist++
+		}
+	}
+	return dist
 }

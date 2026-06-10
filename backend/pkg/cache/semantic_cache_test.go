@@ -72,7 +72,7 @@ func TestSemanticCache_SetAndGet_Hit(t *testing.T) {
 	assert.NoError(t, err)
 
 	// 查找缓存 - 相同 Embedding 应该命中
-	item, hit, err := cache.Get(ctx, kbID, embedding)
+	item, hit, _, _, err := cache.Get(ctx, kbID, embedding)
 	assert.NoError(t, err)
 	assert.True(t, hit)
 	assert.Equal(t, queryText, item.QueryText)
@@ -100,7 +100,7 @@ func TestSemanticCache_Get_Miss_DifferentEmbedding(t *testing.T) {
 	assert.NoError(t, err)
 
 	// 查找一个完全不同的 embedding - 应该 miss
-	_, hit, err := cache.Get(ctx, kbID, []float64{0.9, 0.8, 0.7})
+	_, hit, _, _, err := cache.Get(ctx, kbID, []float64{0.9, 0.8, 0.7})
 	assert.NoError(t, err)
 	assert.False(t, hit)
 }
@@ -116,7 +116,7 @@ func TestSemanticCache_Get_Disabled(t *testing.T) {
 	ctx := context.Background()
 
 	// 禁用的缓存 Get 应返回 nil, false
-	_, hit, err := cache.Get(ctx, "kb-001", []float64{0.1, 0.2, 0.3})
+	_, hit, _, _, err := cache.Get(ctx, "kb-001", []float64{0.1, 0.2, 0.3})
 	assert.NoError(t, err)
 	assert.False(t, hit)
 
@@ -136,7 +136,7 @@ func TestSemanticCache_Get_EmptyKeySpace(t *testing.T) {
 	ctx := context.Background()
 
 	// 空 Redis 查找应返回 miss
-	_, hit, err := cache.Get(ctx, "kb-empty", []float64{0.1, 0.2, 0.3})
+	_, hit, _, _, err := cache.Get(ctx, "kb-empty", []float64{0.1, 0.2, 0.3})
 	assert.NoError(t, err)
 	assert.False(t, hit)
 }

@@ -196,6 +196,8 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 
 	// ★ 语义缓存：先 Embedding 再查缓存
 	var queryVectors []float64 // 保存向量，后面写缓存复用，避免重复 Embedding
+	var cacheMaxSim float64
+	var cacheBestQuery string
 	if h.semanticCache != nil && opts.ActiveGlobalKBID > 0 {
 		embedder := h.retriever.config.Embedding
 		if embedder != nil {
@@ -203,7 +205,9 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 			if embedErr == nil && len(vectors) > 0 {
 				queryVectors = vectors[0]
 				kbIDStr := strconv.FormatUint(opts.ActiveGlobalKBID, 10)
-				cached, hit, cacheErr := h.semanticCache.Get(ctx, kbIDStr, vectors[0])
+				cached, hit, maxSim, bestQuery, cacheErr := h.semanticCache.Get(ctx, kbIDStr, vectors[0])
+				cacheMaxSim = maxSim
+				cacheBestQuery = bestQuery
 				if cacheErr == nil && hit {
 					var documents []*schema.Document
 					if jsonErr := json.Unmarshal(cached.Results, &documents); jsonErr == nil {
@@ -211,11 +215,13 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 						return &SearchResult{
 							Documents: documents,
 							Metrics: SearchMetrics{
-								EmbeddingMs:       0,
-								Strategy:          "cache",
-								RetrieverVersion:  HybridRetrieverVersion,
-								DenseHits:         len(documents),
-								DenseContribution: len(documents),
+								EmbeddingMs:         0,
+								Strategy:            "cache",
+								RetrieverVersion:    HybridRetrieverVersion,
+								DenseHits:           len(documents),
+								DenseContribution:   len(documents),
+								CacheMaxSimilarity:  maxSim,
+								CacheBestMatchQuery: bestQuery,
 							},
 						}, nil
 					}
@@ -226,6 +232,10 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 	}
 
 	result, err := h.SearchWithRequestAndMetrics(ctx, req)
+	if err == nil && result != nil && (cacheMaxSim > 0 || cacheBestQuery != "") {
+		result.Metrics.CacheMaxSimilarity = cacheMaxSim
+		result.Metrics.CacheBestMatchQuery = cacheBestQuery
+	}
 
 	// ★ 语义缓存：异步写缓存（复用上面算好的 queryVectors，不再重复 Embedding）
 	if h.semanticCache != nil && opts.ActiveGlobalKBID > 0 && err == nil && len(result.Documents) > 0 && len(queryVectors) > 0 {

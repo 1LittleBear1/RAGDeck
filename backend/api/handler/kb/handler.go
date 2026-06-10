@@ -1127,6 +1127,8 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			DenseContribution:      searchResult.Metrics.DenseContribution,
 			SparseContribution:     searchResult.Metrics.SparseContribution,
 			SemanticCacheHit:       searchResult.Metrics.Strategy == "cache",
+			CacheMaxSimilarity:     formatSimilarity(searchResult.Metrics.CacheMaxSimilarity),
+			CacheBestMatchQuery:    searchResult.Metrics.CacheBestMatchQuery,
 			DurationMs:             durationMs,
 			TimeoutMs:              retrieveTimeout.Milliseconds(),
 		}
@@ -1282,6 +1284,8 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		DenseContribution:      searchMetrics.DenseContribution,
 		SparseContribution:     searchMetrics.SparseContribution,
 		SemanticCacheHit:       searchMetrics.Strategy == "cache",
+		CacheMaxSimilarity:     formatSimilarity(searchMetrics.CacheMaxSimilarity),
+		CacheBestMatchQuery:    searchMetrics.CacheBestMatchQuery,
 		EvidenceGateResult:     searchMetrics.EvidenceGateResult,
 		RefusalReason:          searchMetrics.RefusalReason,
 		CitationSupported:      searchMetrics.CitationSupported,
@@ -2465,6 +2469,14 @@ func formatKBIDs(ids []uint64) string {
 		parts[i] = strconv.FormatUint(id, 10)
 	}
 	return strings.Join(parts, ",")
+}
+
+// formatSimilarity 格式化余弦相似度，保留 4 位小数或返回 "-"
+func formatSimilarity(sim float64) string {
+	if sim <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.4f", sim)
 }
 
 func annotateRetrieveDocs(docs []*schema.Document, collection, retrieverVersion string, useHybrid bool) {

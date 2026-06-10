@@ -448,6 +448,30 @@ export function RetrievalLogsPage() {
               <Descriptions.Item label="Duration">{renderField(detail.duration_ms)} ms</Descriptions.Item>
             </Descriptions>
 
+            <Descriptions title="语义缓存" column={1} size="small" bordered>
+              <Descriptions.Item label="状态">
+                {detail.semantic_cache_hit ? (
+                  <Tag color="green">命中</Tag>
+                ) : (
+                  <Tag color="default">未命中</Tag>
+                )}
+              </Descriptions.Item>
+              <Descriptions.Item label="余弦相似度">
+                {detail.cache_max_similarity && detail.cache_max_similarity !== '-' ? (
+                  <Tag color="blue">{detail.cache_max_similarity}</Tag>
+                ) : (
+                  <Tag color="default">-</Tag>
+                )}
+              </Descriptions.Item>
+              <Descriptions.Item label="最匹配 Query">
+                {detail.cache_best_match_query ? (
+                  <Text code>{detail.cache_best_match_query}</Text>
+                ) : (
+                  <Tag color="default">无</Tag>
+                )}
+              </Descriptions.Item>
+            </Descriptions>
+
             <Descriptions title="结果与路由" column={1} size="small" bordered>
               <Descriptions.Item label="Routes">{renderField(detail.routes)}</Descriptions.Item>
               <Descriptions.Item label="Collection">{renderField(detail.collection)}</Descriptions.Item>

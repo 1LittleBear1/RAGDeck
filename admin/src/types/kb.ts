@@ -123,6 +123,8 @@ export interface KBRetrieveLog {
   dense_contribution: number;
   sparse_contribution: number;
   semantic_cache_hit: boolean;
+  cache_max_similarity: string;
+  cache_best_match_query: string;
   result_status: RetrieveResultStatus;
   error_code?: string;
   error_msg?: string;

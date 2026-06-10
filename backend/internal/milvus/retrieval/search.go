@@ -71,6 +71,8 @@ type SearchMetrics struct {
 	SparseHits             int
 	DenseContribution      int
 	SparseContribution     int
+	CacheMaxSimilarity     float64 // 最接近的余弦相似度
+	CacheBestMatchQuery    string  // 最接近的缓存 query 文本
 	TopKPolicyVersion      string
 	ScoreDistribution      string
 	RerankGap              float64
@@ -159,8 +161,12 @@ func SearchWithExprAndMetrics(
 	}
 
 	// ★ 语义缓存：查缓存
+	var cacheMaxSim float64
+	var cacheBestQuery string
 	if semanticCache != nil && kbID != "" {
-		cached, hit, cacheErr := semanticCache.Get(ctx, kbID, vectors[0])
+		cached, hit, maxSim, bestQuery, cacheErr := semanticCache.Get(ctx, kbID, vectors[0])
+		cacheMaxSim = maxSim
+		cacheBestQuery = bestQuery
 		if cacheErr == nil && hit {
 			// 命中缓存，直接返回
 			var documents []*schema.Document
@@ -169,11 +175,13 @@ func SearchWithExprAndMetrics(
 				return &SearchResult{
 					Documents: documents,
 					Metrics: SearchMetrics{
-						EmbeddingMs:       embeddingMs,
-						Strategy:          "cache",
-						RetrieverVersion:  DenseRetrieverVersion,
-						DenseHits:         len(documents),
-						DenseContribution: len(documents),
+						EmbeddingMs:         embeddingMs,
+						Strategy:            "cache",
+						RetrieverVersion:    DenseRetrieverVersion,
+						DenseHits:           len(documents),
+						DenseContribution:   len(documents),
+						CacheMaxSimilarity:  maxSim,
+						CacheBestMatchQuery: bestQuery,
 					},
 				}, nil
 			}
@@ -292,17 +300,19 @@ func SearchWithExprAndMetrics(
 	return &SearchResult{
 		Documents: documents,
 		Metrics: SearchMetrics{
-			EmbeddingMs:       embeddingMs,
-			SearchMs:          searchMs,
-			PostprocessMs:     postprocessMs,
-			HitCount:          rawHitCount,
-			TruncatedCount:    rawHitCount - len(documents),
-			CandidateTopK:     topK,
-			FinalTopK:         len(documents),
-			Strategy:          "phase1",
-			RetrieverVersion:  DenseRetrieverVersion,
-			DenseHits:         len(documents),
-			DenseContribution: len(documents),
+			EmbeddingMs:         embeddingMs,
+			SearchMs:            searchMs,
+			PostprocessMs:       postprocessMs,
+			HitCount:            rawHitCount,
+			TruncatedCount:      rawHitCount - len(documents),
+			CandidateTopK:       topK,
+			FinalTopK:           len(documents),
+			Strategy:            "phase1",
+			RetrieverVersion:    DenseRetrieverVersion,
+			DenseHits:           len(documents),
+			DenseContribution:   len(documents),
+			CacheMaxSimilarity:  cacheMaxSim,
+			CacheBestMatchQuery: cacheBestQuery,
 		},
 	}, nil
 }
