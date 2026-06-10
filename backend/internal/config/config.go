@@ -43,17 +43,17 @@ type Config struct {
 	Feishu           FeishuConfig       `yaml:"feishu"`       // 椋炰功閰嶇疆
 	Email            EmailConfig        `yaml:"email"`        // 閭欢閰嶇疆
 	RateLimit        LLMRateLimitConfig `yaml:"rate_limit"`   // LLM API 闄愭祦閰嶇疆
-	Payment          PaymentConfig      `yaml:"payment"`      
+	Payment          PaymentConfig      `yaml:"payment"`
 	RAGPlatform      RAGPlatformConfig  `yaml:"rag_platform"` // RAG Platform client config
 	ConfigVersion    string             `yaml:"-"`
 }
 
 // RAGPlatformConfig RAG Platform client config
 type RAGPlatformConfig struct {
-	Enabled      bool     `yaml:"enabled"`       // enable RAG Platform calls
-	BaseURL      string   `yaml:"base_url"`      // RAG Platform address
-	APIKey       string   `yaml:"api_key"`       // API Key
-	AppID        string   `yaml:"app_id"`        // client app ID
+	Enabled      bool     `yaml:"enabled"`        // enable RAG Platform calls
+	BaseURL      string   `yaml:"base_url"`       // RAG Platform address
+	APIKey       string   `yaml:"api_key"`        // API Key
+	AppID        string   `yaml:"app_id"`         // client app ID
 	DefaultKBIDs []uint64 `yaml:"default_kb_ids"` // default knowledge base IDs
 }
 
@@ -372,6 +372,10 @@ type RAGThresholds struct {
 type RAGPhase2Config struct {
 	HybridDenseWeight    float64 `yaml:"hybrid_dense_weight"`
 	HybridSparseWeight   float64 `yaml:"hybrid_sparse_weight"`
+	FusionStrategy       string  `yaml:"fusion_strategy"`
+	RRFK                 int     `yaml:"rrf_k"`
+	RRFDenseWeight       float64 `yaml:"rrf_dense_weight"`
+	RRFSparseWeight      float64 `yaml:"rrf_sparse_weight"`
 	CandidateTopK        int     `yaml:"candidate_topk"`
 	MinTopK              int     `yaml:"min_topk"`
 	MaxTopK              int     `yaml:"max_topk"`
@@ -696,6 +700,18 @@ func (c *Config) applyRAGDefaults() {
 	}
 	if c.RAG.Phase2.HybridSparseWeight <= 0 {
 		c.RAG.Phase2.HybridSparseWeight = 0.3
+	}
+	if strings.TrimSpace(c.RAG.Phase2.FusionStrategy) == "" {
+		c.RAG.Phase2.FusionStrategy = "minmax_v1"
+	}
+	if c.RAG.Phase2.RRFK <= 0 {
+		c.RAG.Phase2.RRFK = 60
+	}
+	if c.RAG.Phase2.RRFDenseWeight <= 0 {
+		c.RAG.Phase2.RRFDenseWeight = 1.0
+	}
+	if c.RAG.Phase2.RRFSparseWeight <= 0 {
+		c.RAG.Phase2.RRFSparseWeight = 1.0
 	}
 	if c.RAG.Phase2.CandidateTopK <= 0 {
 		c.RAG.Phase2.CandidateTopK = 10

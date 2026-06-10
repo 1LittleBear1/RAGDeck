@@ -164,27 +164,40 @@ func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile ev
 				Version:   firstNonEmpty(profile.CitationCheckVersion, cfg.RAG.Phase3.CitationCheckVersion),
 			},
 		}
-		hybridConfig.RerankerImpl = retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
+
+		fallbackReranker := retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
 			TopK:      candidateTopK,
 			ModelName: retrieval.DefaultRerankModelJaccardV1,
 			Version:   retrieval.DefaultRerankVersion,
 		})
+
 		if profile.EnableAdvancedRerank {
 			timeout := time.Duration(fallbackInt(profile.RerankTimeoutMS, cfg.RAG.Phase2.RerankTimeoutMS)) * time.Millisecond
 			modelName := strings.TrimSpace(profile.RerankModel)
 			if modelName == "" {
 				modelName = cfg.RAG.Phase2.RerankModel
 			}
-			hybridConfig.RerankerImpl = retrieval.NewConfigurableReranker(
-				modelName,
+
+			// 20260610 fix: 同步生产环境逻辑，初始化真正的 Cross-Encoder 重排器
+			primary, err := retrieval.NewCrossEncoderReranker(
+				cfg.RAG.Phase2.RerankServerAddress,
+				candidateTopK,
 				timeout,
-				retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
-					TopK:      candidateTopK,
-					ModelName: modelName,
-					Version:   modelName,
-				}),
-				hybridConfig.RerankerImpl,
+				true,
 			)
+			if err != nil {
+				fmt.Printf("Warning: Failed to initialize Cross-Encoder reranker: %v, using Jaccard instead\n", err)
+				hybridConfig.RerankerImpl = fallbackReranker
+			} else {
+				hybridConfig.RerankerImpl = retrieval.NewConfigurableReranker(
+					modelName,
+					timeout,
+					primary,
+					fallbackReranker,
+				)
+			}
+		} else {
+			hybridConfig.RerankerImpl = fallbackReranker
 		}
 		if profile.EnableQueryRewrite {
 			hybridConfig.QueryRewriter = retrieval.NewControlledQueryRewriter(&retrieval.QueryRewriterConfig{

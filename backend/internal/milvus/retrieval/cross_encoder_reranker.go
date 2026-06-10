@@ -3,6 +3,7 @@ package retrieval
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
@@ -62,15 +63,36 @@ func NewCrossEncoderReranker(addr string, topN int, timeout time.Duration, enabl
 */
 func (r *CrossEncoderReranker) Rerank(ctx context.Context, query string, chunks []*schema.Document) (*RerankResult, error) {
 	if !r.enabled {
-		return r.fallback.Rerank(ctx, query, chunks)
-	}
-
-	if len(chunks) == 0 {
-		//20260609 edit by allen：如果输入的文档为空，直接返回空结果
-		return &RerankResult{Documents: chunks, Model: "cross-encoder"}, nil
+		result, err := r.fallback.Rerank(ctx, query, chunks)
+		if err != nil {
+			return nil, err
+		}
+		result.Fallback = true
+		if result.Reason == "" {
+			result.Reason = "cross-encoder-disabled"
+		}
+		return result, nil
 	}
 
 	start := time.Now()
+	if len(chunks) == 0 {
+		// 20260609 edit by allen：如果输入的文档为空，直接返回空结果
+		return &RerankResult{
+			Documents:  chunks,
+			Model:      DefaultRerankModelCrossEncoderV1,
+			Version:    DefaultRerankVersionCrossEncoderV1,
+			Latency:    time.Since(start),
+			CandidateN: 0,
+		}, nil
+	}
+
+	// 记录原始顺序
+	preRanks := make(map[string]int, len(chunks))
+	for idx, doc := range chunks {
+		if doc != nil {
+			preRanks[doc.ID] = idx + 1
+		}
+	}
 
 	// 只重排前 TopN
 	candidates := chunks
@@ -100,7 +122,13 @@ func (r *CrossEncoderReranker) Rerank(ctx context.Context, query string, chunks 
 		// 降级到 Jaccard
 		fmt.Printf("Cross-Encoder error: %v, fallback to Jaccard\n", err)
 		metrics.RerankFallback.Inc()
-		return r.fallback.Rerank(ctx, query, chunks)
+		result, fallbackErr := r.fallback.Rerank(ctx, query, chunks)
+		if fallbackErr != nil {
+			return nil, fmt.Errorf("cross-encoder failed: %w; fallback failed: %v", err, fallbackErr)
+		}
+		result.Fallback = true
+		result.Reason = classifyRerankFallbackReason(reqCtx, err)
+		return result, nil
 	}
 
 	// 重新排序
@@ -113,23 +141,31 @@ func (r *CrossEncoderReranker) Rerank(ctx context.Context, query string, chunks 
 	sorted := make([]*schema.Document, len(candidates))
 	copy(sorted, candidates)
 
-	for i := range sorted {
-		for j := i + 1; j < len(sorted); j++ {
-			if scoreMap[sorted[i].ID] < scoreMap[sorted[j].ID] {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
+	sort.Slice(sorted, func(i, j int) bool {
+		return scoreMap[sorted[i].ID] > scoreMap[sorted[j].ID]
+	})
+
+	latency := time.Since(start)
+	postRanks := make(map[string]int, len(sorted))
+	for i, doc := range sorted {
+		rank := i + 1
+		postRanks[doc.ID] = rank
+		// 标注元数据，保持与 reranker.go 一致
+		annotateRerankMetadata(doc, scoreMap[doc.ID], DefaultRerankVersionCrossEncoderV1, latency.Milliseconds(), preRanks[doc.ID], rank)
 	}
 
 	metrics.RerankSuccess.Inc()
-	metrics.RerankLatency.Observe(time.Since(start).Seconds())
-	//20260609 edit by allen：返回&RerankResult数据类型的结果
+	metrics.RerankLatency.Observe(latency.Seconds())
+
+	// 20260609 edit by allen：返回 &RerankResult 数据类型的结果
 	return &RerankResult{
 		Documents:  sorted,
-		Model:      "cross-encoder",
-		Version:    "v1",
-		Latency:    time.Since(start),
+		Model:      DefaultRerankModelCrossEncoderV1,
+		Version:    DefaultRerankVersionCrossEncoderV1,
+		Latency:    latency,
 		Fallback:   false,
-		CandidateN: len(candidates),
+		CandidateN: len(chunks),
+		PreRanks:   preRanks,
+		PostRanks:  postRanks,
 	}, nil
 }
