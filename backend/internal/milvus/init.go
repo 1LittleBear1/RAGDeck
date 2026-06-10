@@ -145,10 +145,6 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 	}
 	hybridConfig := &retrieval.HybridRetrieverConfig{
 		CandidateTopK: candidateTopK,
-		FusionStrategy: cfg.RAG.Phase2.FusionStrategy,
-		RRFK:           cfg.RAG.Phase2.RRFK,
-		RRFDenseWeight: cfg.RAG.Phase2.RRFDenseWeight,
-		RRFSparseWeight: cfg.RAG.Phase2.RRFSparseWeight,
 		DenseWeight:   cfg.RAG.Phase2.HybridDenseWeight,
 		SparseWeight:  cfg.RAG.Phase2.HybridSparseWeight,
 		SparseConfig: &retrieval.SparseRetrieverConfig{
@@ -190,16 +186,24 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 	})
 	if cfg.RAG.FeatureFlags.EnableAdvancedRerank {
 		timeout := time.Duration(cfg.RAG.Phase2.RerankTimeoutMS) * time.Millisecond
-		hybridConfig.RerankerImpl = retrieval.NewConfigurableReranker(
-			cfg.RAG.Phase2.RerankModel,
+		// 20260609 edit by allen：调整为启动Cross-Encoder重排器，CrossEncoder内部实现自动降级
+		primary, err := retrieval.NewCrossEncoderReranker(
+			cfg.RAG.Phase2.RerankServerAddress,
+			candidateTopK,
 			timeout,
-			retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
-				TopK:      candidateTopK,
-				ModelName: cfg.RAG.Phase2.RerankModel,
-				Version:   cfg.RAG.Phase2.RerankModel,
-			}),
-			fallbackReranker,
+			true,
 		)
+		if err != nil {
+			log.Printf("Failed to initialize Cross-Encoder reranker: %v, will use Jaccard instead", err)
+			hybridConfig.RerankerImpl = fallbackReranker
+		} else {
+			hybridConfig.RerankerImpl = retrieval.NewConfigurableReranker(
+				cfg.RAG.Phase2.RerankModel,
+				timeout,
+				primary,
+				fallbackReranker,
+			)
+		}
 	} else {
 		hybridConfig.RerankerImpl = fallbackReranker
 	}

@@ -1,0 +1,5 @@
+sentence-transformers>=2.2.0
+grpcio>=1.50.0
+grpcio-tools>=1.50.0
+protobuf>=4.20.0
+torch>=2.0.0

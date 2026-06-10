@@ -36,6 +36,10 @@ var (
 	consumerBacklog *prometheus.GaugeVec
 	consumerPending *prometheus.GaugeVec
 	consumerLag     *prometheus.GaugeVec
+	//20260609 edit by allen：添加prometheus统计变量
+	RerankSuccess  prometheus.Counter
+	RerankFallback prometheus.Counter
+	RerankLatency  prometheus.Histogram
 )
 
 func init() {
@@ -175,6 +179,29 @@ func registerCollectors() {
 			},
 			[]string{"queue", "stream", "group", "message_type"},
 		)
+		//20260609 edit by allen：添加prometheus统计变量
+		// RerankSuccess Cross-Encoder 成功次数
+		RerankSuccess = prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Name: "rag_rerank_success_total",
+				Help: "Total number of successful cross-encoder reranks",
+			},
+		)
+		// RerankFallback Cross-Encoder 降级次数
+		RerankFallback = prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Name: "rag_rerank_fallback_total",
+				Help: "Total number of cross-encoder fallbacks",
+			},
+		)
+		// RerankLatency Cross-Encoder 延迟
+		RerankLatency = prometheus.NewHistogram(
+			prometheus.HistogramOpts{
+				Name:    "rag_rerank_latency_seconds",
+				Help:    "Cross-encoder latency distribution",
+				Buckets: prometheus.DefBuckets,
+			},
+		)
 
 		prometheus.MustRegister(
 			retrieveRequestsTotal,
@@ -195,6 +222,9 @@ func registerCollectors() {
 			consumerBacklog,
 			consumerPending,
 			consumerLag,
+			RerankSuccess,
+			RerankFallback,
+			RerankLatency,
 		)
 	})
 }

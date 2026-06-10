@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package rerank;
+
+option go_package = "./proto";
+
+service Reranker {
+  rpc Rerank(RerankRequest) returns (RerankResponse) {}
+}
+
+message RerankRequest {
+  string query = 1;
+  repeated Document documents = 2;
+}
+
+message Document {
+  string id = 1;
+  string text = 2;
+}
+
+message RerankResponse {
+  repeated ScoredDocument results = 1;
+}
+
+message ScoredDocument {
+  string id = 1;
+  string text = 2;
+  float score = 3;
+}
