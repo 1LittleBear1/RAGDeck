@@ -81,8 +81,8 @@ rag:
     rewrite_timeout_ms: 120
     rewrite_max_expansions: 3
     rerank_timeout_ms: 250
-    rerank_model: "jaccard-v1"
-    rerank_server_address: "localhost:50051"
+    rerank_model: "cross-encoder-v1"
+    rerank_server_address: "cross-encoder:50051"
   phase3:
     parent_child_fill_strategy: section_window
     parent_child_window_size: 1

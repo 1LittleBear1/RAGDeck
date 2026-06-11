@@ -16,6 +16,7 @@ func TestCrossEncoderReranker(t *testing.T) {
 	// 创建重排器（测试环境可以 disable）
 	reranker, err := NewCrossEncoderReranker(
 		"localhost:50051",
+		"test-model",
 		20,
 		5*time.Second,
 		false, // disable，测试降级逻辑

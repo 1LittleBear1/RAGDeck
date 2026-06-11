@@ -28,16 +28,17 @@ const (
 
 // CrossEncoderReranker Cross-Encoder 重排器
 type CrossEncoderReranker struct {
-	client  pb.RerankerClient
-	topN    int
-	timeout time.Duration
-	enabled bool
+	client    pb.RerankerClient
+	modelName string
+	topN      int
+	timeout   time.Duration
+	enabled   bool
 	// 降级用的 Jaccard 重排器
 	fallback *JaccardReranker
 }
 
 // NewCrossEncoderReranker 创建 Cross-Encoder 重排器
-func NewCrossEncoderReranker(addr string, topN int, timeout time.Duration, enabled bool) (*CrossEncoderReranker, error) {
+func NewCrossEncoderReranker(addr string, modelName string, topN int, timeout time.Duration, enabled bool) (*CrossEncoderReranker, error) {
 	// conn, err := grpc.Dial(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	//20260609 edit by allen：调整为使用grpc.NewClient，原函数为grpc.Dial
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -45,11 +46,17 @@ func NewCrossEncoderReranker(addr string, topN int, timeout time.Duration, enabl
 		return nil, err
 	}
 
+	name := modelName
+	if name == "" {
+		name = DefaultRerankModelCrossEncoderV1
+	}
+
 	return &CrossEncoderReranker{
-		client:  pb.NewRerankerClient(conn),
-		topN:    topN,
-		timeout: timeout,
-		enabled: enabled,
+		client:    pb.NewRerankerClient(conn),
+		modelName: name,
+		topN:      topN,
+		timeout:   timeout,
+		enabled:   enabled,
 		//20260609 edit by allen：设置参数为nil，说明使用默认值，避免报错
 		fallback: NewJaccardReranker(nil),
 	}, nil
@@ -79,7 +86,7 @@ func (r *CrossEncoderReranker) Rerank(ctx context.Context, query string, chunks 
 		// 20260609 edit by allen：如果输入的文档为空，直接返回空结果
 		return &RerankResult{
 			Documents:  chunks,
-			Model:      DefaultRerankModelCrossEncoderV1,
+			Model:      r.modelName,
 			Version:    DefaultRerankVersionCrossEncoderV1,
 			Latency:    time.Since(start),
 			CandidateN: 0,
@@ -151,7 +158,7 @@ func (r *CrossEncoderReranker) Rerank(ctx context.Context, query string, chunks 
 		rank := i + 1
 		postRanks[doc.ID] = rank
 		// 标注元数据，保持与 reranker.go 一致
-		annotateRerankMetadata(doc, scoreMap[doc.ID], DefaultRerankVersionCrossEncoderV1, latency.Milliseconds(), preRanks[doc.ID], rank)
+		annotateRerankMetadata(doc, scoreMap[doc.ID], r.modelName, latency.Milliseconds(), preRanks[doc.ID], rank)
 	}
 
 	metrics.RerankSuccess.Inc()
@@ -160,7 +167,7 @@ func (r *CrossEncoderReranker) Rerank(ctx context.Context, query string, chunks 
 	// 20260609 edit by allen：返回 &RerankResult 数据类型的结果
 	return &RerankResult{
 		Documents:  sorted,
-		Model:      DefaultRerankModelCrossEncoderV1,
+		Model:      r.modelName,
 		Version:    DefaultRerankVersionCrossEncoderV1,
 		Latency:    latency,
 		Fallback:   false,

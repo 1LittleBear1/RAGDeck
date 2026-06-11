@@ -110,6 +110,33 @@ services:
     networks:
       - rag-network
 
+  # Cross-Encoder 重排序服务 (Python gRPC)
+  cross-encoder:
+    build:
+      context: ./backend/services/cross-encoder
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # 如果需要在宿主机调试 gRPC 调试工具可以打开，否则容器内部通过服务名访问即可
+    # ports:
+    #   - "50051:50051
+    environment:
+      MODEL_NAME: BAAI/bge-reranker-base
+      PORT: "50051"
+      # 使用 Hugging Face 镜像源（解决国内网络连接问题）
+      HF_ENDPOINT: https://hf-mirror.com
+      # 模型加载重试配置
+      MODEL_LOAD_RETRIES: "10"
+      MODEL_LOAD_RETRY_INTERVAL: "30"
+    networks:
+      - rag-network
+    # 预加载模型比较慢，可以加个健康检查，等模型加载完再让依赖它的服务启动
+    healthcheck:
+      test: ["CMD", "python", "-c", "import grpc; channel = grpc.insecure_channel('localhost:50051'); channel.unsubscribe_all()"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 120s  # 使用镜像后模型加载仍需时间，增加到 120s
+
   rag-admin:
     build:
       context: ./admin

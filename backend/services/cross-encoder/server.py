@@ -10,11 +10,30 @@ import rerank_pb2_grpc
 class RerankerService(rerank_pb2_grpc.RerankerServicer):
     def __init__(self):
         model_name = os.getenv("MODEL_NAME", "BAAI/bge-reranker-base")
-        print(f"Loading model: {model_name}")
-        self.model = CrossEncoder(model_name)
-        print("Model loaded!")
+        max_retries = int(os.getenv("MODEL_LOAD_RETRIES", "10"))
+        retry_interval = int(os.getenv("MODEL_LOAD_RETRY_INTERVAL", "30"))
+
+        self.model = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                print(f"[Attempt {attempt}/{max_retries}] Loading model: {model_name}")
+                self.model = CrossEncoder(model_name)
+                print("Model loaded!")
+                break
+            except Exception as e:
+                print(f"[Attempt {attempt}/{max_retries}] Failed to load model: {e}")
+                if attempt < max_retries:
+                    print(f"Retrying in {retry_interval} seconds...")
+                    time.sleep(retry_interval)
+                else:
+                    print("Max retries reached. Model not loaded. Service will start but Rerank will return errors.")
 
     def Rerank(self, request, context):
+        if self.model is None:
+            context.set_code(grpc.StatusCode.UNAVAILABLE)
+            context.set_details("Model not loaded yet, please retry later")
+            return rerank_pb2.RerankResponse(results=[])
+
         query = request.query
         documents = [doc.text for doc in request.documents]
 

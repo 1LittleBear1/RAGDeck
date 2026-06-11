@@ -181,6 +181,7 @@ func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile ev
 			// 20260610 fix: 同步生产环境逻辑，初始化真正的 Cross-Encoder 重排器
 			primary, err := retrieval.NewCrossEncoderReranker(
 				cfg.RAG.Phase2.RerankServerAddress,
+				modelName,
 				candidateTopK,
 				timeout,
 				true,
@@ -189,12 +190,8 @@ func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile ev
 				fmt.Printf("Warning: Failed to initialize Cross-Encoder reranker: %v, using Jaccard instead\n", err)
 				hybridConfig.RerankerImpl = fallbackReranker
 			} else {
-				hybridConfig.RerankerImpl = retrieval.NewConfigurableReranker(
-					modelName,
-					timeout,
-					primary,
-					fallbackReranker,
-				)
+				// 20260611 fix: 直接使用 CrossEncoderReranker，它内部已实现降级，不需要 ConfigurableReranker 包装
+				hybridConfig.RerankerImpl = primary
 			}
 		} else {
 			hybridConfig.RerankerImpl = fallbackReranker
