@@ -8,8 +8,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile.rag
     restart: unless-stopped
-    # ports:
-    #   - "8899:8899"  # 容器内部网络访问即可，无需暴露到宿主机
+    ports:
+      - "8899:8899"  # 容器内部网络访问即可，无需暴露到宿主机
     environment:
       APP_ENV: ${APP_ENV:-dev}
       DB_HOST: mysql
@@ -120,10 +120,8 @@ services:
     # ports:
     #   - "50051:50051
     environment:
-      MODEL_NAME: BAAI/bge-reranker-base
+      MODEL_NAME: /app/local_model
       PORT: "50051"
-      # 使用 Hugging Face 镜像源（解决国内网络连接问题）
-      HF_ENDPOINT: https://hf-mirror.com
       # 模型加载重试配置
       MODEL_LOAD_RETRIES: "10"
       MODEL_LOAD_RETRY_INTERVAL: "30"
@@ -131,7 +129,7 @@ services:
       - rag-network
     # 预加载模型比较慢，可以加个健康检查，等模型加载完再让依赖它的服务启动
     healthcheck:
-      test: ["CMD", "python", "-c", "import grpc; channel = grpc.insecure_channel('localhost:50051'); channel.unsubscribe_all()"]
+      test: ["CMD", "python", "-c", "import grpc; channel = grpc.insecure_channel('localhost:50051'); grpc.channel_ready_future(channel).result(timeout=5)"]
       interval: 10s
       timeout: 10s
       retries: 20

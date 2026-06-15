@@ -2,17 +2,16 @@ FROM python:3.10-slim
 
 WORKDIR /app
 
-# 使用 Hugging Face 镜像源（解决国内网络连接问题）
-# hf-mirror.com 是官方认可的中国镜像
-ENV HF_ENDPOINT=https://hf-mirror.com
-# 增加 HuggingFace Hub 下载超时（默认太短，容易失败）
-ENV HF_HUB_DOWNLOAD_TIMEOUT=300
-
-# 使用国内 pip 镜像源 + 增加超时时间
+# 复制本地预下载的缓存和依赖
+# (需要先在本地执行 prepare_offline.py/.ps1 下载)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com --timeout 120 -r requirements.txt
+COPY cache/pip_runtime_cache ./pip_runtime_cache
+COPY cache/model ./local_model
+COPY server.py .
+COPY proto/rerank.proto ./proto/rerank.proto
 
-COPY . .
+# 使用本地缓存安装依赖（完全离线）
+RUN pip install --no-cache-dir --no-index --find-links ./pip_runtime_cache -r requirements.txt
 
 # 生成 gRPC Python 代码
 RUN python -m grpc_tools.protoc -I./proto \
@@ -20,9 +19,8 @@ RUN python -m grpc_tools.protoc -I./proto \
     --grpc_python_out=. \
     proto/rerank.proto
 
-# 预下载模型（避免启动时下载）
-# 使用环境变量 HF_ENDPOINT 指向镜像源
-RUN python -c "from sentence_transformers import CrossEncoder; CrossEncoder('BAAI/bge-reranker-base')"
+# 直接加载本地离线模型目录
+ENV MODEL_NAME=/app/local_model
 
 EXPOSE 50051
 
