@@ -52,14 +52,22 @@ var (
 func InitCleaningPipeline() {
 	cfg := config.Global
 	opts := cleaner.DefaultCleanOptions()
+	opts.RemoveHeaderFooter = cfg.RAG.Cleaner.RemoveHeaderFooter
+	opts.MergeBrokenLines = cfg.RAG.Cleaner.MergeBrokenLines
+	opts.StripHTML = cfg.RAG.Cleaner.StripHTML
+	opts.StripFrontMatter = cfg.RAG.Cleaner.StripFrontMatter
 	opts.MaxConsecutiveBlankLines = cfg.RAG.Cleaner.MaxConsecutiveBlankLines
 	opts.MinValidCharRatio = cfg.RAG.Cleaner.MinValidCharRatio
+	opts.EnableDedup = cfg.RAG.Cleaner.EnableDedup
+	opts.SimHashThreshold = cfg.RAG.Cleaner.SimHashThreshold
+	opts.EnablePIIRedaction = cfg.RAG.Cleaner.EnablePIIRedaction
 	opts.Verbose = cfg.RAG.Cleaner.Verbose
 	opts.ShadowMode = cfg.RAG.FeatureFlags.CleanerShadowMode
 	cleaningPipeline = cleaner.NewPipeline(opts, cfg.RAG.FeatureFlags.EnableCleaning)
 	cleaningInitialized = true
-	log.Printf("[KB Ingest] cleaner pipeline initialized: enabled=%v shadow_mode=%v",
-		cfg.RAG.FeatureFlags.EnableCleaning, cfg.RAG.FeatureFlags.CleanerShadowMode)
+	log.Printf("[KB Ingest] cleaner pipeline initialized: enabled=%v shadow_mode=%v strip_html=%v strip_fm=%v dedup=%v pii=%v",
+		cfg.RAG.FeatureFlags.EnableCleaning, cfg.RAG.FeatureFlags.CleanerShadowMode,
+		opts.StripHTML, opts.StripFrontMatter, opts.EnableDedup, opts.EnablePIIRedaction)
 }
 
 func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
@@ -95,10 +103,59 @@ func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
 		log.Printf("[KB Ingest] failed to update document status to processing: document_id=%d err=%v", payload.DocumentID, updateErr)
 	}
 
-	totalChunks, ingestErr := ingestKnowledgeDocument(ctx, payload)
+	totalChunks, cleanReport, ingestErr := ingestKnowledgeDocument(ctx, payload)
 	if ingestErr != nil {
 		handleKnowledgeIngestFailure(payload, ingestErr, start)
 		return nil
+	}
+
+	// 保存清洗报告
+	if cleanReport != nil {
+		// Stage 2: 去重比对
+		if cleanReport.SimHash != 0 && config.Global.RAG.Cleaner.EnableDedup {
+			simhashes, exactHashes, dedupErr := model.KBIngestJobDao.GetCompletedSimHashesByKB(
+				payload.KBID, payload.JobID, 500)
+			if dedupErr == nil {
+				result := &cleaner.DedupResult{
+					SimHash:   cleaner.SimHashFingerprint(cleanReport.SimHash),
+					ExactHash: cleanReport.ExactHash,
+				}
+
+				// 精确匹配
+				if docID, ok := exactHashes[cleanReport.ExactHash]; ok {
+					result.IsDuplicate = true
+					result.MatchDocID = &docID
+					result.Similarity = 1.0
+				} else if len(simhashes) > 0 {
+					// SimHash 近似匹配
+					minDist := 64
+					for _, fp := range simhashes {
+						dist := cleaner.SimHashFingerprint(cleanReport.SimHash).HammingDistance(cleaner.SimHashFingerprint(fp))
+						if dist < minDist {
+							minDist = dist
+						}
+					}
+					result.Similarity = 1.0 - float64(minDist)/64.0
+					if minDist <= config.Global.RAG.Cleaner.SimHashThreshold {
+						result.IsDuplicate = true
+					}
+				}
+
+				if result.IsDuplicate {
+					dupWarn := "duplicate detected: similarity=" + fmt.Sprintf("%.2f", result.Similarity)
+					if result.MatchDocID != nil {
+						dupWarn += " match_doc=" + fmt.Sprintf("%d", *result.MatchDocID)
+					}
+					cleanReport.Warnings = append(cleanReport.Warnings, dupWarn)
+					log.Printf("[KB Ingest] dedup warning for job_id=%d: %s", payload.JobID, dupWarn)
+				}
+			}
+		}
+
+		reportJSON, err := json.Marshal(cleanReport)
+		if err == nil {
+			model.KBIngestJobDao.SaveCleaningReport(payload.JobID, string(reportJSON), cleanReport.QualityGrade)
+		}
 	}
 
 	if updateErr := model.KBDocumentDao.UpdateChunkCount(payload.DocumentID, totalChunks); updateErr != nil {
@@ -170,38 +227,38 @@ func shouldHandleKnowledgeJob(jobID uint64) bool {
 	}
 }
 
-func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload) (int, error) {
+func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload) (int, *cleaner.CleanReport, error) {
 	rawText, err := extractKnowledgeRawText(ctx, payload.FilePath, payload.FileType)
 	if err != nil {
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "failed to extract source text", err)
+		return 0, nil, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "failed to extract source text", err)
 	}
 
 	// ★ 数据清洗管道
-	cleanedText, _, cleanErr := runCleanerPipeline(ctx, rawText, payload.FileType)
+	cleanedText, cleanReport, cleanErr := runCleanerPipeline(ctx, rawText, payload.FileType)
 	if cleanErr != nil {
 		log.Printf("[KB Ingest] cleaner error for job_id=%d: %v, fallback to raw text", payload.JobID, cleanErr)
 		cleanedText = rawText
 	}
 	if cleanedText == "" {
 		log.Printf("[KB Ingest] cleaned text is empty for job_id=%d, skip ingest", payload.JobID)
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "cleaned text is empty, skip ingest", nil)
+		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "cleaned text is empty, skip ingest", nil)
 	}
 
 	manager, err := milvus.GetMilvusManager()
 	if err != nil {
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to get milvus manager", err)
+		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to get milvus manager", err)
 	}
 	if manager.GetSplitterService() == nil || manager.GetIndexerService() == nil {
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "milvus services are not initialized", nil)
+		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "milvus services are not initialized", nil)
 	}
 
 	docRecord, err := model.KBDocumentDao.GetByID(payload.DocumentID)
 	if err != nil {
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load source document", err)
+		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load source document", err)
 	}
 	kbRecord, err := model.KBKnowledgeBaseDao.GetByID(payload.KBID)
 	if err != nil {
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load knowledge base", err)
+		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load knowledge base", err)
 	}
 	tenantID := kbRecord.TenantID
 	if tenantID == 0 {
@@ -210,7 +267,7 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 
 	collection, err := resolveKnowledgeBaseCollectionForIngest(payload.KBID, payload.Collection)
 	if err != nil {
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to resolve knowledge base collection", err)
+		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to resolve knowledge base collection", err)
 	}
 
 	baseMeta := milvus.NewKBDocumentMetadata(tenantID, payload.OperatorAdminID, payload.KBID, payload.DocumentID, docRecord.FileName)
@@ -222,10 +279,10 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 	chunks, err := manager.GetSplitterService().Split(ctx, []*schema.Document{doc})
 	if err != nil {
 		errorCode := classifyKnowledgeIngestError(err)
-		return 0, buildKnowledgeIngestError(errorCode, "failed to split knowledge document", err)
+		return 0, cleanReport, buildKnowledgeIngestError(errorCode, "failed to split knowledge document", err)
 	}
 	if len(chunks) == 0 {
-		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "empty chunks after split", nil)
+		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "empty chunks after split", nil)
 	}
 
 	totalChunks := len(chunks)
@@ -242,16 +299,16 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 	if strings.TrimSpace(collection) != "" {
 		indexerService, err = manager.NewIndexerServiceForCollection(ctx, collection)
 		if err != nil {
-			return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to create collection-specific indexer", err)
+			return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to create collection-specific indexer", err)
 		}
 	}
 
 	if _, err := indexerService.Store(ctx, chunks); err != nil {
 		errorCode := classifyKnowledgeIngestError(err)
-		return 0, buildKnowledgeIngestError(errorCode, "failed to store chunks to milvus", err)
+		return 0, cleanReport, buildKnowledgeIngestError(errorCode, "failed to store chunks to milvus", err)
 	}
 
-	return totalChunks, nil
+	return totalChunks, cleanReport, nil
 }
 
 func handleKnowledgeIngestFailure(payload KnowledgeIngestPayload, ingestErr error, startedAt time.Time) {
@@ -644,8 +701,15 @@ func runCleanerPipeline(ctx context.Context, rawText, fileType string) (string, 
 	defer cancel()
 
 	opts := cleaner.DefaultCleanOptions()
+	opts.RemoveHeaderFooter = config.Global.RAG.Cleaner.RemoveHeaderFooter
+	opts.MergeBrokenLines = config.Global.RAG.Cleaner.MergeBrokenLines
+	opts.StripHTML = config.Global.RAG.Cleaner.StripHTML
+	opts.StripFrontMatter = config.Global.RAG.Cleaner.StripFrontMatter
 	opts.MaxConsecutiveBlankLines = config.Global.RAG.Cleaner.MaxConsecutiveBlankLines
 	opts.MinValidCharRatio = config.Global.RAG.Cleaner.MinValidCharRatio
+	opts.EnableDedup = config.Global.RAG.Cleaner.EnableDedup
+	opts.SimHashThreshold = config.Global.RAG.Cleaner.SimHashThreshold
+	opts.EnablePIIRedaction = config.Global.RAG.Cleaner.EnablePIIRedaction
 	opts.Verbose = config.Global.RAG.Cleaner.Verbose
 	opts.ShadowMode = config.Global.RAG.FeatureFlags.CleanerShadowMode
 

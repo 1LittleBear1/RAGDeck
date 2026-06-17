@@ -421,6 +421,9 @@ type CleanerConfig struct {
 	StripFrontMatter         bool    `yaml:"strip_front_matter"`
 	MaxConsecutiveBlankLines int     `yaml:"max_consecutive_blank_lines"`
 	MinValidCharRatio        float64 `yaml:"min_valid_char_ratio"`
+	EnableDedup              bool    `yaml:"enable_dedup"`
+	SimHashThreshold         int     `yaml:"simhash_threshold"`
+	EnablePIIRedaction       bool    `yaml:"enable_pii_redaction"`
 	Verbose                  bool    `yaml:"verbose"`
 }
 

@@ -33,7 +33,7 @@ import apiClient from '@/services/api/client';
 import { KB_ADMIN_API } from '@/config/api';
 import { canDeleteKB, canUploadDocument } from '@/services/auth/permissions';
 import { useAuth } from '@/services/auth/store';
-import type { KBDocument, KBIngestJob } from '@/types/kb';
+import type { KBDocument, CleaningReport, KBIngestJob } from '@/types/kb';
 import { useKnowledgeBaseContext } from './knowledge-base-provider';
 
 const { Paragraph, Text, Title } = Typography;
@@ -93,7 +93,12 @@ export function KnowledgeBaseDetailPage({ kbId }: { kbId: number }) {
       const jobsData = await (apiClient.get(KB_ADMIN_API.LIST_JOBS_BY_KB(kbId)) as Promise<{
         items?: KBIngestJob[];
       }>);
-      const nextJobs = jobsData?.items ?? [];
+      const nextJobs = (jobsData?.items ?? []).map(j => {
+        if (j.cleaning_report && typeof j.cleaning_report === 'string') {
+          try { j.cleaning_report = JSON.parse(j.cleaning_report); } catch { delete j.cleaning_report; }
+        }
+        return j;
+      });
       setJobs(nextJobs);
       return nextJobs;
     } catch {
@@ -312,6 +317,33 @@ export function KnowledgeBaseDetailPage({ kbId }: { kbId: number }) {
       dataIndex: 'status',
       key: 'status',
       render: (value: string) => <Tag color={STATUS_COLOR_MAP[value] || 'default'}>{value}</Tag>,
+    },
+    {
+      title: '质量',
+      dataIndex: 'quality_grade',
+      key: 'quality_grade',
+      width: 80,
+      render: (value: string | undefined) => {
+        if (!value) return '-';
+        const colorMap: Record<string, string> = { high: 'green', medium: 'orange', low: 'red' };
+        return <Tag color={colorMap[value] || 'default'}>{value}</Tag>;
+      },
+    },
+    {
+      title: '清洗报告',
+      dataIndex: 'cleaning_report',
+      key: 'cleaning_report',
+      width: 240,
+      render: (r: CleaningReport | undefined) => {
+        if (!r) return '-';
+        return (
+          <span className="text-xs text-gray-600">
+            评分 {r.quality_score?.toFixed(1) ?? '-'}
+            &nbsp;|&nbsp;{r.original_length} → {r.cleaned_length}
+            &nbsp;|&nbsp;移除 {r.removed_chars}
+          </span>
+        );
+      },
     },
     {
       title: '重试次数',

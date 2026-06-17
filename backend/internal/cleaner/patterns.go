@@ -4,11 +4,11 @@ import "regexp"
 
 // 页眉页脚常见模式（PDF 清洗用）
 var HeaderFooterPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`^第?\s*\d+\s*页$`),                // 中文页码: 第 1 页
-	regexp.MustCompile(`^-\s*\d+\s*-$`),                   // 横线页码: - 1 -
-	regexp.MustCompile(`^\d+\s*/\s*\d+$`),                  // 分数页码: 1 / 20
-	regexp.MustCompile(`^Page\s+\d+\s+of\s+\d+$`),          // 英文页码
-	regexp.MustCompile(`^[\d\s\.]{3,}$`),                   // 纯数字+点（页码装饰）
+	regexp.MustCompile(`(?m)^第?\s*\d+\s*页$`),                // 中文页码: 第 1 页
+	regexp.MustCompile(`(?m)^-\s*\d+\s*-$`),                   // 横线页码: - 1 -
+	regexp.MustCompile(`(?m)^\d+\s*/\s*\d+$`),                  // 分数页码: 1 / 20
+	regexp.MustCompile(`(?m)^Page\s+\d+\s+of\s+\d+$`),          // 英文页码
+	regexp.MustCompile(`(?m)^[\d\s\.]{3,}$`),                   // 纯数字+点（页码装饰）
 }
 
 // HTML 标签清理相关正则
@@ -29,7 +29,7 @@ var (
 // 图片链接正则
 var (
 	// ![alt](url)
-	mdImagePattern  = regexp.MustCompile(`!\[([^\]]*)\]\([^)]+\)`)
+	mdImagePattern = regexp.MustCompile(`!\[([^\]]*)\]\([^)]+\)`)
 	// 引用定义 [1]: url
 	mdRefDefPattern = regexp.MustCompile(`^\[[\d\w]+\]:\s*\S+`)
 )
@@ -39,8 +39,8 @@ var yamlFrontMatterPattern = regexp.MustCompile("(?s)^---\n(.*?)\n---\n")
 
 // 乱码检测相关正则
 var (
-	// Unicode 替换字符
-	replacementCharPattern = regexp.MustCompile(`\x{FFFD}{3,}`)
+	// Unicode 替换字符 U+FFFD（需要 3 个以上连续出现才触发）
+	replacementCharPattern = regexp.MustCompile("[\ufffd]{3,}")
 	// 方块字符
 	blockCharPattern = regexp.MustCompile(`[■□▢▣]{3,}`)
 	// GBK→UTF-8 乱码特征

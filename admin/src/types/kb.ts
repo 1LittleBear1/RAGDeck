@@ -41,8 +41,28 @@ export interface KBIngestJob {
   operated_at?: string;
   started_at?: string;
   finished_at?: string;
+  cleaning_report?: CleaningReport;
+  quality_grade?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface CleaningReport {
+  original_length: number;
+  cleaned_length: number;
+  removed_chars: number;
+  quality_score: number;
+  quality_grade: string;
+  steps: CleaningStep[];
+  warnings?: string[];
+}
+
+export interface CleaningStep {
+  step_name: string;
+  chars_before: number;
+  chars_after: number;
+  removed: number;
+  details: string;
 }
 
 export type RetrieveResultStatus =

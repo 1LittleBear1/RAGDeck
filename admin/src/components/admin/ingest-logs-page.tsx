@@ -22,6 +22,7 @@ import type { ColumnsType } from 'antd/es/table';
 import apiClient from '@/services/api/client';
 import { KB_ADMIN_API } from '@/config/api';
 import type {
+  CleaningReport,
   IngestLogDetail,
   KBIngestJob,
   ListResponse,
@@ -157,7 +158,13 @@ export function IngestLogsPage() {
           ...(nextFilters.end_time ? { end_time: nextFilters.end_time } : {}),
         },
       })) as ListResponse<KBIngestJob>;
-      setItems(data.items ?? []);
+      const parsedItems = (data.items ?? []).map(j => {
+        if (j.cleaning_report && typeof j.cleaning_report === 'string') {
+          try { j.cleaning_report = JSON.parse(j.cleaning_report); } catch { delete j.cleaning_report; }
+        }
+        return j;
+      });
+      setItems(parsedItems);
       setPage(data.page ?? nextPage);
       setTotal(data.total ?? 0);
     } catch (err) {
@@ -175,6 +182,9 @@ export function IngestLogsPage() {
       setDetailLoading(true);
       setDetailError(null);
       const data = (await apiClient.get(KB_ADMIN_API.GET_INGEST_LOG_DETAIL(jobId))) as IngestLogDetail;
+      if (data?.job?.cleaning_report && typeof data.job.cleaning_report === 'string') {
+        try { data.job.cleaning_report = JSON.parse(data.job.cleaning_report); } catch {}
+      }
       setDetail(data);
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : '加载入库详情失败');
@@ -318,6 +328,33 @@ export function IngestLogsPage() {
                 {detail.job.operated_at ? dayjs(detail.job.operated_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
               </Descriptions.Item>
             </Descriptions>
+
+            {detail.job.cleaning_report ? (
+              <Card title="清洗报告" size="small">
+                <Descriptions column={2} size="small" bordered>
+                  <Descriptions.Item label="质量评分">
+                    <Tag color={
+                      detail.job.cleaning_report.quality_grade === 'high' ? 'green'
+                      : detail.job.cleaning_report.quality_grade === 'medium' ? 'orange'
+                      : 'red'
+                    }>
+                      {detail.job.cleaning_report.quality_score?.toFixed(1)} ({detail.job.cleaning_report.quality_grade})
+                    </Tag>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="原始长度">{detail.job.cleaning_report.original_length?.toLocaleString()} 字符</Descriptions.Item>
+                  <Descriptions.Item label="清洗后">{detail.job.cleaning_report.cleaned_length?.toLocaleString()} 字符</Descriptions.Item>
+                  <Descriptions.Item label="移除字符">{detail.job.cleaning_report.removed_chars?.toLocaleString()}</Descriptions.Item>
+                  <Descriptions.Item label="执行步骤" span={2}>
+                    {detail.job.cleaning_report.steps?.length ?? 0} 步
+                    {detail.job.cleaning_report.steps && detail.job.cleaning_report.steps.length > 0 && (
+                      <span className="ml-2 text-gray-500">
+                        ({detail.job.cleaning_report.steps.map(s => s.step_name).join(' → ')})
+                      </span>
+                    )}
+                  </Descriptions.Item>
+                </Descriptions>
+              </Card>
+            ) : null}
 
             <Card title="操作审计记录">
               {detail.operation_logs.length === 0 ? (

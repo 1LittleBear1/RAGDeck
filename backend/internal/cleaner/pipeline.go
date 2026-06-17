@@ -64,6 +64,28 @@ func (p *Pipeline) Run(ctx context.Context, raw string, fileType string, opts *C
 	// 合并选项
 	mergedOpts := p.mergeOptions(opts)
 
+	// ★ Stage 0: 文档质量评估
+	qualityScore, qualityGrade := ScoreDocumentQuality(raw)
+	report := &CleanReport{
+		OriginalLength: len(raw),
+		QualityScore:   qualityScore,
+		QualityGrade:   qualityGrade,
+	}
+
+	// 根据质量分级路由
+	if mergedOpts.EnableQualityCheck {
+		switch qualityGrade {
+		case "low":
+			// 垃圾文档：设置 cleaned 为空，由 consumer 侧拦截入库
+			report.CleanedLength = 0
+			report.Warnings = append(report.Warnings,
+				"document quality is too low (score="+formatFloat(qualityScore)+"), skip ingest")
+			return "", report, fmt.Errorf("document quality too low: %.2f", qualityScore)
+		case "medium":
+			report.AddWarning("document quality is medium (score=" + formatFloat(qualityScore) + "), basic cleaning only")
+		}
+	}
+
 	// 查找对应文件类型的清洗器
 	normalizedType := strings.ToLower(strings.TrimSpace(fileType))
 	cleaner, ok := p.cleaners[normalizedType]
@@ -76,7 +98,51 @@ func (p *Pipeline) Run(ctx context.Context, raw string, fileType string, opts *C
 		}
 	}
 
-	return p.runWithRecover(ctx, cleaner, raw, mergedOpts)
+	// 执行 Stage 1 清洗
+	cleaned, stage1Report, err := p.runWithRecover(ctx, cleaner, raw, mergedOpts)
+	if err != nil {
+		log.Printf("[Cleaner] error in %s cleaner: %v", cleaner.FileType(), err)
+		return cleaned, stage1Report, err
+	}
+
+	// 合并 Stage 0 和 Stage 1 的报告
+	if stage1Report != nil {
+		report.Steps = append(report.Steps, stage1Report.Steps...)
+		report.Warnings = append(report.Warnings, stage1Report.Warnings...)
+	}
+	report.CleanedLength = len(cleaned)
+
+	// Stage 2: PII 脱敏（在去重指纹计算之前）
+	if mergedOpts.EnablePIIRedaction && len(cleaned) > 0 {
+		redactor := newPIIRedactor()
+		redacted, piiReport := redactor.Redact(cleaned)
+		if piiReport.Total() > 0 {
+			report.AddStep("pii_redaction", len(cleaned), len(redacted),
+				"脱敏: 手机号/身份证/银行卡/邮箱")
+			report.Warnings = append(report.Warnings,
+				fmt.Sprintf("PII redacted: %d phone, %d idcard, %d bankcard, %d email",
+					piiReport.PhoneCount, piiReport.IDCardCount,
+					piiReport.BankCardCount, piiReport.EmailCount))
+			cleaned = redacted
+		}
+	}
+
+	// Stage 2 (bis): 去重指纹计算
+	if mergedOpts.EnableDedup && len(cleaned) > 0 {
+		report.SimHash = uint64(ComputeSimHash(cleaned))
+		report.ExactHash = ExactHashHex(cleaned)
+		report.AddStep("dedup_fingerprint", len(cleaned), len(cleaned),
+			"计算 SimHash 指纹和 SHA-256 精确哈希")
+	}
+
+	report.Finalize()
+
+	return cleaned, report, nil
+}
+
+// formatFloat 格式化浮点数为两位小数的字符串。
+func formatFloat(f float64) string {
+	return fmt.Sprintf("%.2f", f)
 }
 
 // mergeOptions 合并默认选项和用户选项（用户选项优先）。

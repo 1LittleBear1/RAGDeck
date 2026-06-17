@@ -49,5 +49,11 @@ func main() {
 	opts := cleaner.DefaultCleanOptions()
 	opts.Verbose = true
 
+	// Markdown 文件启用全部 Phase 2 规则
+	if fileType == "markdown" || fileType == "md" {
+		opts.StripFrontMatter = true
+		opts.StripHTML = true
+	}
+
 	cleaner.CompareAndPrint(rawText, fileType, opts)
 }

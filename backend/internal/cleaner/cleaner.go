@@ -12,34 +12,44 @@ type Cleaner interface {
 
 // CleanOptions 清洗选项，可在全局配置或知识库级别配置。
 type CleanOptions struct {
-	// 是否移除页眉页脚（PDF 专用）
-	RemoveHeaderFooter bool `json:"remove_header_footer"`
-	// 是否合并断行
-	MergeBrokenLines bool `json:"merge_broken_lines"`
-	// 是否移除 HTML 标签（Markdown 专用）
-	StripHTML bool `json:"strip_html"`
-	// 是否移除 YAML front matter（Markdown 专用）
-	StripFrontMatter bool `json:"strip_front_matter"`
-	// 连续空行合并阈值（超过 N 个空行合并为 2 个）
-	MaxConsecutiveBlankLines int `json:"max_consecutive_blank_lines"`
-	// 最小有效字符比例（低于此比例标记为低质量）
-	MinValidCharRatio float64 `json:"min_valid_char_ratio"`
-	// 自定义正则黑名单（匹配到的内容直接移除）
-	RemovePatterns []string `json:"remove_patterns"`
-	// 是否启用清洗日志（调试用）
-	Verbose bool `json:"verbose"`
-	// 影子模式：清洗但不实际入库，仅输出报告
-	ShadowMode bool `json:"shadow_mode"`
+	// Stage 0: 文档质量评估
+	EnableQualityCheck bool    `json:"enable_quality_check"` // 是否启用质量评估
+	MinQualityScore    float64 `json:"min_quality_score"`    // 低于此分拒绝入库 (默认 0.4)
+
+	// Stage 1: 格式清洗
+	RemoveHeaderFooter       bool `json:"remove_header_footer"`
+	MergeBrokenLines         bool `json:"merge_broken_lines"`
+	StripHTML                bool `json:"strip_html"`
+	StripFrontMatter         bool `json:"strip_front_matter"`
+	MaxConsecutiveBlankLines int  `json:"max_consecutive_blank_lines"`
+
+	// Stage 2: 去重
+	EnableDedup      bool `json:"enable_dedup"`      // 是否启用去重检查
+	SimHashThreshold int  `json:"simhash_threshold"` // SimHash 汉明距离阈值 (默认 4)
+
+	// Stage 3: 敏感信息脱敏
+	EnablePIIRedaction bool `json:"enable_pii_redaction"` // 是否启用 PII 脱敏
+
+	// 通用
+	MinValidCharRatio float64  `json:"min_valid_char_ratio"`
+	RemovePatterns    []string `json:"remove_patterns"`
+	Verbose           bool     `json:"verbose"`
+	ShadowMode        bool     `json:"shadow_mode"`
 }
 
 // DefaultCleanOptions 返回默认清洗选项。
 func DefaultCleanOptions() CleanOptions {
 	return CleanOptions{
+		EnableQualityCheck:       true,
+		MinQualityScore:          0.4,
 		RemoveHeaderFooter:       false,
 		MergeBrokenLines:         false,
 		StripHTML:                false,
 		StripFrontMatter:         false,
 		MaxConsecutiveBlankLines: 3,
+		EnableDedup:              false,
+		SimHashThreshold:         4,
+		EnablePIIRedaction:       false,
 		MinValidCharRatio:        0.3,
 		RemovePatterns:           nil,
 		Verbose:                  false,
@@ -52,9 +62,12 @@ type CleanReport struct {
 	OriginalLength int          `json:"original_length"`
 	CleanedLength  int          `json:"cleaned_length"`
 	RemovedChars   int          `json:"removed_chars"`
+	QualityScore   float64      `json:"quality_score"` // 文档质量评分 (Stage 0)
+	QualityGrade   string       `json:"quality_grade"` // 质量等级: high/medium/low
+	SimHash        uint64       `json:"simhash"`       // 64 位 SimHash 指纹 (Stage 2)
+	ExactHash      string       `json:"exact_hash"`    // SHA-256 精确哈希 (Stage 2)
 	Steps          []StepReport `json:"steps"`
 	Warnings       []string     `json:"warnings"`
-	QualityScore   float64      `json:"quality_score"`
 }
 
 // StepReport 单个清洗步骤的报告。
@@ -87,15 +100,17 @@ func (r *CleanReport) AddWarning(warning string) {
 }
 
 // Finalize 计算最终的统计数据和质量评分。
+// 如果 QualityScore 已由 Stage 0 设置则保留，否则按清洗后文本计算。
 func (r *CleanReport) Finalize() {
 	r.RemovedChars = r.OriginalLength - r.CleanedLength
 	if r.RemovedChars < 0 {
 		r.RemovedChars = 0
 	}
-	// 质量评分：有效字符比例（简单评估，1.0 表示无变化）
-	if r.OriginalLength > 0 {
+	// 仅在 QualityScore 未被 Stage 0 设置时计算（保持为 0 时也允许覆盖）
+	if r.QualityScore == 0 && r.OriginalLength > 0 {
 		r.QualityScore = float64(r.CleanedLength) / float64(r.OriginalLength)
-	} else {
-		r.QualityScore = 0
+	}
+	if r.QualityGrade == "" {
+		r.QualityGrade = scoreToGrade(r.QualityScore)
 	}
 }

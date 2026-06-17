@@ -106,6 +106,17 @@ rag:
     internal_roles: ["admin"]
     canary_percent: 5
     batch_percent: 25
+  cleaner:
+    remove_header_footer: false
+    merge_broken_lines: false
+    strip_html: true
+    strip_front_matter: true
+    max_consecutive_blank_lines: 3
+    min_valid_char_ratio: 0.3
+    enable_dedup: true
+    simhash_threshold: 4
+    enable_pii_redaction: true
+    verbose: false
     user_allowlist: []
 
 Embedding:
@@ -146,12 +157,3 @@ DocumentSplitter:
     - "! "
     - "? "
   KeepType: 0
-
-Cleaner:
-  remove_header_footer: false
-  merge_broken_lines: false
-  strip_html: false
-  strip_front_matter: false
-  max_consecutive_blank_lines: 3
-  min_valid_char_ratio: 0.3
-  verbose: false

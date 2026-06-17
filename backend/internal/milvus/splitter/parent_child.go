@@ -42,7 +42,7 @@ type parentBlock struct {
 	TokenCount    int
 	Truncated     bool
 }
-
+ 
 func (s *DocumentSplitterService) annotateSplitChunks(original *schema.Document, chunks []*schema.Document) []*schema.Document {
 	if len(chunks) == 0 {
 		return chunks
