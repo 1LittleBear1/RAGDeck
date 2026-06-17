@@ -82,8 +82,9 @@ type (
 		OperationReason string            `json:"operation_reason" gorm:"size:500"`
 		OperatedAt      *time.Time        `json:"operated_at"`
 		StartedAt       *time.Time        `json:"started_at"`
-		FinishedAt      *time.Time        `json:"finished_at"`
-		CreatedAt       time.Time         `json:"created_at" gorm:"autoCreateTime:milli"`
+	FinishedAt      *time.Time        `json:"finished_at"`
+	CleaningReport  *string           `json:"cleaning_report" gorm:"type:json"`
+	CreatedAt       time.Time         `json:"created_at" gorm:"autoCreateTime:milli"`
 		UpdatedAt       time.Time         `json:"updated_at" gorm:"autoUpdateTime:milli"`
 	}
 )

@@ -66,6 +66,8 @@ rag:
     enable_vector_ops: false
     enable_governance_alerts: false
     enable_semantic_cache: true
+    enable_cleaning: true
+    cleaner_shadow_mode: false
   thresholds:
     max_retry_count: 3
     retry_backoff_ms: 500
@@ -144,3 +146,12 @@ DocumentSplitter:
     - "! "
     - "? "
   KeepType: 0
+
+Cleaner:
+  remove_header_footer: false
+  merge_broken_lines: false
+  strip_html: false
+  strip_front_matter: false
+  max_consecutive_blank_lines: 3
+  min_valid_char_ratio: 0.3
+  verbose: false

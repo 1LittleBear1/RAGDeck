@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"interview-agents/internal/cleaner"
 	"interview-agents/internal/config"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/model"
@@ -40,6 +41,25 @@ const (
 
 func init() {
 	rand.Seed(time.Now().UnixNano())
+}
+
+var (
+	cleaningPipeline    *cleaner.Pipeline
+	cleaningInitialized bool
+)
+
+// InitCleaningPipeline 初始化清洗管道（必须在 config 加载后调用）。
+func InitCleaningPipeline() {
+	cfg := config.Global
+	opts := cleaner.DefaultCleanOptions()
+	opts.MaxConsecutiveBlankLines = cfg.RAG.Cleaner.MaxConsecutiveBlankLines
+	opts.MinValidCharRatio = cfg.RAG.Cleaner.MinValidCharRatio
+	opts.Verbose = cfg.RAG.Cleaner.Verbose
+	opts.ShadowMode = cfg.RAG.FeatureFlags.CleanerShadowMode
+	cleaningPipeline = cleaner.NewPipeline(opts, cfg.RAG.FeatureFlags.EnableCleaning)
+	cleaningInitialized = true
+	log.Printf("[KB Ingest] cleaner pipeline initialized: enabled=%v shadow_mode=%v",
+		cfg.RAG.FeatureFlags.EnableCleaning, cfg.RAG.FeatureFlags.CleanerShadowMode)
 }
 
 func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
@@ -156,6 +176,17 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "failed to extract source text", err)
 	}
 
+	// ★ 数据清洗管道
+	cleanedText, _, cleanErr := runCleanerPipeline(ctx, rawText, payload.FileType)
+	if cleanErr != nil {
+		log.Printf("[KB Ingest] cleaner error for job_id=%d: %v, fallback to raw text", payload.JobID, cleanErr)
+		cleanedText = rawText
+	}
+	if cleanedText == "" {
+		log.Printf("[KB Ingest] cleaned text is empty for job_id=%d, skip ingest", payload.JobID)
+		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "cleaned text is empty, skip ingest", nil)
+	}
+
 	manager, err := milvus.GetMilvusManager()
 	if err != nil {
 		return 0, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to get milvus manager", err)
@@ -185,7 +216,7 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 	baseMeta := milvus.NewKBDocumentMetadata(tenantID, payload.OperatorAdminID, payload.KBID, payload.DocumentID, docRecord.FileName)
 	baseMeta.Extra["collection"] = collection
 	doc := &schema.Document{
-		Content:  rawText,
+		Content:  cleanedText,
 		MetaData: baseMeta.ToMap(),
 	}
 	chunks, err := manager.GetSplitterService().Split(ctx, []*schema.Document{doc})
@@ -595,6 +626,42 @@ func extractKnowledgeRawText(ctx context.Context, filePath, fileType string) (st
 	default:
 		return "", fmt.Errorf("unsupported file type: %s", normalizedType)
 	}
+}
+
+// runCleanerPipeline 运行清洗管道，包含异常保护。
+func runCleanerPipeline(ctx context.Context, rawText, fileType string) (string, *cleaner.CleanReport, error) {
+	if cleaningPipeline == nil {
+		return rawText, nil, nil
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[KB Ingest] cleaner panic recovered: %v", r)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	opts := cleaner.DefaultCleanOptions()
+	opts.MaxConsecutiveBlankLines = config.Global.RAG.Cleaner.MaxConsecutiveBlankLines
+	opts.MinValidCharRatio = config.Global.RAG.Cleaner.MinValidCharRatio
+	opts.Verbose = config.Global.RAG.Cleaner.Verbose
+	opts.ShadowMode = config.Global.RAG.FeatureFlags.CleanerShadowMode
+
+	cleanedText, report, err := cleaningPipeline.Run(ctx, rawText, fileType, &opts)
+	if err != nil {
+		log.Printf("[KB Ingest] cleaner error: %v", err)
+		return rawText, report, err
+	}
+
+	if opts.Verbose && report != nil {
+		log.Printf("[KB Ingest] cleaner report: original=%d cleaned=%d removed=%d quality=%.2f steps=%d warnings=%d",
+			report.OriginalLength, report.CleanedLength, report.RemovedChars,
+			report.QualityScore, len(report.Steps), len(report.Warnings))
+	}
+
+	return cleanedText, report, nil
 }
 
 func resolveKnowledgeBaseCollectionForIngest(kbID uint64, preferred string) (string, error) {

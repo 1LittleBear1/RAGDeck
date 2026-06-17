@@ -238,6 +238,7 @@ type RAGConfig struct {
 	Phase2       RAGPhase2Config  `yaml:"phase2"`
 	Phase3       RAGPhase3Config  `yaml:"phase3"`
 	Release      RAGReleaseConfig `yaml:"release"`
+	Cleaner      CleanerConfig    `yaml:"cleaner"`
 }
 
 type RAGFeatureFlags struct {
@@ -267,6 +268,8 @@ type RAGFeatureFlags struct {
 	EnableVectorOps             bool `yaml:"enable_vector_ops"`
 	EnableGovernanceAlerts      bool `yaml:"enable_governance_alerts"`
 	EnableSemanticCache         bool `yaml:"enable_semantic_cache"`
+	EnableCleaning              bool `yaml:"enable_cleaning"`
+	CleanerShadowMode           bool `yaml:"cleaner_shadow_mode"`
 }
 
 func (f RAGFeatureFlags) Phase3StrategyFlags() map[string]bool {
@@ -408,6 +411,17 @@ type RAGReleaseConfig struct {
 	CanaryPercent int      `yaml:"canary_percent"`
 	BatchPercent  int      `yaml:"batch_percent"`
 	UserAllowlist []uint   `yaml:"user_allowlist"`
+}
+
+// CleanerConfig 清洗管道配置
+type CleanerConfig struct {
+	RemoveHeaderFooter       bool    `yaml:"remove_header_footer"`
+	MergeBrokenLines         bool    `yaml:"merge_broken_lines"`
+	StripHTML                bool    `yaml:"strip_html"`
+	StripFrontMatter         bool    `yaml:"strip_front_matter"`
+	MaxConsecutiveBlankLines int     `yaml:"max_consecutive_blank_lines"`
+	MinValidCharRatio        float64 `yaml:"min_valid_char_ratio"`
+	Verbose                  bool    `yaml:"verbose"`
 }
 
 // RateLimitModelConfig 鍗曚釜妯″瀷鐨勯檺娴侀厤缃?
