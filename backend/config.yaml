@@ -66,7 +66,7 @@ rag:
     enable_vector_ops: false
     enable_governance_alerts: false
     enable_semantic_cache: true
-    enable_cleaning: true
+    enable_cleaning: false
     cleaner_shadow_mode: false
   thresholds:
     max_retry_count: 3
