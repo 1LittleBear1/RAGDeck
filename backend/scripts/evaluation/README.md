@@ -9,6 +9,14 @@
 
 默认数据集是 [dataset.json](./dataset.json)。
 
+Phase 2 非 RRF 观测/评估地基请优先使用：
+
+- `scripts/evaluation/dataset.phase2.non_rrf.json`
+- `scripts/evaluation/retrieval_strategy_profiles.phase2.non_rrf.json`
+- `docs/baseline/phase2/baseline_snapshot.json`
+- `scripts/evaluation/non_rrf_dataset.template.json`
+- `scripts/evaluation/non_rrf_profiles.template.json`
+
 每条记录建议至少包含：
 
 - `id`
@@ -25,6 +33,13 @@
 - `question/context/ground_truth`
 
 后面三项让同一个文件也能兼容 `Ragas` 模式。
+
+Phase 2 非 RRF 最小模板额外建议补充：
+
+- `expected_primary_route`
+- `expected_participating_routes`
+- `must_contain_terms`
+- `difficulty`
 
 ## 2. 检索回归运行方式
 
@@ -64,6 +79,17 @@ go run ./cmd/retrieval-eval \
   -output ./docs/retrieval-regression-report
 ```
 
+Phase 2 非 RRF baseline 快照建议命令：
+
+```bash
+go run ./cmd/retrieval-eval \
+  -config ./config.yaml \
+  -dataset ./scripts/evaluation/dataset.phase2.non_rrf.json \
+  -profiles ./scripts/evaluation/retrieval_strategy_profiles.phase2.non_rrf.json \
+  -gates ./scripts/evaluation/retrieval_gate_thresholds.example.json \
+  -output ./docs/baseline/phase2/non-rrf-baseline
+```
+
 产物：
 
 - `docs/retrieval-regression-report.json`
@@ -90,6 +116,13 @@ go run ./cmd/retrieval-eval \
 - 改写是增益还是噪声
 - 动态 TopK 是否只省 token 还是也伤了质量
 
+Phase 2 非 RRF lane 还会额外输出：
+
+- `dense_hit_rate / sparse_hit_rate`
+- `dense_participation_rate / sparse_participation_rate`
+- `primary_dense_rate / primary_sparse_rate`
+- `empty_rate`
+
 ## 4. 门禁阈值
 
 默认阈值文件是 [retrieval_gate_thresholds.example.json](./retrieval_gate_thresholds.example.json)，当前默认口径：
@@ -114,3 +147,24 @@ python scripts/evaluation/evaluate.py --mode ragas
 产物：
 
 - `scripts/evaluation/evaluation_report.json`
+
+## 6. Chunking Strategy Lane
+
+Chunking-focused regression assets are provided as seed files:
+
+- `scripts/evaluation/chunking_dataset.example.json`
+- `scripts/evaluation/chunking_strategy_profiles.example.json`
+- `scripts/evaluation/chunking_gate_thresholds.example.json`
+
+Run the chunking lane with:
+
+```bash
+go run ./cmd/retrieval-eval \
+  -config ./config.yaml \
+  -dataset ./scripts/evaluation/chunking_dataset.example.json \
+  -profiles ./scripts/evaluation/chunking_strategy_profiles.example.json \
+  -gates ./scripts/evaluation/chunking_gate_thresholds.example.json \
+  -output ./docs/chunking-regression-report
+```
+
+The example dataset uses placeholder chunk ids. Replace them with real ids after ingesting the target corpus before treating the report as a frozen baseline snapshot.

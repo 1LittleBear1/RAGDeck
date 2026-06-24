@@ -41,36 +41,11 @@ export interface KBIngestJob {
   operated_at?: string;
   started_at?: string;
   finished_at?: string;
-  cleaning_report?: CleaningReport;
-  quality_grade?: string;
   created_at: string;
   updated_at: string;
 }
 
-export interface CleaningReport {
-  original_length: number;
-  cleaned_length: number;
-  removed_chars: number;
-  quality_score: number;
-  quality_grade: string;
-  steps: CleaningStep[];
-  warnings?: string[];
-}
-
-export interface CleaningStep {
-  step_name: string;
-  chars_before: number;
-  chars_after: number;
-  removed: number;
-  details: string;
-}
-
-export type RetrieveResultStatus =
-  | 'success'
-  | 'no_result'
-  | 'filtered_out'
-  | 'error'
-  | 'timeout';
+export type RetrieveResultStatus = 'success' | 'no_result' | 'filtered_out' | 'error' | 'timeout';
 
 export interface RetrieveItem {
   content: string;
@@ -136,15 +111,22 @@ export interface KBRetrieveLog {
   citation_check_latency_ms?: number;
   evidence_gate_error?: string;
   citation_check_error?: string;
+  semantic_cache_enabled?: boolean;
+  semantic_cache_hit?: boolean;
+  semantic_cache_lookup_ms?: number;
+  semantic_cache_similarity?: number;
+  semantic_cache_entry_id?: string;
+  semantic_cache_reason?: string;
+  embedding_cache_enabled?: boolean;
+  embedding_cache_hit?: boolean;
+  embedding_cache_lookup_ms?: number;
+  embedding_cache_reason?: string;
   final_count: number;
   truncated_count: number;
   dense_hits: number;
   sparse_hits: number;
   dense_contribution: number;
   sparse_contribution: number;
-  semantic_cache_hit: boolean;
-  cache_max_similarity: string;
-  cache_best_match_query: string;
   result_status: RetrieveResultStatus;
   error_code?: string;
   error_msg?: string;
@@ -828,6 +810,9 @@ export interface ContractGapAware {
 export interface CostSummary extends ContractGapAware {
   range: string;
   total_estimated_cost?: number;
+  total_tokens?: number;
+  tokens_per_1k_queries?: number;
+  avg_tokens_per_query?: number;
   currency?: string;
   cost_per_1k_queries?: number;
   embedding_cost?: number;
@@ -843,6 +828,9 @@ export interface CostSummary extends ContractGapAware {
 export interface CostTimeseriesPoint extends ContractGapAware {
   bucket: string;
   total_estimated_cost?: number;
+  total_tokens?: number;
+  tokens_per_1k_queries?: number;
+  avg_tokens_per_query?: number;
   cost_per_1k_queries?: number;
   embedding_cost?: number;
   llm_cost?: number;

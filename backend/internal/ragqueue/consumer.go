@@ -9,21 +9,31 @@ import (
 	"math"
 	"math/rand"
 	"os"
-	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
-	"interview-agents/internal/cleaner"
 	"interview-agents/internal/config"
+	"interview-agents/internal/documentparser"
+	"interview-agents/internal/documentparser/canonical"
 	"interview-agents/internal/milvus"
+	"interview-agents/internal/milvus/chunking"
+	"interview-agents/internal/milvus/chunkmeta"
 	"interview-agents/internal/model"
 	"interview-agents/internal/observability/metrics"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/ledongthuc/pdf"
 )
 
 type knowledgeIngestErrorType string
+
+type knowledgeIngestStats struct {
+	AvgChunkChars               float64
+	P95ChunkChars               int
+	AvgEmbeddingChars           float64
+	SemanticResplitCount        int
+	MarkdownStructureChunkCount int
+}
 
 const (
 	knowledgeIngestErrorTypePayload   knowledgeIngestErrorType = "invalid_payload"
@@ -41,33 +51,6 @@ const (
 
 func init() {
 	rand.Seed(time.Now().UnixNano())
-}
-
-var (
-	cleaningPipeline    *cleaner.Pipeline
-	cleaningInitialized bool
-)
-
-// InitCleaningPipeline 初始化清洗管道（必须在 config 加载后调用）。
-func InitCleaningPipeline() {
-	cfg := config.Global
-	opts := cleaner.DefaultCleanOptions()
-	opts.RemoveHeaderFooter = cfg.RAG.Cleaner.RemoveHeaderFooter
-	opts.MergeBrokenLines = cfg.RAG.Cleaner.MergeBrokenLines
-	opts.StripHTML = cfg.RAG.Cleaner.StripHTML
-	opts.StripFrontMatter = cfg.RAG.Cleaner.StripFrontMatter
-	opts.MaxConsecutiveBlankLines = cfg.RAG.Cleaner.MaxConsecutiveBlankLines
-	opts.MinValidCharRatio = cfg.RAG.Cleaner.MinValidCharRatio
-	opts.EnableDedup = cfg.RAG.Cleaner.EnableDedup
-	opts.SimHashThreshold = cfg.RAG.Cleaner.SimHashThreshold
-	opts.EnablePIIRedaction = cfg.RAG.Cleaner.EnablePIIRedaction
-	opts.Verbose = cfg.RAG.Cleaner.Verbose
-	opts.ShadowMode = cfg.RAG.FeatureFlags.CleanerShadowMode
-	cleaningPipeline = cleaner.NewPipeline(opts, cfg.RAG.FeatureFlags.EnableCleaning)
-	cleaningInitialized = true
-	log.Printf("[KB Ingest] cleaner pipeline initialized: enabled=%v shadow_mode=%v strip_html=%v strip_fm=%v dedup=%v pii=%v",
-		cfg.RAG.FeatureFlags.EnableCleaning, cfg.RAG.FeatureFlags.CleanerShadowMode,
-		opts.StripHTML, opts.StripFrontMatter, opts.EnableDedup, opts.EnablePIIRedaction)
 }
 
 func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
@@ -103,59 +86,10 @@ func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
 		log.Printf("[KB Ingest] failed to update document status to processing: document_id=%d err=%v", payload.DocumentID, updateErr)
 	}
 
-	totalChunks, cleanReport, ingestErr := ingestKnowledgeDocument(ctx, payload)
+	totalChunks, ingestStats, ingestErr := ingestKnowledgeDocument(ctx, payload)
 	if ingestErr != nil {
 		handleKnowledgeIngestFailure(payload, ingestErr, start)
 		return nil
-	}
-
-	// 保存清洗报告
-	if cleanReport != nil {
-		// Stage 2: 去重比对
-		if cleanReport.SimHash != 0 && config.Global.RAG.Cleaner.EnableDedup {
-			simhashes, exactHashes, dedupErr := model.KBIngestJobDao.GetCompletedSimHashesByKB(
-				payload.KBID, payload.JobID, 500)
-			if dedupErr == nil {
-				result := &cleaner.DedupResult{
-					SimHash:   cleaner.SimHashFingerprint(cleanReport.SimHash),
-					ExactHash: cleanReport.ExactHash,
-				}
-
-				// 精确匹配
-				if docID, ok := exactHashes[cleanReport.ExactHash]; ok {
-					result.IsDuplicate = true
-					result.MatchDocID = &docID
-					result.Similarity = 1.0
-				} else if len(simhashes) > 0 {
-					// SimHash 近似匹配
-					minDist := 64
-					for _, fp := range simhashes {
-						dist := cleaner.SimHashFingerprint(cleanReport.SimHash).HammingDistance(cleaner.SimHashFingerprint(fp))
-						if dist < minDist {
-							minDist = dist
-						}
-					}
-					result.Similarity = 1.0 - float64(minDist)/64.0
-					if minDist <= config.Global.RAG.Cleaner.SimHashThreshold {
-						result.IsDuplicate = true
-					}
-				}
-
-				if result.IsDuplicate {
-					dupWarn := "duplicate detected: similarity=" + fmt.Sprintf("%.2f", result.Similarity)
-					if result.MatchDocID != nil {
-						dupWarn += " match_doc=" + fmt.Sprintf("%d", *result.MatchDocID)
-					}
-					cleanReport.Warnings = append(cleanReport.Warnings, dupWarn)
-					log.Printf("[KB Ingest] dedup warning for job_id=%d: %s", payload.JobID, dupWarn)
-				}
-			}
-		}
-
-		reportJSON, err := json.Marshal(cleanReport)
-		if err == nil {
-			model.KBIngestJobDao.SaveCleaningReport(payload.JobID, string(reportJSON), cleanReport.QualityGrade)
-		}
 	}
 
 	if updateErr := model.KBDocumentDao.UpdateChunkCount(payload.DocumentID, totalChunks); updateErr != nil {
@@ -178,7 +112,7 @@ func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
 		log.Printf("[KB Ingest] skip complete update due to non-processing state: job_id=%d", payload.JobID)
 	}
 
-	logKnowledgeIngest(payload, string(model.KBIngestJobStatusCompleted), "", totalChunks, time.Since(start))
+	logKnowledgeIngest(payload, string(model.KBIngestJobStatusCompleted), "", totalChunks, ingestStats, time.Since(start))
 	metrics.ObserveIngest(time.Since(start), string(model.KBIngestJobStatusCompleted), "none")
 	return nil
 }
@@ -227,38 +161,27 @@ func shouldHandleKnowledgeJob(jobID uint64) bool {
 	}
 }
 
-func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload) (int, *cleaner.CleanReport, error) {
-	rawText, err := extractKnowledgeRawText(ctx, payload.FilePath, payload.FileType)
-	if err != nil {
-		return 0, nil, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "failed to extract source text", err)
-	}
-
-	// ★ 数据清洗管道
-	cleanedText, cleanReport, cleanErr := runCleanerPipeline(ctx, rawText, payload.FileType)
-	if cleanErr != nil {
-		log.Printf("[KB Ingest] cleaner error for job_id=%d: %v, fallback to raw text", payload.JobID, cleanErr)
-		cleanedText = rawText
-	}
-	if cleanedText == "" {
-		log.Printf("[KB Ingest] cleaned text is empty for job_id=%d, skip ingest", payload.JobID)
-		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "cleaned text is empty, skip ingest", nil)
-	}
-
+func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload) (int, knowledgeIngestStats, error) {
 	manager, err := milvus.GetMilvusManager()
 	if err != nil {
-		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to get milvus manager", err)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to get milvus manager", err)
 	}
-	if manager.GetSplitterService() == nil || manager.GetIndexerService() == nil {
-		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "milvus services are not initialized", nil)
+	if manager.GetChunkingStrategy() == nil || manager.GetIndexerService() == nil {
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "milvus services are not initialized", nil)
 	}
 
 	docRecord, err := model.KBDocumentDao.GetByID(payload.DocumentID)
 	if err != nil {
-		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load source document", err)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load source document", err)
 	}
+	normalizedDoc, normalizedPath, err := extractNormalizedKnowledgeDocument(ctx, payload.FilePath, payload.FileType, docRecord.FileName)
+	if err != nil {
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "failed to normalize source document", err)
+	}
+
 	kbRecord, err := model.KBKnowledgeBaseDao.GetByID(payload.KBID)
 	if err != nil {
-		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load knowledge base", err)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeUnknown, "failed to load knowledge base", err)
 	}
 	tenantID := kbRecord.TenantID
 	if tenantID == 0 {
@@ -267,22 +190,27 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 
 	collection, err := resolveKnowledgeBaseCollectionForIngest(payload.KBID, payload.Collection)
 	if err != nil {
-		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to resolve knowledge base collection", err)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to resolve knowledge base collection", err)
 	}
 
 	baseMeta := milvus.NewKBDocumentMetadata(tenantID, payload.OperatorAdminID, payload.KBID, payload.DocumentID, docRecord.FileName)
+	sourceFileType := chunkmeta.NormalizeSourceFileType(payload.FileType, docRecord.FileName)
+	baseMeta.SourceFileType = sourceFileType
+	baseMeta.SplitStrategy = chunkmeta.DefaultSplitStrategyForSourceType(sourceFileType)
+	baseMeta.SplitVersion = chunkmeta.VersionForStrategy(baseMeta.SplitStrategy)
 	baseMeta.Extra["collection"] = collection
-	doc := &schema.Document{
-		Content:  cleanedText,
-		MetaData: baseMeta.ToMap(),
-	}
-	chunks, err := manager.GetSplitterService().Split(ctx, []*schema.Document{doc})
+	baseMeta.Extra["normalized_path"] = normalizedPath
+	chunks, err := manager.GetChunkingStrategy().Split(ctx, chunking.Request{
+		Document:       normalizedDoc,
+		BaseMeta:       baseMeta.ToMap(),
+		NormalizedPath: normalizedPath,
+	})
 	if err != nil {
 		errorCode := classifyKnowledgeIngestError(err)
-		return 0, cleanReport, buildKnowledgeIngestError(errorCode, "failed to split knowledge document", err)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(errorCode, "failed to split knowledge document", err)
 	}
 	if len(chunks) == 0 {
-		return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "empty chunks after split", nil)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "empty chunks after split", nil)
 	}
 
 	totalChunks := len(chunks)
@@ -294,21 +222,47 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 			chunk.ID = fmt.Sprintf("kb_%d_doc_%d_chunk_%d_%d", payload.KBID, payload.DocumentID, i, time.Now().UnixNano())
 		}
 	}
-
+	chunkmeta.PrepareChunksForIndexing(chunks, chunkmeta.ContextOptions{
+		Enabled:               config.Global.DocumentSplitter.ContextualEmbeddingEnabled,
+		Strategy:              config.Global.DocumentSplitter.ContextualEmbeddingStrategy,
+		MaxPrefixChars:        config.Global.DocumentSplitter.ContextualEmbeddingMaxPrefixChars,
+		MaxContentChars:       config.Global.DocumentSplitter.ContextualEmbeddingMaxContentChars,
+		SaveContentForDebug:   config.Global.DocumentSplitter.SaveEmbeddingContentForDebug,
+		StoredContentMaxChars: config.Global.DocumentSplitter.EmbeddingContentMaxLength,
+	})
+	ingestStats := summarizeKnowledgeChunks(chunks)
 	indexerService := manager.GetIndexerService()
 	if strings.TrimSpace(collection) != "" {
 		indexerService, err = manager.NewIndexerServiceForCollection(ctx, collection)
 		if err != nil {
-			return 0, cleanReport, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to create collection-specific indexer", err)
+			return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to create collection-specific indexer", err)
 		}
 	}
 
 	if _, err := indexerService.Store(ctx, chunks); err != nil {
 		errorCode := classifyKnowledgeIngestError(err)
-		return 0, cleanReport, buildKnowledgeIngestError(errorCode, "failed to store chunks to milvus", err)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(errorCode, "failed to store chunks to milvus", err)
 	}
 
-	return totalChunks, cleanReport, nil
+	return totalChunks, ingestStats, nil
+}
+
+type knowledgeDocumentSplitter interface {
+	Split(ctx context.Context, docs []*schema.Document) ([]*schema.Document, error)
+	SplitMarkdownDocument(ctx context.Context, doc *schema.Document) ([]*schema.Document, error)
+}
+
+func splitKnowledgeDocument(ctx context.Context, splitter knowledgeDocumentSplitter, doc *schema.Document, sourceFileType string) ([]*schema.Document, error) {
+	if splitter == nil {
+		return nil, fmt.Errorf("splitter is nil")
+	}
+
+	switch chunkmeta.NormalizeSourceFileType(sourceFileType, "") {
+	case chunkmeta.SourceFileTypeMarkdown:
+		return splitter.SplitMarkdownDocument(ctx, doc)
+	default:
+		return splitter.Split(ctx, []*schema.Document{doc})
+	}
 }
 
 func handleKnowledgeIngestFailure(payload KnowledgeIngestPayload, ingestErr error, startedAt time.Time) {
@@ -329,7 +283,7 @@ func handleKnowledgeIngestFailure(payload KnowledgeIngestPayload, ingestErr erro
 			log.Printf("[KB Ingest] failed to mark failed: job_id=%d err=%v", payload.JobID, err)
 		}
 		_ = model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusFailed, errorDetail)
-		logKnowledgeIngest(payload, string(model.KBIngestJobStatusFailed), errorDetail, 0, time.Since(startedAt))
+		logKnowledgeIngest(payload, string(model.KBIngestJobStatusFailed), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
 		metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusFailed), string(errorCode))
 		return
 	}
@@ -347,7 +301,7 @@ func handleKnowledgeIngestFailure(payload KnowledgeIngestPayload, ingestErr erro
 			false,
 		)
 		_ = model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusFailed, errorDetail)
-		logKnowledgeIngest(payload, string(model.KBIngestJobStatusFailed), errorDetail, 0, time.Since(startedAt))
+		logKnowledgeIngest(payload, string(model.KBIngestJobStatusFailed), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
 		metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusFailed), string(errorCode))
 		return
 	}
@@ -375,7 +329,7 @@ func handleKnowledgeIngestFailure(payload KnowledgeIngestPayload, ingestErr erro
 			log.Printf("[KB Ingest Retry] failed to mark dead: job_id=%d err=%v", payload.JobID, err)
 		}
 		_ = model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusFailed, errorDetail)
-		logKnowledgeIngest(payload, string(model.KBIngestJobStatusDead), errorDetail, 0, time.Since(startedAt))
+		logKnowledgeIngest(payload, string(model.KBIngestJobStatusDead), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
 		metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusDead), string(errorCode))
 		return
 	}
@@ -405,7 +359,7 @@ func handleKnowledgeIngestFailure(payload KnowledgeIngestPayload, ingestErr erro
 		errorCode,
 		errorDetail,
 	)
-	logKnowledgeIngest(payload, string(model.KBIngestJobStatusRetrying), errorDetail, 0, time.Since(startedAt))
+	logKnowledgeIngest(payload, string(model.KBIngestJobStatusRetrying), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
 	metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusRetrying), string(errorCode))
 }
 
@@ -498,9 +452,75 @@ func runKnowledgeRetryCompensation(ctx context.Context) {
 	}
 }
 
-func logKnowledgeIngest(payload KnowledgeIngestPayload, status, errorMsg string, chunkCount int, duration time.Duration) {
+func summarizeKnowledgeChunks(chunks []*schema.Document) knowledgeIngestStats {
+	if len(chunks) == 0 {
+		return knowledgeIngestStats{}
+	}
+
+	chunkLens := make([]int, 0, len(chunks))
+	embeddingLens := make([]int, 0, len(chunks))
+	totalChunkChars := 0
+	totalEmbeddingChars := 0
+	semanticResplitCount := 0
+	markdownStructureCount := 0
+
+	for _, chunk := range chunks {
+		if chunk == nil {
+			continue
+		}
+		chunkLen := len([]rune(strings.TrimSpace(chunk.Content)))
+		chunkLens = append(chunkLens, chunkLen)
+		totalChunkChars += chunkLen
+
+		if chunk.MetaData != nil {
+			if value, ok := chunk.MetaData[chunkmeta.KeyEmbeddingContent].(string); ok {
+				embeddingLen := len([]rune(strings.TrimSpace(value)))
+				embeddingLens = append(embeddingLens, embeddingLen)
+				totalEmbeddingChars += embeddingLen
+			}
+			if enabled, ok := chunk.MetaData[chunkmeta.KeySemanticSplitEnabled].(bool); ok && enabled {
+				semanticResplitCount++
+			}
+			if strategy, ok := chunk.MetaData[chunkmeta.KeySplitStrategy].(string); ok && strategy == chunkmeta.SplitStrategyMarkdownV1 {
+				markdownStructureCount++
+			}
+		}
+	}
+
+	return knowledgeIngestStats{
+		AvgChunkChars:               float64(totalChunkChars) / float64(maxInt(len(chunkLens), 1)),
+		P95ChunkChars:               percentileIntValues(chunkLens, 95),
+		AvgEmbeddingChars:           float64(totalEmbeddingChars) / float64(maxInt(len(embeddingLens), 1)),
+		SemanticResplitCount:        semanticResplitCount,
+		MarkdownStructureChunkCount: markdownStructureCount,
+	}
+}
+
+func percentileIntValues(values []int, percentile int) int {
+	if len(values) == 0 {
+		return 0
+	}
+	sort.Ints(values)
+	rank := int(math.Ceil((float64(percentile)/100.0)*float64(len(values)))) - 1
+	if rank < 0 {
+		rank = 0
+	}
+	if rank >= len(values) {
+		rank = len(values) - 1
+	}
+	return values[rank]
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func logKnowledgeIngest(payload KnowledgeIngestPayload, status, errorMsg string, chunkCount int, stats knowledgeIngestStats, duration time.Duration) {
 	log.Printf(
-		"[KB Ingest] job_id=%d document_id=%d kb_id=%d user_id=%d status=%s error_msg=%q chunk_count=%d duration_ms=%d",
+		"[KB Ingest] job_id=%d document_id=%d kb_id=%d user_id=%d status=%s error_msg=%q chunk_count=%d avg_chunk_chars=%.2f p95_chunk_chars=%d avg_embedding_chars=%.2f semantic_resplit_count=%d markdown_structure_chunk_count=%d duration_ms=%d",
 		payload.JobID,
 		payload.DocumentID,
 		payload.KBID,
@@ -508,6 +528,11 @@ func logKnowledgeIngest(payload KnowledgeIngestPayload, status, errorMsg string,
 		status,
 		errorMsg,
 		chunkCount,
+		stats.AvgChunkChars,
+		stats.P95ChunkChars,
+		stats.AvgEmbeddingChars,
+		stats.SemanticResplitCount,
+		stats.MarkdownStructureChunkCount,
 		duration.Milliseconds(),
 	)
 }
@@ -652,80 +677,91 @@ func calculateKnowledgeRetryBackoff(retryCount int) time.Duration {
 	return jittered
 }
 
-func extractKnowledgeRawText(ctx context.Context, filePath, fileType string) (string, error) {
-	_ = ctx
-
+func extractNormalizedKnowledgeDocument(ctx context.Context, filePath, fileType, fileName string) (*documentparser.NormalizedDocument, string, error) {
 	if strings.TrimSpace(filePath) == "" {
-		return "", fmt.Errorf("file path is empty")
+		return nil, "", fmt.Errorf("file path is empty")
 	}
-	if _, err := os.Stat(filePath); err != nil {
-		return "", fmt.Errorf("failed to access file: %w", err)
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read source file: %w", err)
 	}
 
-	normalizedType := strings.ToLower(strings.TrimSpace(fileType))
+	normalizedType := documentparser.NormalizeFileType(fileType)
 	if normalizedType == "" {
-		normalizedType = strings.TrimPrefix(strings.ToLower(filepath.Ext(filePath)), ".")
+		return nil, "", fmt.Errorf("file type is empty")
 	}
 
-	switch normalizedType {
-	case "txt", "md", "markdown":
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			return "", fmt.Errorf("failed to read text file: %w", err)
+	var doc *documentparser.NormalizedDocument
+	if documentparser.IsLocalType(normalizedType) {
+		doc, err = documentparser.NormalizeLocal(ctx, documentparser.LocalRequest{
+			FileName:   fileName,
+			FileType:   normalizedType,
+			SourcePath: filePath,
+			Content:    content,
+		})
+	} else if documentparser.IsProviderType(normalizedType) {
+		timeout := time.Duration(config.Global.RAG.DocumentParser.TimeoutMS) * time.Millisecond
+		provider, providerErr := documentparser.NewProvider(documentparser.ProviderConfig{
+			Provider: config.Global.RAG.DocumentParser.Provider,
+			Endpoint: config.Global.RAG.DocumentParser.Endpoint,
+			Timeout:  timeout,
+		})
+		if providerErr != nil {
+			_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(providerErr))
+			return nil, "", providerErr
 		}
-		text := strings.TrimSpace(string(data))
-		if text == "" {
-			return "", fmt.Errorf("empty text content")
+		options := map[string]interface{}{
+			"engine":      config.Global.RAG.DocumentParser.Engine,
+			"strict_mode": config.Global.RAG.DocumentParser.StrictMode,
+			"ocr": map[string]interface{}{
+				"provider":   config.Global.RAG.DocumentParser.OCR.Provider,
+				"endpoint":   config.Global.RAG.DocumentParser.OCR.Endpoint,
+				"timeout_ms": config.Global.RAG.DocumentParser.OCR.TimeoutMS,
+			},
 		}
-		return text, nil
-	case "pdf":
-		return extractTextFromPDF(filePath)
-	default:
-		return "", fmt.Errorf("unsupported file type: %s", normalizedType)
+		if normalizedType == "pdf" {
+			options["pdf_backend"] = "pypdfium2"
+		}
+		doc, err = provider.Parse(ctx, documentparser.ProviderRequest{
+			FileName: fileName,
+			FileType: normalizedType,
+			Content:  content,
+			Options:  options,
+		})
+	} else {
+		return nil, "", fmt.Errorf("unsupported file type: %s", normalizedType)
 	}
+	if err != nil {
+		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
+		return nil, "", err
+	}
+	doc, err = canonical.Normalize(doc)
+	if err != nil {
+		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
+		return nil, "", err
+	}
+
+	sidecarPath, err := documentparser.SaveNormalizedSidecar(ctx, filePath, doc)
+	if err != nil {
+		return nil, "", err
+	}
+	return doc, sidecarPath, nil
 }
 
-// runCleanerPipeline 运行清洗管道，包含异常保护。
-func runCleanerPipeline(ctx context.Context, rawText, fileType string) (string, *cleaner.CleanReport, error) {
-	if cleaningPipeline == nil {
-		return rawText, nil, nil
+func buildParseErrorSidecar(err error) documentparser.ErrorSidecar {
+	sidecar := documentparser.ErrorSidecar{
+		ErrorCode: "parse_error",
+		Message:   err.Error(),
 	}
 
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("[KB Ingest] cleaner panic recovered: %v", r)
-		}
-	}()
-
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	opts := cleaner.DefaultCleanOptions()
-	opts.RemoveHeaderFooter = config.Global.RAG.Cleaner.RemoveHeaderFooter
-	opts.MergeBrokenLines = config.Global.RAG.Cleaner.MergeBrokenLines
-	opts.StripHTML = config.Global.RAG.Cleaner.StripHTML
-	opts.StripFrontMatter = config.Global.RAG.Cleaner.StripFrontMatter
-	opts.MaxConsecutiveBlankLines = config.Global.RAG.Cleaner.MaxConsecutiveBlankLines
-	opts.MinValidCharRatio = config.Global.RAG.Cleaner.MinValidCharRatio
-	opts.EnableDedup = config.Global.RAG.Cleaner.EnableDedup
-	opts.SimHashThreshold = config.Global.RAG.Cleaner.SimHashThreshold
-	opts.EnablePIIRedaction = config.Global.RAG.Cleaner.EnablePIIRedaction
-	opts.Verbose = config.Global.RAG.Cleaner.Verbose
-	opts.ShadowMode = config.Global.RAG.FeatureFlags.CleanerShadowMode
-
-	cleanedText, report, err := cleaningPipeline.Run(ctx, rawText, fileType, &opts)
-	if err != nil {
-		log.Printf("[KB Ingest] cleaner error: %v", err)
-		return rawText, report, err
+	var providerErr *documentparser.ProviderError
+	if errors.As(err, &providerErr) {
+		sidecar.ErrorCode = providerErr.Code
+		sidecar.Message = providerErr.Message
+		sidecar.Stage = providerErr.Stage
+		sidecar.Page = providerErr.Page
 	}
-
-	if opts.Verbose && report != nil {
-		log.Printf("[KB Ingest] cleaner report: original=%d cleaned=%d removed=%d quality=%.2f steps=%d warnings=%d",
-			report.OriginalLength, report.CleanedLength, report.RemovedChars,
-			report.QualityScore, len(report.Steps), len(report.Warnings))
-	}
-
-	return cleanedText, report, nil
+	return sidecar
 }
 
 func resolveKnowledgeBaseCollectionForIngest(kbID uint64, preferred string) (string, error) {
@@ -759,37 +795,4 @@ func resolveKnowledgeBaseCollectionNameForRetry(kbID uint64) string {
 		return ""
 	}
 	return collection
-}
-
-func extractTextFromPDF(filePath string) (string, error) {
-	f, r, err := pdf.Open(filePath)
-	if err != nil {
-		return "", fmt.Errorf("failed to open pdf: %w", err)
-	}
-	defer func() {
-		_ = f.Close()
-	}()
-
-	var builder strings.Builder
-	totalPages := r.NumPage()
-
-	for pageIndex := 1; pageIndex <= totalPages; pageIndex++ {
-		p := r.Page(pageIndex)
-		if p.V.IsNull() {
-			continue
-		}
-
-		pageText, err := p.GetPlainText(nil)
-		if err != nil {
-			return "", fmt.Errorf("failed to extract pdf text on page %d: %w", pageIndex, err)
-		}
-		builder.WriteString(pageText)
-		builder.WriteString("\n")
-	}
-
-	text := strings.TrimSpace(builder.String())
-	if text == "" {
-		return "", errors.New("empty text extracted from pdf")
-	}
-	return text, nil
 }

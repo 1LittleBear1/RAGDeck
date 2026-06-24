@@ -80,6 +80,17 @@ llm:
 rag:
   enabled: false
   environment: dev
+  document_parser:
+    provider: http
+    engine: docling
+    endpoint: http://parser-provider:9000/parse
+    timeout_ms: 60000
+    strict_mode: true
+    save_sidecar: true
+    ocr:
+      provider: http
+      endpoint: http://paddleocr:9000/ocr
+      timeout_ms: 30000
   feature_flags:
     enable_prod_guard: false
     enable_ingest_retry: false
@@ -88,7 +99,7 @@ rag:
     enable_query_rewrite: false
     enable_dynamic_topk: false
     enable_advanced_rerank: false
-    enable_parent_child_retrieval: false
+    enable_parent_child_retrieval: true
     enable_strategic_topk: false
     enable_evidence_refusal: false
     enable_citation_consistency: false
@@ -101,6 +112,10 @@ rag:
     retrieve_timeout_ms: 3000
     user_qps_limit: 20
   phase2:
+    fusion_strategy: minmax_v1
+    rrf_k: 60
+    rrf_dense_weight: 0.7
+    rrf_sparse_weight: 0.3
     hybrid_dense_weight: 0.7
     hybrid_sparse_weight: 0.3
     candidate_topk: 10
@@ -137,6 +152,9 @@ rag:
 
 # Embedding 服务配置
 Embedding:
+  EnableCache: false # query embedding process-local cache switch
+  CacheTTLSeconds: 1800 # query embedding cache TTL in seconds
+  CacheMaxEntries: 2000 # max query embedding cache entries per process
   # 认证配置（APIKey 或 AccessKey/SecretKey 二选一）
   # 支持环境变量引用语法：${VAR_NAME} 或 $VAR_NAME
   APIKey: '${EMBEDDING_API_KEY}' # 从环境变量 EMBEDDING_API_KEY 读取
@@ -192,6 +210,22 @@ DocumentSplitter:
     - '! ' # 英文感叹号
     - '? ' # 英文问号
   KeepType: 0 # 分隔符保留策略: 0=不保留, 1=保留在开头, 2=保留在结尾
+  ContextualEmbeddingEnabled: false
+  ContextualEmbeddingStrategy: "title_section_v1"
+  ContextualEmbeddingMaxPrefixChars: 400
+  ContextualEmbeddingMaxContentChars: 3000
+  SaveEmbeddingContentForDebug: false
+  EmbeddingContentMaxLength: 1200
+  SemanticSecondarySplitEnabled: false
+  SemanticMinBlockSize: 1200
+  SemanticTargetChunkSize: 1000
+  SemanticMaxChunkSize: 1400
+  SemanticBreakpointPercentile: 20
+  SemanticMinSentencesPerChunk: 2
+  AgenticChunkingEnabled: false
+  AgenticChunkingMode: "shadow"
+  AgenticChunkingMaxDocumentChars: 30000
+  AgenticChunkingAllowedKBIDs: []
 
 # 微信配置
 wechat:

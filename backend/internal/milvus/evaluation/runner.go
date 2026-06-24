@@ -60,32 +60,53 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 			}
 			refusalExpected := expectsRefusal(item)
 			queryMetrics = append(queryMetrics, QueryMetrics{
-				QueryID:              item.ID,
-				Query:                item.Query,
-				QueryType:            item.QueryType,
-				Tags:                 item.Tags,
-				TopK:                 topK,
-				Latency:              latency,
-				RecallAtK:            computeRecallAtK(item.RelevantIDs, resultIDs, topK),
-				MRR:                  computeMRR(item.RelevantIDs, resultIDs, topK),
-				NDCG:                 computeNDCG(item.RelevantIDs, resultIDs, topK),
-				CitationAccuracy:     computeCitationAccuracy(item.CitationTargets, item.RelevantIDs, outcome.Items, topK),
-				CitationPrecision:    computeCitationPrecision(item.CitationTargets, item.RelevantIDs, outcome.Items, topK),
-				CitationRecall:       computeCitationRecall(item.CitationTargets, item.RelevantIDs, outcome.Items, topK),
-				LongDocCompleteness:  computeLongDocCompleteness(outcome.Items, topK),
-				Refused:              outcome.Refused,
-				RefusalReason:        outcome.RefusalReason,
-				RefusalExpected:      refusalExpected,
-				RefusalCorrect:       outcome.Refused == refusalExpected,
-				RefusalFalsePositive: outcome.Refused && !refusalExpected,
-				ParentFillCount:      outcome.ParentFillCount,
-				RewriteApplied:       outcome.RewriteApplied,
-				ModelRewriteApplied:  outcome.ModelRewriteApplied,
-				DenseContribution:    outcome.DenseContribution,
-				SparseContribution:   outcome.SparseContribution,
-				ResultIDs:            resultIDs,
-				RelevantIDs:          item.RelevantIDs,
-				CitationTargets:      item.CitationTargets,
+				QueryID:                     item.ID,
+				Query:                       item.Query,
+				QueryType:                   item.QueryType,
+				Tags:                        item.Tags,
+				TopK:                        topK,
+				Latency:                     latency,
+				RecallAtK:                   computeRecallAtK(item.RelevantIDs, resultIDs, topK),
+				MRR:                         computeMRR(item.RelevantIDs, resultIDs, topK),
+				NDCG:                        computeNDCG(item.RelevantIDs, resultIDs, topK),
+				CitationAccuracy:            computeCitationAccuracy(item.CitationTargets, item.RelevantIDs, outcome.Items, topK),
+				CitationPrecision:           computeCitationPrecision(item.CitationTargets, item.RelevantIDs, outcome.Items, topK),
+				CitationRecall:              computeCitationRecall(item.CitationTargets, item.RelevantIDs, outcome.Items, topK),
+				LongDocCompleteness:         computeLongDocCompleteness(outcome.Items, topK),
+				ContextualRecallGain:        outcome.ContextualRecallGain,
+				ChunkPurity:                 outcome.ChunkPurity,
+				ChunkSelfContainedRate:      outcome.ChunkSelfContained,
+				IngestLatencyMS:             outcome.IngestLatencyMS,
+				EmbeddingTextLength:         outcome.EmbeddingTextLength,
+				ChunksPerDocument:           outcome.ChunksPerDocument,
+				Refused:                     outcome.Refused,
+				RefusalReason:               outcome.RefusalReason,
+				RefusalExpected:             refusalExpected,
+				RefusalCorrect:              outcome.Refused == refusalExpected,
+				RefusalFalsePositive:        outcome.Refused && !refusalExpected,
+				ParentFillCount:             outcome.ParentFillCount,
+				RewriteApplied:              outcome.RewriteApplied,
+				ModelRewriteApplied:         outcome.ModelRewriteApplied,
+				ExpectedPrimaryRoute:        item.ExpectedPrimaryRoute,
+				ExpectedParticipatingRoutes: append([]string(nil), item.ExpectedParticipatingRoutes...),
+				MustContainTerms:            append([]string(nil), item.MustContainTerms...),
+				DenseHits:                   outcome.DenseHits,
+				SparseHits:                  outcome.SparseHits,
+				DenseParticipation:          outcome.DenseParticipation,
+				SparseParticipation:         outcome.SparseParticipation,
+				PrimaryDenseCount:           outcome.PrimaryDenseCount,
+				PrimarySparseCount:          outcome.PrimarySparseCount,
+				DualRouteFinalCount:         outcome.DualRouteFinalCount,
+				PrimaryRoute:                resolvePrimaryRoute(outcome),
+				EmptyResult:                 len(resultIDs) == 0,
+				EmptyReason:                 outcome.EmptyReason,
+				DenseContribution:           outcome.DenseContribution,
+				SparseContribution:          outcome.SparseContribution,
+				SparseCandidateBefore:       outcome.SparseCandidateBefore,
+				SparseCandidateAfter:        outcome.SparseCandidateAfter,
+				ResultIDs:                   resultIDs,
+				RelevantIDs:                 item.RelevantIDs,
+				CitationTargets:             item.CitationTargets,
 			})
 			latencies = append(latencies, latency)
 			totalLatency += latency
@@ -108,13 +129,14 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 	}
 
 	report := &Report{
-		DatasetSize:  len(dataset),
-		GeneratedAt:  time.Now(),
-		Results:      results,
-		Contribution: buildContribution(results),
-		Comparison:   buildComparison(*baseline, *candidate),
-		Baseline:     baseline.Strategy.Name,
-		Candidate:    candidate.Strategy.Name,
+		DatasetSize:    len(dataset),
+		GeneratedAt:    time.Now(),
+		FusionStrategy: resolveReportFusionStrategy(*baseline, *candidate),
+		Results:        results,
+		Contribution:   buildContribution(results),
+		Comparison:     buildComparison(*baseline, *candidate),
+		Baseline:       baseline.Strategy.Name,
+		Candidate:      candidate.Strategy.Name,
 	}
 	report.Gate = EvaluateGate(report.Comparison, thresholds)
 	return report, nil
@@ -130,7 +152,9 @@ func buildContribution(results []StrategyResult) []StrategyDelta {
 		prev := results[i-1]
 		deltas = append(deltas, StrategyDelta{
 			Strategy:                  current.Strategy.Name,
+			FusionStrategy:            current.Strategy.FusionStrategy,
 			ComparedTo:                prev.Strategy.Name,
+			ComparedToFusionStrategy:  prev.Strategy.FusionStrategy,
 			RecallDelta:               current.Metrics.RecallAtK - prev.Metrics.RecallAtK,
 			MRRDelta:                  current.Metrics.MRR - prev.Metrics.MRR,
 			NDCGDelta:                 current.Metrics.NDCG - prev.Metrics.NDCG,
@@ -138,8 +162,24 @@ func buildContribution(results []StrategyResult) []StrategyDelta {
 			CitationPrecisionDelta:    current.Metrics.CitationPrecision - prev.Metrics.CitationPrecision,
 			CitationRecallDelta:       current.Metrics.CitationRecall - prev.Metrics.CitationRecall,
 			LongDocCompletenessDelta:  current.Metrics.LongDocCompleteness - prev.Metrics.LongDocCompleteness,
+			ContextualRecallGainDelta: current.Metrics.ContextualRecallGain - prev.Metrics.ContextualRecallGain,
+			ChunkPurityDelta:          current.Metrics.ChunkPurity - prev.Metrics.ChunkPurity,
+			ChunkSelfContainedDelta:   current.Metrics.ChunkSelfContainedRate - prev.Metrics.ChunkSelfContainedRate,
 			ParentFillGainDelta:       current.Metrics.ParentFillGain - prev.Metrics.ParentFillGain,
 			RefusalFalsePositiveDelta: current.Metrics.RefusalFalsePositiveRate - prev.Metrics.RefusalFalsePositiveRate,
+			DenseHitRateDelta:         current.Metrics.DenseHitRate - prev.Metrics.DenseHitRate,
+			SparseHitRateDelta:        current.Metrics.SparseHitRate - prev.Metrics.SparseHitRate,
+			DenseParticipationDelta:   current.Metrics.DenseParticipationRate - prev.Metrics.DenseParticipationRate,
+			SparseParticipationDelta:  current.Metrics.SparseParticipationRate - prev.Metrics.SparseParticipationRate,
+			PrimaryDenseRateDelta:     current.Metrics.PrimaryDenseRate - prev.Metrics.PrimaryDenseRate,
+			PrimarySparseRateDelta:    current.Metrics.PrimarySparseRate - prev.Metrics.PrimarySparseRate,
+			EmptyRateDelta:            current.Metrics.EmptyRate - prev.Metrics.EmptyRate,
+			IngestP95DeltaMS:          current.Metrics.IngestP95MS - prev.Metrics.IngestP95MS,
+			IngestP95DeltaRatio:       computeDeltaRatio(prev.Metrics.IngestP95MS, current.Metrics.IngestP95MS),
+			AvgEmbeddingLengthDelta:   current.Metrics.AvgEmbeddingTextLength - prev.Metrics.AvgEmbeddingTextLength,
+			P95EmbeddingLengthDelta:   current.Metrics.P95EmbeddingTextLength - prev.Metrics.P95EmbeddingTextLength,
+			AvgChunksPerDocDelta:      current.Metrics.AvgChunksPerDocument - prev.Metrics.AvgChunksPerDocument,
+			P95ChunksPerDocDelta:      current.Metrics.P95ChunksPerDocument - prev.Metrics.P95ChunksPerDocument,
 			P95LatencyDeltaMS:         current.Metrics.P95LatencyMS - prev.Metrics.P95LatencyMS,
 		})
 	}
@@ -147,13 +187,11 @@ func buildContribution(results []StrategyResult) []StrategyDelta {
 }
 
 func buildComparison(baseline, candidate StrategyResult) ComparisonSummary {
-	ratio := 0.0
-	if baseline.Metrics.P95LatencyMS > 0 {
-		ratio = (candidate.Metrics.P95LatencyMS - baseline.Metrics.P95LatencyMS) / baseline.Metrics.P95LatencyMS
-	}
 	return ComparisonSummary{
 		Baseline:                     baseline.Strategy.Name,
 		Candidate:                    candidate.Strategy.Name,
+		BaselineFusionStrategy:       baseline.Strategy.FusionStrategy,
+		CandidateFusionStrategy:      candidate.Strategy.FusionStrategy,
 		RecallDelta:                  candidate.Metrics.RecallAtK - baseline.Metrics.RecallAtK,
 		MRRDelta:                     candidate.Metrics.MRR - baseline.Metrics.MRR,
 		NDCGDelta:                    candidate.Metrics.NDCG - baseline.Metrics.NDCG,
@@ -161,16 +199,39 @@ func buildComparison(baseline, candidate StrategyResult) ComparisonSummary {
 		CitationPrecisionDelta:       candidate.Metrics.CitationPrecision - baseline.Metrics.CitationPrecision,
 		CitationRecallDelta:          candidate.Metrics.CitationRecall - baseline.Metrics.CitationRecall,
 		LongDocCompletenessDelta:     candidate.Metrics.LongDocCompleteness - baseline.Metrics.LongDocCompleteness,
+		ContextualRecallGainDelta:    candidate.Metrics.ContextualRecallGain - baseline.Metrics.ContextualRecallGain,
+		ChunkPurityDelta:             candidate.Metrics.ChunkPurity - baseline.Metrics.ChunkPurity,
+		ChunkSelfContainedDelta:      candidate.Metrics.ChunkSelfContainedRate - baseline.Metrics.ChunkSelfContainedRate,
 		ParentFillGainDelta:          candidate.Metrics.ParentFillGain - baseline.Metrics.ParentFillGain,
 		EvidenceRefusalRateDelta:     candidate.Metrics.EvidenceRefusalRate - baseline.Metrics.EvidenceRefusalRate,
 		RefusalFalsePositiveRate:     candidate.Metrics.RefusalFalsePositiveRate,
 		RewriteGainDelta:             computeRewriteGainDelta(baseline, candidate),
 		DenseRouteContributionDelta:  candidate.Metrics.DenseRouteContribution - baseline.Metrics.DenseRouteContribution,
 		SparseRouteContributionDelta: candidate.Metrics.SparseRouteContribution - baseline.Metrics.SparseRouteContribution,
+		DenseHitRateDelta:            candidate.Metrics.DenseHitRate - baseline.Metrics.DenseHitRate,
+		SparseHitRateDelta:           candidate.Metrics.SparseHitRate - baseline.Metrics.SparseHitRate,
+		DenseParticipationRateDelta:  candidate.Metrics.DenseParticipationRate - baseline.Metrics.DenseParticipationRate,
+		SparseParticipationRateDelta: candidate.Metrics.SparseParticipationRate - baseline.Metrics.SparseParticipationRate,
+		PrimaryDenseRateDelta:        candidate.Metrics.PrimaryDenseRate - baseline.Metrics.PrimaryDenseRate,
+		PrimarySparseRateDelta:       candidate.Metrics.PrimarySparseRate - baseline.Metrics.PrimarySparseRate,
+		EmptyRateDelta:               candidate.Metrics.EmptyRate - baseline.Metrics.EmptyRate,
+		IngestP95DeltaMS:             candidate.Metrics.IngestP95MS - baseline.Metrics.IngestP95MS,
+		IngestP95DeltaRatio:          computeDeltaRatio(baseline.Metrics.IngestP95MS, candidate.Metrics.IngestP95MS),
+		AvgEmbeddingLengthDelta:      candidate.Metrics.AvgEmbeddingTextLength - baseline.Metrics.AvgEmbeddingTextLength,
+		P95EmbeddingLengthDelta:      candidate.Metrics.P95EmbeddingTextLength - baseline.Metrics.P95EmbeddingTextLength,
+		AvgChunksPerDocDelta:         candidate.Metrics.AvgChunksPerDocument - baseline.Metrics.AvgChunksPerDocument,
+		P95ChunksPerDocDelta:         candidate.Metrics.P95ChunksPerDocument - baseline.Metrics.P95ChunksPerDocument,
 		P95LatencyDeltaMS:            candidate.Metrics.P95LatencyMS - baseline.Metrics.P95LatencyMS,
-		P95LatencyDeltaRatio:         ratio,
+		P95LatencyDeltaRatio:         computeDeltaRatio(baseline.Metrics.P95LatencyMS, candidate.Metrics.P95LatencyMS),
 		CandidateModelRewrite:        candidate.Strategy.EnableModelAssistedRewrite,
 	}
+}
+
+func resolveReportFusionStrategy(baseline, candidate StrategyResult) string {
+	if candidate.Strategy.FusionStrategy != "" {
+		return candidate.Strategy.FusionStrategy
+	}
+	return baseline.Strategy.FusionStrategy
 }
 
 func expectsRefusal(item DatasetCase) bool {
@@ -208,6 +269,26 @@ func computeRewriteGainDelta(baseline, candidate StrategyResult) float64 {
 		return 0
 	}
 	return total / float64(count)
+}
+
+func resolvePrimaryRoute(outcome SearchOutcome) string {
+	switch {
+	case outcome.PrimaryDenseCount > 0 && outcome.PrimarySparseCount > 0:
+		return "mixed"
+	case outcome.PrimaryDenseCount > 0:
+		return "dense"
+	case outcome.PrimarySparseCount > 0:
+		return "sparse"
+	default:
+		return ""
+	}
+}
+
+func computeDeltaRatio(baseline, candidate float64) float64 {
+	if baseline <= 0 {
+		return 0
+	}
+	return (candidate - baseline) / baseline
 }
 
 func resolveStrategyResult(results []StrategyResult, explicitName string, preferBaseline, preferCandidate bool) *StrategyResult {

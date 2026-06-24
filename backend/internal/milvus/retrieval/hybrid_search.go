@@ -2,10 +2,9 @@ package retrieval
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
-	"strconv"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"interview-agents/internal/observability/metrics"
-	"interview-agents/pkg/cache"
 )
 
 const (
@@ -64,20 +62,23 @@ type HybridRetriever struct {
 	parentChild     *parentChildPostProcessor
 	citationChecker *CitationConsistencyChecker
 	config          *HybridRetrieverConfig
-	semanticCache   *cache.SemanticCache
 }
 
 type HybridRetrieverConfig struct {
-	CandidateTopK int
-	DenseWeight   float64
-	SparseWeight  float64
-	SparseConfig  *SparseRetrieverConfig
-	RerankerImpl  Reranker
-	QueryRewriter QueryRewriter
-	DynamicTopK   DynamicTopKConfig
-	ParentChild   ParentChildConfig
-	EvidenceGate  EvidenceGateConfig
-	CitationCheck CitationConsistencyConfig
+	CandidateTopK   int
+	FusionStrategy  string
+	RRFK            int
+	RRFDenseWeight  float64
+	RRFSparseWeight float64
+	DenseWeight     float64
+	SparseWeight    float64
+	SparseConfig    *SparseRetrieverConfig
+	RerankerImpl    Reranker
+	QueryRewriter   QueryRewriter
+	DynamicTopK     DynamicTopKConfig
+	ParentChild     ParentChildConfig
+	EvidenceGate    EvidenceGateConfig
+	CitationCheck   CitationConsistencyConfig
 }
 
 func NewHybridRetriever(retriever *RetrieverService, config *HybridRetrieverConfig) (*HybridRetriever, error) {
@@ -95,6 +96,18 @@ func NewHybridRetriever(retriever *RetrieverService, config *HybridRetrieverConf
 	}
 	if config.SparseWeight <= 0 {
 		config.SparseWeight = 0.3
+	}
+	if strings.TrimSpace(config.FusionStrategy) == "" {
+		config.FusionStrategy = "minmax_v1"
+	}
+	if config.RRFK <= 0 {
+		config.RRFK = 60
+	}
+	if config.RRFDenseWeight <= 0 {
+		config.RRFDenseWeight = config.DenseWeight
+	}
+	if config.RRFSparseWeight <= 0 {
+		config.RRFSparseWeight = config.SparseWeight
 	}
 
 	sparseRetriever, err := NewSparseRetriever(retriever.client, retriever.config.Collection, config.SparseConfig)
@@ -194,60 +207,7 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 		req.ReleaseID = strings.TrimSpace(opts.ReleaseID)
 	}
 
-	// ★ 语义缓存：先 Embedding 再查缓存
-	var queryVectors []float64 // 保存向量，后面写缓存复用，避免重复 Embedding
-	var cacheMaxSim float64
-	var cacheBestQuery string
-	if h.semanticCache != nil && opts.ActiveGlobalKBID > 0 {
-		embedder := h.retriever.config.Embedding
-		if embedder != nil {
-			vectors, embedErr := embedder.EmbedStrings(ctx, []string{query})
-			if embedErr == nil && len(vectors) > 0 {
-				queryVectors = vectors[0]
-				kbIDStr := strconv.FormatUint(opts.ActiveGlobalKBID, 10)
-				cached, hit, maxSim, bestQuery, cacheErr := h.semanticCache.Get(ctx, kbIDStr, vectors[0])
-				cacheMaxSim = maxSim
-				cacheBestQuery = bestQuery
-				if cacheErr == nil && hit {
-					var documents []*schema.Document
-					if jsonErr := json.Unmarshal(cached.Results, &documents); jsonErr == nil {
-						CacheHit.Inc()
-						return &SearchResult{
-							Documents: documents,
-							Metrics: SearchMetrics{
-								EmbeddingMs:         0,
-								Strategy:            "cache",
-								RetrieverVersion:    HybridRetrieverVersion,
-								DenseHits:           len(documents),
-								DenseContribution:   len(documents),
-								CacheMaxSimilarity:  maxSim,
-								CacheBestMatchQuery: bestQuery,
-							},
-						}, nil
-					}
-				}
-				CacheMiss.Inc()
-			}
-		}
-	}
-
-	result, err := h.SearchWithRequestAndMetrics(ctx, req)
-	if err == nil && result != nil && (cacheMaxSim > 0 || cacheBestQuery != "") {
-		result.Metrics.CacheMaxSimilarity = cacheMaxSim
-		result.Metrics.CacheBestMatchQuery = cacheBestQuery
-	}
-
-	// ★ 语义缓存：异步写缓存（复用上面算好的 queryVectors，不再重复 Embedding）
-	if h.semanticCache != nil && opts.ActiveGlobalKBID > 0 && err == nil && len(result.Documents) > 0 && len(queryVectors) > 0 {
-		go func() {
-			kbIDStr := strconv.FormatUint(opts.ActiveGlobalKBID, 10)
-			if setErr := h.semanticCache.Set(context.Background(), kbIDStr, query, queryVectors, result.Documents); setErr != nil {
-				log.Printf("[SemanticCache] async Set failed: %v", setErr)
-			}
-		}()
-	}
-
-	return result, err
+	return h.SearchWithRequestAndMetrics(ctx, req)
 }
 
 func (h *HybridRetriever) SearchWithRequest(ctx context.Context, req *HybridSearchRequest) ([]*schema.Document, error) {
@@ -321,14 +281,20 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	go func() {
 		defer wg.Done()
 		routeStart := time.Now()
-		docs, err := h.sparseRetriever.Search(ctx, req)
+		docs, sparseStats, err := h.sparseRetriever.Search(ctx, req)
 		resultCh <- routeResult{
 			route:    routeSparse,
 			docs:     docs,
 			err:      err,
 			duration: time.Since(routeStart),
 			metrics: SearchMetrics{
-				SparseHits: len(docs),
+				SparseHits:            len(docs),
+				SparseTerms:           append([]string(nil), sparseStats.Terms...),
+				SparseFallbackReason:  sparseStats.FallbackReason,
+				TermSources:           copyStringMap(sparseStats.TermSources),
+				DroppedTerms:          copyStringMap(sparseStats.DroppedTerms),
+				SparseCandidateBefore: sparseStats.CandidateCountBefore,
+				SparseCandidateAfter:  sparseStats.CandidateCountAfter,
 			},
 		}
 	}()
@@ -337,13 +303,14 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	close(resultCh)
 
 	var (
-		denseDocs   []*schema.Document
-		sparseDocs  []*schema.Document
-		denseErr    error
-		sparseErr   error
-		denseMS     int64
-		sparseMS    int64
-		denseMetric SearchMetrics
+		denseDocs    []*schema.Document
+		sparseDocs   []*schema.Document
+		denseErr     error
+		sparseErr    error
+		denseMS      int64
+		sparseMS     int64
+		denseMetric  SearchMetrics
+		sparseMetric SearchMetrics
 	)
 	for routeRes := range resultCh {
 		switch routeRes.route {
@@ -356,6 +323,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 			sparseDocs = routeRes.docs
 			sparseErr = routeRes.err
 			sparseMS = routeRes.duration.Milliseconds()
+			sparseMetric = routeRes.metrics
 		}
 		h.observeRouteMetric(routeRes.route, routeRes.duration, routeRes.err, len(routeRes.docs))
 	}
@@ -366,15 +334,23 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 				Route:     routeDense,
 				Query:     req.DenseQuery,
 				Hits:      SnapshotDocuments(denseDocs),
+				HitsCount: len(denseDocs),
 				LatencyMs: denseMS,
 				Error:     toLogError(denseErr),
 			},
 			{
-				Route:     routeSparse,
-				Query:     req.SparseQuery,
-				Hits:      SnapshotDocuments(sparseDocs),
-				LatencyMs: sparseMS,
-				Error:     toLogError(sparseErr),
+				Route:                routeSparse,
+				Query:                req.SparseQuery,
+				Hits:                 SnapshotDocuments(sparseDocs),
+				HitsCount:            len(sparseDocs),
+				SparseTerms:          append([]string(nil), sparseMetric.SparseTerms...),
+				FallbackReason:       sparseMetric.SparseFallbackReason,
+				TermSources:          copyStringMap(sparseMetric.TermSources),
+				DroppedTerms:         copyStringMap(sparseMetric.DroppedTerms),
+				CandidateCountBefore: sparseMetric.SparseCandidateBefore,
+				CandidateCountAfter:  sparseMetric.SparseCandidateAfter,
+				LatencyMs:            sparseMS,
+				Error:                toLogError(sparseErr),
 			},
 		},
 		StageDurations: map[string]int64{
@@ -415,41 +391,53 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		return &SearchResult{
 			Documents: []*schema.Document{},
 			Metrics: SearchMetrics{
-				EmbeddingMs:           denseMetric.EmbeddingMs,
-				SearchMs:              denseMetric.SearchMs + sparseMS,
-				PostprocessMs:         maxInt64(0, totalMS-denseMetric.EmbeddingMs-(denseMetric.SearchMs+sparseMS)),
-				HitCount:              0,
-				CandidateTopK:         topKDecision.CandidateTopK,
-				FinalTopK:             0,
-				TokenBudget:           topKDecision.TokenBudget,
-				TruncateReason:        topKDecision.TruncateReason,
-				Strategy:              "phase2",
-				RetrieverVersion:      HybridRetrieverVersion,
-				RewriteStrategy:       req.RewriteStrategy,
-				RewriteApplied:        req.RewriteApplied,
-				OriginalQuery:         req.OriginalQuery,
-				RewriteQuery:          req.RewriteQuery,
-				FinalQuery:            req.FinalQuery,
-				DenseQuery:            req.DenseQuery,
-				SparseQuery:           req.SparseQuery,
-				RouteRewriteDense:     resolveRouteRewriteStrategyFromRequest(req, routeDense),
-				RouteRewriteSparse:    resolveRouteRewriteStrategyFromRequest(req, routeSparse),
-				TermDictScope:         req.TermDictScope,
-				TermDictVersion:       req.TermDictVersion,
-				TermHits:              append([]string(nil), req.TermHits...),
-				ModelRewriteApplied:   req.ModelRewriteApplied,
-				ModelRewriteShadow:    req.ModelRewriteShadow,
-				ModelRewriteRiskLevel: req.ModelRewriteRiskLevel,
-				ModelRewriteTerms:     append([]string(nil), req.ModelRewriteTerms...),
-				EmptyReason:           EmptyReasonAfterRetrieve,
-				DenseHits:             len(denseDocs),
-				SparseHits:            len(sparseDocs),
-				ParentChildEnabled:    h.parentChild != nil,
-				ParentFillStrategy:    h.parentChildStrategy(),
-				EvidenceGateResult:    evidenceOutcome.Result,
-				RefusalReason:         evidenceOutcome.RefusalReason,
-				CitationSupportScore:  evidenceOutcome.CitationSupportScore,
-				EvidenceGateError:     evidenceOutcome.Error,
+				EmbeddingMs:            denseMetric.EmbeddingMs,
+				EmbeddingCacheEnabled:  denseMetric.EmbeddingCacheEnabled,
+				EmbeddingCacheHit:      denseMetric.EmbeddingCacheHit,
+				EmbeddingCacheLookupMs: denseMetric.EmbeddingCacheLookupMs,
+				EmbeddingCacheReason:   denseMetric.EmbeddingCacheReason,
+				SearchMs:               denseMetric.SearchMs + sparseMS,
+				PostprocessMs:          maxInt64(0, totalMS-denseMetric.EmbeddingMs-(denseMetric.SearchMs+sparseMS)),
+				HitCount:               0,
+				CandidateTopK:          topKDecision.CandidateTopK,
+				FinalTopK:              0,
+				TokenBudget:            topKDecision.TokenBudget,
+				TruncateReason:         topKDecision.TruncateReason,
+				Strategy:               "phase2",
+				RetrieverVersion:       HybridRetrieverVersion,
+				FusionStrategy:         h.config.FusionStrategy,
+				RRFK:                   h.config.RRFK,
+				RewriteStrategy:        req.RewriteStrategy,
+				RewriteApplied:         req.RewriteApplied,
+				OriginalQuery:          req.OriginalQuery,
+				RewriteQuery:           req.RewriteQuery,
+				FinalQuery:             req.FinalQuery,
+				DenseQuery:             req.DenseQuery,
+				SparseQuery:            req.SparseQuery,
+				RouteRewriteDense:      resolveRouteRewriteStrategyFromRequest(req, routeDense),
+				RouteRewriteSparse:     resolveRouteRewriteStrategyFromRequest(req, routeSparse),
+				TermDictScope:          req.TermDictScope,
+				TermDictVersion:        req.TermDictVersion,
+				TermHits:               append([]string(nil), req.TermHits...),
+				ModelRewriteApplied:    req.ModelRewriteApplied,
+				ModelRewriteShadow:     req.ModelRewriteShadow,
+				ModelRewriteRiskLevel:  req.ModelRewriteRiskLevel,
+				ModelRewriteTerms:      append([]string(nil), req.ModelRewriteTerms...),
+				EmptyReason:            EmptyReasonAfterRetrieve,
+				DenseHits:              len(denseDocs),
+				SparseHits:             len(sparseDocs),
+				SparseTerms:            append([]string(nil), sparseMetric.SparseTerms...),
+				SparseFallbackReason:   sparseMetric.SparseFallbackReason,
+				TermSources:            copyStringMap(sparseMetric.TermSources),
+				DroppedTerms:           copyStringMap(sparseMetric.DroppedTerms),
+				SparseCandidateBefore:  sparseMetric.SparseCandidateBefore,
+				SparseCandidateAfter:   sparseMetric.SparseCandidateAfter,
+				ParentChildEnabled:     h.parentChild != nil,
+				ParentFillStrategy:     h.parentChildStrategy(),
+				EvidenceGateResult:     evidenceOutcome.Result,
+				RefusalReason:          evidenceOutcome.RefusalReason,
+				CitationSupportScore:   evidenceOutcome.CitationSupportScore,
+				EvidenceGateError:      evidenceOutcome.Error,
 			},
 			Debug: debugTrace,
 		}, nil
@@ -457,8 +445,12 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 
 	fusionBefore := append(append([]*schema.Document(nil), denseDocs...), sparseDocs...)
 	fused := FuseRouteCandidates(denseDocs, sparseDocs, FusionConfig{
-		DenseWeight:  h.config.DenseWeight,
-		SparseWeight: h.config.SparseWeight,
+		FusionStrategy:  h.config.FusionStrategy,
+		RRFK:            h.config.RRFK,
+		DenseWeight:     h.config.DenseWeight,
+		SparseWeight:    h.config.SparseWeight,
+		RRFDenseWeight:  h.config.RRFDenseWeight,
+		RRFSparseWeight: h.config.RRFSparseWeight,
 	})
 	debugTrace.Fusion = FusionDebugInfo{
 		Before: SnapshotDocuments(fusionBefore),
@@ -471,10 +463,10 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 			"[RAG:L2] request_id=%s query=%q rewrite=%q final_query=%q rewrite_strategy=%q rewrite_applied=%t expr=%q candidate_topk=%d final_topk=%d token_budget=%d truncate_reason=%q topk_policy_version=%q score_distribution=%q rerank_gap=%.4f evidence_density=%.4f topk_decision_reason=%q evidence_gate_result=%q refusal_reason=%q citation_support_score=%.4f evidence_gate_error=%q routes=%s route_hits={dense:%d,sparse:%d} final_count=0 empty_reason=%s duration_ms=%d dense_ms=%d sparse_ms=%d dense_error=%q sparse_error=%q",
 			req.RequestID, req.OriginalQuery, req.RewriteQuery, req.FinalQuery, req.RewriteStrategy, req.RewriteApplied, req.Expr, topKDecision.CandidateTopK, topKDecision.FinalTopK, topKDecision.TokenBudget, topKDecision.TruncateReason, topKDecision.PolicyVersion, topKDecision.ScoreDistribution, topKDecision.RerankGap, topKDecision.EvidenceDensity, topKDecision.DecisionReason, evidenceOutcome.Result, evidenceOutcome.RefusalReason, evidenceOutcome.CitationSupportScore, evidenceOutcome.Error, "dense+sparse", len(denseDocs), len(sparseDocs), EmptyReasonAfterFusion, totalMS, denseMS, sparseMS, toLogError(denseErr), toLogError(sparseErr),
 		)
-		return h.buildHybridResultMetrics(req, denseMetric, len(denseDocs), len(sparseDocs), sparseMS, topKDecision, totalMS, nil, EmptyReasonAfterFusion, evidenceOutcome, debugTrace), nil
+		return h.buildHybridResultMetrics(req, denseMetric, sparseMetric, len(denseDocs), len(sparseDocs), sparseMS, topKDecision, totalMS, nil, EmptyReasonAfterFusion, evidenceOutcome, debugTrace), nil
 	}
 
-	merged := DeduplicateFusedDocuments(fused)
+	merged := applyTitleMatchBoost(req.FinalQuery, DeduplicateFusedDocuments(fused))
 	debugTrace.Dedupe = DedupeDebugInfo{
 		BeforeCount: len(fused),
 		AfterCount:  len(merged),
@@ -487,7 +479,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 			"[RAG:L2] request_id=%s query=%q rewrite=%q final_query=%q rewrite_strategy=%q rewrite_applied=%t expr=%q candidate_topk=%d final_topk=%d token_budget=%d truncate_reason=%q topk_policy_version=%q score_distribution=%q rerank_gap=%.4f evidence_density=%.4f topk_decision_reason=%q evidence_gate_result=%q refusal_reason=%q citation_support_score=%.4f evidence_gate_error=%q routes=%s route_hits={dense:%d,sparse:%d} final_count=0 empty_reason=%s duration_ms=%d dense_ms=%d sparse_ms=%d dense_error=%q sparse_error=%q",
 			req.RequestID, req.OriginalQuery, req.RewriteQuery, req.FinalQuery, req.RewriteStrategy, req.RewriteApplied, req.Expr, topKDecision.CandidateTopK, topKDecision.FinalTopK, topKDecision.TokenBudget, topKDecision.TruncateReason, topKDecision.PolicyVersion, topKDecision.ScoreDistribution, topKDecision.RerankGap, topKDecision.EvidenceDensity, topKDecision.DecisionReason, evidenceOutcome.Result, evidenceOutcome.RefusalReason, evidenceOutcome.CitationSupportScore, evidenceOutcome.Error, "dense+sparse", len(denseDocs), len(sparseDocs), EmptyReasonAfterFusion, totalMS, denseMS, sparseMS, toLogError(denseErr), toLogError(sparseErr),
 		)
-		return h.buildHybridResultMetrics(req, denseMetric, len(denseDocs), len(sparseDocs), sparseMS, topKDecision, totalMS, nil, EmptyReasonAfterFusion, evidenceOutcome, debugTrace), nil
+		return h.buildHybridResultMetrics(req, denseMetric, sparseMetric, len(denseDocs), len(sparseDocs), sparseMS, topKDecision, totalMS, nil, EmptyReasonAfterFusion, evidenceOutcome, debugTrace), nil
 	}
 
 	beforeRerank := append([]*schema.Document(nil), merged...)
@@ -520,6 +512,9 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		Reason:        rerankReason,
 	}
 	topKDecision = DecideStrategicTopK(req.FinalQuery, req.CandidateTopK, req.TopK, merged, h.config.DynamicTopK)
+	beforeScoreCliff := append([]*schema.Document(nil), merged...)
+	merged, topKDecision = ApplyScoreCliffGuard(req.FinalQuery, merged, topKDecision)
+	scoreCliffTruncatedCount := len(beforeScoreCliff) - len(merged)
 
 	emptyReason := EmptyReasonNone
 	if len(merged) == 0 {
@@ -541,8 +536,11 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 
 	beforeTruncateCount := len(merged)
 	beforeFilter := append([]*schema.Document(nil), merged...)
+	if scoreCliffTruncatedCount > 0 {
+		beforeFilter = beforeScoreCliff
+	}
 	merged, topKDecision = ApplyTokenBudgetGuard(merged, topKDecision, h.config.DynamicTopK)
-	truncatedCount := beforeTruncateCount - len(merged)
+	truncatedCount := scoreCliffTruncatedCount + beforeTruncateCount - len(merged)
 	if len(merged) == 0 && emptyReason == EmptyReasonNone {
 		if h.parentChild != nil && beforeTruncateCount > 0 {
 			emptyReason = EmptyReasonAfterParentBudget
@@ -559,6 +557,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		BeforeCount:    len(beforeFilter),
 		AfterCount:     len(merged),
 		Removed:        RemovedSnapshots(beforeFilter, merged),
+		DropReasons:    buildFilterDropReasons(beforeFilter, merged, topKDecision.TruncateReason),
 		TruncateReason: topKDecision.TruncateReason,
 	}
 	evidenceOutcome := h.evaluateEvidenceGate(req.FinalQuery, merged, topKDecision, citationOutcome)
@@ -581,8 +580,12 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 			ErrorCode:        "evidence_gate_degraded",
 		}
 	}
+	splitStrategySummary := summarizeMetadataValues(merged, "split_strategy")
+	embeddingStrategySummary := summarizeMetadataValues(merged, "embedding_build_strategy")
+	contextVersionSummary := summarizeMetadataValues(merged, "context_version")
+	semanticSplitEnabled := anyMetadataBool(merged, "semantic_split_enabled")
 	log.Printf(
-		"[RAG:L2] request_id=%s query=%q rewrite=%q final_query=%q rewrite_strategy=%q rewrite_applied=%t expr=%q candidate_topk=%d final_topk=%d token_budget=%d token_budget_remaining=%d context_tokens=%d truncate_reason=%q topk_policy_version=%q score_distribution=%q rerank_gap=%.4f evidence_density=%.4f topk_decision_reason=%q evidence_gate_result=%q refusal_reason=%q citation_supported=%t citation_support_score=%.4f unsupported_claim_count=%d citation_check_version=%q citation_check_latency_ms=%d citation_check_error=%q evidence_gate_error=%q routes=%s route_hits={dense:%d,sparse:%d} final_count=%d truncated_count=%d empty_reason=%s parent_fill_strategy=%q parent_fill_count=%d parent_fill_fallback=%d parent_fill_tokens=%d duration_ms=%d dense_ms=%d sparse_ms=%d rerank_ms=%d rerank_model=%q rerank_version=%q rerank_fallback=%t rerank_reason=%q dense_error=%q sparse_error=%q",
+		"[RAG:L2] request_id=%s query=%q rewrite=%q final_query=%q rewrite_strategy=%q rewrite_applied=%t expr=%q candidate_topk=%d final_topk=%d token_budget=%d token_budget_remaining=%d context_tokens=%d truncate_reason=%q topk_policy_version=%q score_distribution=%q rerank_gap=%.4f evidence_density=%.4f topk_decision_reason=%q evidence_gate_result=%q refusal_reason=%q citation_supported=%t citation_support_score=%.4f unsupported_claim_count=%d citation_check_version=%q citation_check_latency_ms=%d citation_check_error=%q evidence_gate_error=%q split_strategy=%q embedding_build_strategy=%q context_version=%q semantic_split_enabled=%t routes=%s route_hits={dense:%d,sparse:%d} final_count=%d truncated_count=%d empty_reason=%s parent_fill_strategy=%q parent_fill_count=%d parent_fill_fallback=%d parent_fill_tokens=%d parent_fill_reason=%q duration_ms=%d dense_ms=%d sparse_ms=%d rerank_ms=%d rerank_model=%q rerank_version=%q rerank_fallback=%t rerank_reason=%q dense_error=%q sparse_error=%q",
 		req.RequestID,
 		req.OriginalQuery,
 		req.RewriteQuery,
@@ -610,6 +613,10 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		citationOutcome.Latency.Milliseconds(),
 		citationOutcome.Error,
 		evidenceOutcome.Error,
+		splitStrategySummary,
+		embeddingStrategySummary,
+		contextVersionSummary,
+		semanticSplitEnabled,
 		"dense+sparse",
 		len(denseDocs),
 		len(sparseDocs),
@@ -620,6 +627,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		parentFillStats.FilledCount,
 		parentFillStats.FallbackCount,
 		parentFillStats.FilledTokens,
+		parentFillStats.Reason,
 		totalMS,
 		denseMS,
 		sparseMS,
@@ -632,7 +640,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		toLogError(sparseErr),
 	)
 
-	result := h.buildHybridResultMetrics(req, denseMetric, len(denseDocs), len(sparseDocs), sparseMS, topKDecision, totalMS, merged, emptyReason, evidenceOutcome, debugTrace)
+	result := h.buildHybridResultMetrics(req, denseMetric, sparseMetric, len(denseDocs), len(sparseDocs), sparseMS, topKDecision, totalMS, merged, emptyReason, evidenceOutcome, debugTrace)
 	result.Metrics.CitationSupported = citationOutcome.Supported
 	result.Metrics.UnsupportedClaims = append([]string(nil), citationOutcome.UnsupportedClaims...)
 	result.Metrics.UnsupportedClaimCount = len(citationOutcome.UnsupportedClaims)
@@ -650,17 +658,14 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	result.Metrics.ParentFillCount = parentFillStats.FilledCount
 	result.Metrics.ParentFillFallback = parentFillStats.FallbackCount
 	result.Metrics.ParentFillTokens = parentFillStats.FilledTokens
+	result.Metrics.ParentFillReason = parentFillStats.Reason
 	return result, nil
-}
-
-// SetSemanticCache 设置语义缓存实例，传 nil 可禁用
-func (h *HybridRetriever) SetSemanticCache(sc *cache.SemanticCache) {
-	h.semanticCache = sc
 }
 
 func (h *HybridRetriever) buildHybridResultMetrics(
 	req *HybridSearchRequest,
 	denseMetric SearchMetrics,
+	sparseMetric SearchMetrics,
 	denseHits, sparseHits int,
 	sparseMS int64,
 	topKDecision TopKDecision,
@@ -670,65 +675,92 @@ func (h *HybridRetriever) buildHybridResultMetrics(
 	evidenceOutcome EvidenceGateOutcome,
 	debugTrace *DebugTrace,
 ) *SearchResult {
-	denseContribution, sparseContribution := countRouteContributions(docs)
+	routeSummary := summarizeFinalRouteStats(docs)
 	searchStageMS := denseMetric.SearchMs + sparseMS
 	if debugTrace != nil {
 		for index := range debugTrace.RouteHits {
 			switch debugTrace.RouteHits[index].Route {
 			case routeDense:
-				debugTrace.RouteHits[index].Contribution = denseContribution
+				debugTrace.RouteHits[index].ParticipationCount = routeSummary.DenseParticipation
+				debugTrace.RouteHits[index].PrimaryCount = routeSummary.PrimaryDenseCount
+				debugTrace.RouteHits[index].Contribution = routeSummary.PrimaryDenseCount
 			case routeSparse:
-				debugTrace.RouteHits[index].Contribution = sparseContribution
+				debugTrace.RouteHits[index].ParticipationCount = routeSummary.SparseParticipation
+				debugTrace.RouteHits[index].PrimaryCount = routeSummary.PrimarySparseCount
+				debugTrace.RouteHits[index].Contribution = routeSummary.PrimarySparseCount
 			}
+		}
+		debugTrace.Fusion.DenseParticipationCount = routeSummary.DenseParticipation
+		debugTrace.Fusion.SparseParticipationCount = routeSummary.SparseParticipation
+		debugTrace.Fusion.DualRouteFinalCount = routeSummary.DualRouteFinalCount
+		debugTrace.Fusion.PrimaryRouteDistribution = map[string]int{
+			routeDense:  routeSummary.PrimaryDenseCount,
+			routeSparse: routeSummary.PrimarySparseCount,
 		}
 	}
 	return &SearchResult{
 		Documents: docs,
 		Metrics: SearchMetrics{
-			EmbeddingMs:           denseMetric.EmbeddingMs,
-			SearchMs:              searchStageMS,
-			PostprocessMs:         maxInt64(0, totalMS-denseMetric.EmbeddingMs-searchStageMS),
-			HitCount:              denseHits + sparseHits,
-			CandidateTopK:         topKDecision.CandidateTopK,
-			FinalTopK:             len(docs),
-			TokenBudget:           topKDecision.TokenBudget,
-			TruncateReason:        topKDecision.TruncateReason,
-			Strategy:              resolveRetrieveStrategy(h.parentChild),
-			RetrieverVersion:      HybridRetrieverVersion,
-			RewriteStrategy:       req.RewriteStrategy,
-			RewriteApplied:        req.RewriteApplied,
-			OriginalQuery:         req.OriginalQuery,
-			RewriteQuery:          req.RewriteQuery,
-			FinalQuery:            req.FinalQuery,
-			DenseQuery:            req.DenseQuery,
-			SparseQuery:           req.SparseQuery,
-			RouteRewriteDense:     resolveRouteRewriteStrategyFromRequest(req, routeDense),
-			RouteRewriteSparse:    resolveRouteRewriteStrategyFromRequest(req, routeSparse),
-			TermDictScope:         req.TermDictScope,
-			TermDictVersion:       req.TermDictVersion,
-			TermHits:              append([]string(nil), req.TermHits...),
-			ModelRewriteApplied:   req.ModelRewriteApplied,
-			ModelRewriteShadow:    req.ModelRewriteShadow,
-			ModelRewriteRiskLevel: req.ModelRewriteRiskLevel,
-			ModelRewriteTerms:     append([]string(nil), req.ModelRewriteTerms...),
-			EmptyReason:           emptyReason,
-			DenseHits:             denseHits,
-			SparseHits:            sparseHits,
-			DenseContribution:     denseContribution,
-			SparseContribution:    sparseContribution,
-			TopKPolicyVersion:     topKDecision.PolicyVersion,
-			ScoreDistribution:     topKDecision.ScoreDistribution,
-			RerankGap:             topKDecision.RerankGap,
-			EvidenceDensity:       topKDecision.EvidenceDensity,
-			TopKDecisionReason:    topKDecision.DecisionReason,
-			TokenBudgetRemain:     topKDecision.TokenBudgetRemaining,
-			ContextTokens:         topKDecision.EstimatedContextTokens,
-			ParentChildEnabled:    h.parentChild != nil,
-			ParentFillStrategy:    h.parentChildStrategy(),
-			EvidenceGateResult:    evidenceOutcome.Result,
-			RefusalReason:         evidenceOutcome.RefusalReason,
-			CitationSupportScore:  evidenceOutcome.CitationSupportScore,
-			EvidenceGateError:     evidenceOutcome.Error,
+			EmbeddingMs:            denseMetric.EmbeddingMs,
+			EmbeddingCacheEnabled:  denseMetric.EmbeddingCacheEnabled,
+			EmbeddingCacheHit:      denseMetric.EmbeddingCacheHit,
+			EmbeddingCacheLookupMs: denseMetric.EmbeddingCacheLookupMs,
+			EmbeddingCacheReason:   denseMetric.EmbeddingCacheReason,
+			SearchMs:               searchStageMS,
+			PostprocessMs:          maxInt64(0, totalMS-denseMetric.EmbeddingMs-searchStageMS),
+			HitCount:               denseHits + sparseHits,
+			CandidateTopK:          topKDecision.CandidateTopK,
+			FinalTopK:              len(docs),
+			TokenBudget:            topKDecision.TokenBudget,
+			TruncateReason:         topKDecision.TruncateReason,
+			Strategy:               resolveRetrieveStrategy(h.parentChild),
+			RetrieverVersion:       HybridRetrieverVersion,
+			FusionStrategy:         h.config.FusionStrategy,
+			RRFK:                   h.config.RRFK,
+			RewriteStrategy:        req.RewriteStrategy,
+			RewriteApplied:         req.RewriteApplied,
+			OriginalQuery:          req.OriginalQuery,
+			RewriteQuery:           req.RewriteQuery,
+			FinalQuery:             req.FinalQuery,
+			DenseQuery:             req.DenseQuery,
+			SparseQuery:            req.SparseQuery,
+			RouteRewriteDense:      resolveRouteRewriteStrategyFromRequest(req, routeDense),
+			RouteRewriteSparse:     resolveRouteRewriteStrategyFromRequest(req, routeSparse),
+			TermDictScope:          req.TermDictScope,
+			TermDictVersion:        req.TermDictVersion,
+			TermHits:               append([]string(nil), req.TermHits...),
+			ModelRewriteApplied:    req.ModelRewriteApplied,
+			ModelRewriteShadow:     req.ModelRewriteShadow,
+			ModelRewriteRiskLevel:  req.ModelRewriteRiskLevel,
+			ModelRewriteTerms:      append([]string(nil), req.ModelRewriteTerms...),
+			EmptyReason:            emptyReason,
+			DenseHits:              denseHits,
+			SparseHits:             sparseHits,
+			DenseParticipation:     routeSummary.DenseParticipation,
+			SparseParticipation:    routeSummary.SparseParticipation,
+			PrimaryDenseCount:      routeSummary.PrimaryDenseCount,
+			PrimarySparseCount:     routeSummary.PrimarySparseCount,
+			DualRouteFinalCount:    routeSummary.DualRouteFinalCount,
+			DenseContribution:      routeSummary.PrimaryDenseCount,
+			SparseContribution:     routeSummary.PrimarySparseCount,
+			SparseTerms:            append([]string(nil), sparseMetric.SparseTerms...),
+			TermSources:            copyStringMap(sparseMetric.TermSources),
+			DroppedTerms:           copyStringMap(sparseMetric.DroppedTerms),
+			SparseCandidateBefore:  sparseMetric.SparseCandidateBefore,
+			SparseCandidateAfter:   sparseMetric.SparseCandidateAfter,
+			TopKPolicyVersion:      topKDecision.PolicyVersion,
+			ScoreDistribution:      topKDecision.ScoreDistribution,
+			RerankGap:              topKDecision.RerankGap,
+			EvidenceDensity:        topKDecision.EvidenceDensity,
+			TopKDecisionReason:     topKDecision.DecisionReason,
+			TokenBudgetRemain:      topKDecision.TokenBudgetRemaining,
+			ContextTokens:          topKDecision.EstimatedContextTokens,
+			ParentChildEnabled:     h.parentChild != nil,
+			ParentFillStrategy:     h.parentChildStrategy(),
+			EvidenceGateResult:     evidenceOutcome.Result,
+			RefusalReason:          evidenceOutcome.RefusalReason,
+			CitationSupportScore:   evidenceOutcome.CitationSupportScore,
+			EvidenceGateError:      evidenceOutcome.Error,
 		},
 		Debug: debugTrace,
 	}
@@ -748,21 +780,135 @@ func resolveRetrieveStrategy(parentChild *parentChildPostProcessor) string {
 	return "phase2"
 }
 
-func countRouteContributions(docs []*schema.Document) (int, int) {
-	denseCount := 0
-	sparseCount := 0
+type finalRouteStats struct {
+	DenseParticipation  int
+	SparseParticipation int
+	PrimaryDenseCount   int
+	PrimarySparseCount  int
+	DualRouteFinalCount int
+}
+
+func summarizeFinalRouteStats(docs []*schema.Document) finalRouteStats {
+	stats := finalRouteStats{}
 	for _, doc := range docs {
 		if doc == nil || doc.MetaData == nil {
 			continue
 		}
+		routeContrib := getRouteContrib(doc.MetaData)
+		_, hasDense := routeContrib[routeDense]
+		_, hasSparse := routeContrib[routeSparse]
+		if hasDense {
+			stats.DenseParticipation++
+		}
+		if hasSparse {
+			stats.SparseParticipation++
+		}
+		if hasDense && hasSparse {
+			stats.DualRouteFinalCount++
+		}
 		switch strings.TrimSpace(strings.ToLower(getStringMetadata(doc.MetaData, "route"))) {
 		case routeSparse:
-			sparseCount++
+			stats.PrimarySparseCount++
 		default:
-			denseCount++
+			stats.PrimaryDenseCount++
 		}
 	}
-	return denseCount, sparseCount
+	return stats
+}
+
+func summarizeMetadataValues(docs []*schema.Document, key string) string {
+	if len(docs) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{})
+	values := make([]string, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil || doc.MetaData == nil {
+			continue
+		}
+		value := getStringMetadata(doc.MetaData, key)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		values = append(values, value)
+	}
+	sort.Strings(values)
+	return strings.Join(values, ",")
+}
+
+func anyMetadataBool(docs []*schema.Document, key string) bool {
+	for _, doc := range docs {
+		if doc == nil || doc.MetaData == nil {
+			continue
+		}
+		if debugBoolMetadata(doc.MetaData, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func getRouteContrib(metadata map[string]interface{}) map[string]float64 {
+	result := make(map[string]float64)
+	if metadata == nil {
+		return result
+	}
+	raw, ok := metadata["route_contrib"].(map[string]interface{})
+	if !ok {
+		return result
+	}
+	for key, value := range raw {
+		if score, ok := castScore(value); ok {
+			result[strings.TrimSpace(strings.ToLower(key))] = score
+		}
+	}
+	return result
+}
+
+func buildFilterDropReasons(before, after []*schema.Document, truncateReason string) map[string]int {
+	if len(before) == 0 {
+		return nil
+	}
+	afterKeys := make(map[string]struct{}, len(after))
+	for _, doc := range after {
+		if doc == nil {
+			continue
+		}
+		afterKeys[debugDocumentKey(doc)] = struct{}{}
+	}
+	removed := 0
+	for _, doc := range before {
+		if doc == nil {
+			continue
+		}
+		if _, ok := afterKeys[debugDocumentKey(doc)]; ok {
+			continue
+		}
+		removed++
+	}
+	if removed == 0 {
+		return nil
+	}
+	reason := strings.TrimSpace(truncateReason)
+	if reason == "" {
+		reason = "removed_after_filter"
+	}
+	return map[string]int{reason: removed}
+}
+
+func copyStringMap(input map[string]string) map[string]string {
+	if len(input) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(input))
+	for key, value := range input {
+		out[key] = value
+	}
+	return out
 }
 
 func maxInt64(a, b int64) int64 {
@@ -789,7 +935,7 @@ func (h *HybridRetriever) searchDenseWithMetrics(ctx context.Context, req *Hybri
 	denseQuery := firstNonEmptyQuery(req.DenseQuery, req.FinalQuery, req.OriginalQuery)
 	result, err := h.retriever.RetrieveWithOptionsAndMetrics(ctx, denseQuery, opts)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	for _, doc := range result.Documents {
 		if doc.MetaData == nil {
@@ -889,7 +1035,7 @@ func (req *HybridSearchRequest) applyControlledRewrite(ctx context.Context, rewr
 		req.FinalQuery = req.OriginalQuery
 		req.DenseQuery = req.OriginalQuery
 		req.SparseQuery = req.OriginalQuery
-		req.RewriteQuery = ""
+		req.RewriteQuery = req.OriginalQuery
 		req.RewriteStrategy = RewriteStrategyNone
 		req.RewriteApplied = false
 		req.RouteRewriteStrategy = map[string]string{}
@@ -908,7 +1054,7 @@ func (req *HybridSearchRequest) applyControlledRewrite(ctx context.Context, rewr
 	})
 	if req.ForceRewriteOff {
 		req.Query = req.OriginalQuery
-		req.RewriteQuery = ""
+		req.RewriteQuery = req.OriginalQuery
 		req.FinalQuery = req.OriginalQuery
 		req.DenseQuery = req.OriginalQuery
 		req.SparseQuery = req.OriginalQuery
@@ -936,7 +1082,7 @@ func (req *HybridSearchRequest) applyControlledRewrite(ctx context.Context, rewr
 	req.ModelRewriteRiskLevel = result.ModelRewriteRiskLevel
 	req.ModelRewriteTerms = append([]string(nil), result.ModelRewriteTerms...)
 	if !req.RewriteApplied {
-		req.RewriteQuery = ""
+		req.RewriteQuery = req.OriginalQuery
 		req.FinalQuery = req.OriginalQuery
 		req.DenseQuery = req.OriginalQuery
 		req.SparseQuery = req.OriginalQuery

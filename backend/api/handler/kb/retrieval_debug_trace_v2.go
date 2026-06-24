@@ -14,43 +14,58 @@ import (
 const standardRefusalTemplateVersion = "phase3-standard-refusal-v1"
 
 type retrievalDebugTraceResponse struct {
-	RequestID         string                              `json:"request_id"`
-	DebugAvailable    bool                                `json:"debug_available"`
-	KBIDs             []uint64                            `json:"kb_ids,omitempty"`
-	OriginalQuery     string                              `json:"original_query,omitempty"`
-	RewrittenQuery    string                              `json:"rewritten_query,omitempty"`
-	RewriteStrategy   string                              `json:"rewrite_strategy,omitempty"`
-	RewriteGainBucket string                              `json:"rewrite_gain_bucket,omitempty"`
-	TermHits          []string                            `json:"term_hits,omitempty"`
-	RouteFinalQueries map[string]string                   `json:"route_final_queries,omitempty"`
-	RouteHits         []retrievalDebugRouteHitResponse    `json:"route_hits,omitempty"`
-	FusionResults     retrievalDebugFusionResponse        `json:"fusion_results,omitempty"`
-	DedupeResults     retrievalDebugDedupeResponse        `json:"dedupe_results,omitempty"`
-	RerankResults     retrievalDebugRerankResponse        `json:"rerank_results,omitempty"`
-	FilterResults     retrievalDebugFilterResponse        `json:"filter_results,omitempty"`
-	ParentChild       retrievalDebugParentChildResponse   `json:"parent_child"`
-	TopKDecision      retrievalDebugTopKDecisionResponse  `json:"topk_decision"`
-	EvidenceGate      retrievalDebugEvidenceGateResponse  `json:"evidence_gate"`
-	CitationCheck     retrievalDebugCitationCheckResponse `json:"citation_check"`
-	FinalResults      []retrieveItem                      `json:"final_results,omitempty"`
-	StageDurations    map[string]int64                    `json:"stage_durations,omitempty"`
-	Degradation       retrievalDebugDegradationResponse   `json:"degradation"`
-	ContractGaps      []string                            `json:"contract_gaps,omitempty"`
-	CreatedAt         time.Time                           `json:"created_at"`
+	RequestID         string                               `json:"request_id"`
+	DebugAvailable    bool                                 `json:"debug_available"`
+	FusionStrategy    string                               `json:"fusion_strategy,omitempty"`
+	RRFK              int                                  `json:"rrf_k,omitempty"`
+	KBIDs             []uint64                             `json:"kb_ids,omitempty"`
+	OriginalQuery     string                               `json:"original_query,omitempty"`
+	RewrittenQuery    string                               `json:"rewritten_query,omitempty"`
+	RewriteStrategy   string                               `json:"rewrite_strategy,omitempty"`
+	RewriteGainBucket string                               `json:"rewrite_gain_bucket,omitempty"`
+	TermHits          []string                             `json:"term_hits,omitempty"`
+	RouteFinalQueries map[string]string                    `json:"route_final_queries,omitempty"`
+	RouteHits         []retrievalDebugRouteHitResponse     `json:"route_hits,omitempty"`
+	FusionResults     retrievalDebugFusionResponse         `json:"fusion_results,omitempty"`
+	DedupeResults     retrievalDebugDedupeResponse         `json:"dedupe_results,omitempty"`
+	RerankResults     retrievalDebugRerankResponse         `json:"rerank_results,omitempty"`
+	FilterResults     retrievalDebugFilterResponse         `json:"filter_results,omitempty"`
+	ParentChild       retrievalDebugParentChildResponse    `json:"parent_child"`
+	TopKDecision      retrievalDebugTopKDecisionResponse   `json:"topk_decision"`
+	SemanticCache     retrievalDebugSemanticCacheResponse  `json:"semantic_cache"`
+	EmbeddingCache    retrievalDebugEmbeddingCacheResponse `json:"embedding_cache"`
+	EvidenceGate      retrievalDebugEvidenceGateResponse   `json:"evidence_gate"`
+	CitationCheck     retrievalDebugCitationCheckResponse  `json:"citation_check"`
+	FinalResults      []retrieveItem                       `json:"final_results,omitempty"`
+	StageDurations    map[string]int64                     `json:"stage_durations,omitempty"`
+	Degradation       retrievalDebugDegradationResponse    `json:"degradation"`
+	ContractGaps      []string                             `json:"contract_gaps,omitempty"`
+	CreatedAt         time.Time                            `json:"created_at"`
 }
 
 type retrievalDebugRouteHitResponse struct {
-	Route        string                    `json:"route"`
-	Query        string                    `json:"query,omitempty"`
-	Hits         []retrieval.DebugDocument `json:"hits,omitempty"`
-	Contribution int                       `json:"contribution"`
-	LatencyMs    int64                     `json:"latency_ms,omitempty"`
-	Error        string                    `json:"error,omitempty"`
+	Route                  string                    `json:"route"`
+	Query                  string                    `json:"query,omitempty"`
+	Hits                   []retrieval.DebugDocument `json:"hits,omitempty"`
+	HitsCount              int                       `json:"hits_count,omitempty"`
+	ParticipationCount     int                       `json:"participation_count,omitempty"`
+	PrimaryCount           int                       `json:"primary_count,omitempty"`
+	Contribution           int                       `json:"contribution"`
+	SparseTerms            []string                  `json:"sparse_terms,omitempty"`
+	PerTermCandidateCounts map[string]int            `json:"per_term_candidate_counts,omitempty"`
+	CandidateCountBefore   int                       `json:"candidate_count_before_bm25,omitempty"`
+	CandidateCountAfter    int                       `json:"candidate_count_after_bm25,omitempty"`
+	LatencyMs              int64                     `json:"latency_ms,omitempty"`
+	Error                  string                    `json:"error,omitempty"`
 }
 
 type retrievalDebugFusionResponse struct {
-	Before []retrieval.DebugDocument `json:"before,omitempty"`
-	After  []retrieval.DebugDocument `json:"after,omitempty"`
+	Before                   []retrieval.DebugDocument `json:"before,omitempty"`
+	After                    []retrieval.DebugDocument `json:"after,omitempty"`
+	DenseParticipationCount  int                       `json:"dense_participation_count,omitempty"`
+	SparseParticipationCount int                       `json:"sparse_participation_count,omitempty"`
+	DualRouteFinalCount      int                       `json:"dual_route_final_count,omitempty"`
+	PrimaryRouteDistribution map[string]int            `json:"primary_route_distribution,omitempty"`
 }
 
 type retrievalDebugDedupeResponse struct {
@@ -72,6 +87,7 @@ type retrievalDebugFilterResponse struct {
 	BeforeCount    int                       `json:"before_count"`
 	AfterCount     int                       `json:"after_count"`
 	Removed        []retrieval.DebugDocument `json:"removed,omitempty"`
+	DropReasons    map[string]int            `json:"drop_reasons,omitempty"`
 	TruncateReason string                    `json:"truncate_reason,omitempty"`
 }
 
@@ -79,7 +95,9 @@ type retrievalDebugParentChildResponse struct {
 	ParentChildEnabled   bool                      `json:"parent_child_enabled"`
 	ParentFillStrategy   string                    `json:"parent_fill_strategy,omitempty"`
 	ParentFillCount      int                       `json:"parent_fill_count"`
+	ParentFillFallback   int                       `json:"parent_fill_fallback"`
 	ParentFillTokens     int                       `json:"parent_fill_tokens"`
+	ParentFillReason     string                    `json:"parent_fill_reason,omitempty"`
 	ChildHits            []retrieval.DebugDocument `json:"child_hits,omitempty"`
 	ParentContexts       []retrieval.DebugDocument `json:"parent_contexts,omitempty"`
 	ParentChildAvailable bool                      `json:"parent_child_available"`
@@ -96,6 +114,25 @@ type retrievalDebugTopKDecisionResponse struct {
 	TokenBudget          int     `json:"token_budget"`
 	TokenBudgetRemaining int     `json:"token_budget_remaining"`
 	TopKDecisionReason   string  `json:"topk_decision_reason,omitempty"`
+}
+
+type retrievalDebugSemanticCacheResponse struct {
+	Enabled           bool    `json:"enabled"`
+	Hit               bool    `json:"hit"`
+	Reason            string  `json:"reason,omitempty"`
+	EntryID           string  `json:"entry_id,omitempty"`
+	Similarity        float64 `json:"similarity,omitempty"`
+	Threshold         float64 `json:"threshold,omitempty"`
+	CandidateCount    int     `json:"candidate_count"`
+	HighestSimilarity float64 `json:"highest_similarity,omitempty"`
+	LookupMs          int64   `json:"lookup_ms,omitempty"`
+}
+
+type retrievalDebugEmbeddingCacheResponse struct {
+	Enabled  bool   `json:"enabled"`
+	Hit      bool   `json:"hit"`
+	Reason   string `json:"reason,omitempty"`
+	LookupMs int64  `json:"lookup_ms,omitempty"`
 }
 
 type retrievalDebugEvidenceGateResponse struct {
@@ -136,6 +173,21 @@ func buildRetrievalDebugTraceResponse(
 	response := retrievalDebugTraceResponse{
 		RequestID:      fallbackRequestID(logEntry),
 		DebugAvailable: debugTrace != nil,
+		FusionStrategy: firstNonEmptyString(searchMetrics.FusionStrategy, func() string {
+			if logEntry != nil {
+				return strings.TrimSpace(logEntry.FusionStrategy)
+			}
+			return ""
+		}()),
+		RRFK: func() int {
+			if searchMetrics.RRFK > 0 {
+				return searchMetrics.RRFK
+			}
+			if logEntry != nil {
+				return logEntry.RRFK
+			}
+			return 0
+		}(),
 		KBIDs:          parseKBIDs(logEntry),
 		OriginalQuery:  firstNonEmptyString(searchMetrics.OriginalQuery, logQuery(logEntry)),
 		RewrittenQuery: firstNonEmptyString(searchMetrics.RewriteQuery, logRewrite(logEntry)),
@@ -172,6 +224,79 @@ func buildRetrievalDebugTraceResponse(
 			TokenBudgetRemaining: searchMetrics.TokenBudgetRemain,
 			TopKDecisionReason:   firstNonEmptyString(searchMetrics.TopKDecisionReason, logTopKReason(logEntry)),
 		},
+		SemanticCache: retrievalDebugSemanticCacheResponse{
+			Enabled: boolValue(
+				searchMetrics.SemanticCacheEnabled,
+				func() bool {
+					if logEntry != nil {
+						return logEntry.SemanticCacheEnabled
+					}
+					return false
+				}(),
+			),
+			Hit: boolValue(
+				searchMetrics.SemanticCacheHit,
+				func() bool {
+					if logEntry != nil {
+						return logEntry.SemanticCacheHit
+					}
+					return false
+				}(),
+			),
+			Reason: firstNonEmptyString(
+				searchMetrics.SemanticCacheReason,
+				func() string {
+					if logEntry != nil {
+						return strings.TrimSpace(logEntry.SemanticCacheReason)
+					}
+					return ""
+				}(),
+			),
+			EntryID: firstNonEmptyString(
+				searchMetrics.SemanticCacheEntryID,
+				func() string {
+					if logEntry != nil {
+						return strings.TrimSpace(logEntry.SemanticCacheEntryID)
+					}
+					return ""
+				}(),
+			),
+			Similarity:        firstNonEmptyFloat(searchMetrics.SemanticCacheSimilarity, logSemanticCacheSimilarity(logEntry)),
+			Threshold:         firstNonEmptyFloat(searchMetrics.SemanticCacheThreshold, config.Global.RAG.SemanticCache.SimilarityThreshold),
+			CandidateCount:    searchMetrics.SemanticCacheCandidateCount,
+			HighestSimilarity: maxFloat64(searchMetrics.SemanticCacheHighestSimilarity, searchMetrics.SemanticCacheSimilarity),
+			LookupMs:          maxInt64(searchMetrics.SemanticCacheLookupMs, logSemanticCacheLookupMs(logEntry)),
+		},
+		EmbeddingCache: retrievalDebugEmbeddingCacheResponse{
+			Enabled: boolValue(
+				searchMetrics.EmbeddingCacheEnabled,
+				func() bool {
+					if logEntry != nil {
+						return logEntry.EmbeddingCacheEnabled
+					}
+					return false
+				}(),
+			),
+			Hit: boolValue(
+				searchMetrics.EmbeddingCacheHit,
+				func() bool {
+					if logEntry != nil {
+						return logEntry.EmbeddingCacheHit
+					}
+					return false
+				}(),
+			),
+			Reason: firstNonEmptyString(
+				searchMetrics.EmbeddingCacheReason,
+				func() string {
+					if logEntry != nil {
+						return strings.TrimSpace(logEntry.EmbeddingCacheReason)
+					}
+					return ""
+				}(),
+			),
+			LookupMs: maxInt64(searchMetrics.EmbeddingCacheLookupMs, logEmbeddingCacheLookupMs(logEntry)),
+		},
 		EvidenceGate: retrievalDebugEvidenceGateResponse{
 			EvidenceGateResult: searchMetrics.EvidenceGateResult,
 			RefusalReason:      firstNonEmptyString(searchMetrics.RefusalReason, logRefusalReason(logEntry)),
@@ -194,7 +319,9 @@ func buildRetrievalDebugTraceResponse(
 			ParentChildEnabled:   searchMetrics.ParentChildEnabled,
 			ParentFillStrategy:   firstNonEmptyString(searchMetrics.ParentFillStrategy, logParentFillStrategy(logEntry)),
 			ParentFillCount:      maxInt(searchMetrics.ParentFillCount, logParentFillCount(logEntry)),
+			ParentFillFallback:   maxInt(searchMetrics.ParentFillFallback, logParentFillFallback(logEntry)),
 			ParentFillTokens:     maxInt(searchMetrics.ParentFillTokens, logParentFillTokens(logEntry)),
+			ParentFillReason:     searchMetrics.ParentFillReason,
 			ParentChildAvailable: searchMetrics.ParentChildEnabled,
 		},
 		FinalResults:   items,
@@ -206,17 +333,28 @@ func buildRetrievalDebugTraceResponse(
 		response.RouteHits = make([]retrievalDebugRouteHitResponse, 0, len(debugTrace.RouteHits))
 		for _, route := range debugTrace.RouteHits {
 			response.RouteHits = append(response.RouteHits, retrievalDebugRouteHitResponse{
-				Route:        route.Route,
-				Query:        route.Query,
-				Hits:         append([]retrieval.DebugDocument(nil), route.Hits...),
-				Contribution: route.Contribution,
-				LatencyMs:    route.LatencyMs,
-				Error:        route.Error,
+				Route:                  route.Route,
+				Query:                  route.Query,
+				Hits:                   append([]retrieval.DebugDocument(nil), route.Hits...),
+				HitsCount:              route.HitsCount,
+				ParticipationCount:     route.ParticipationCount,
+				PrimaryCount:           route.PrimaryCount,
+				Contribution:           route.Contribution,
+				SparseTerms:            append([]string(nil), route.SparseTerms...),
+				PerTermCandidateCounts: cloneIntMap(route.PerTermCandidateCounts),
+				CandidateCountBefore:   route.CandidateCountBefore,
+				CandidateCountAfter:    route.CandidateCountAfter,
+				LatencyMs:              route.LatencyMs,
+				Error:                  route.Error,
 			})
 		}
 		response.FusionResults = retrievalDebugFusionResponse{
-			Before: append([]retrieval.DebugDocument(nil), debugTrace.Fusion.Before...),
-			After:  append([]retrieval.DebugDocument(nil), debugTrace.Fusion.After...),
+			Before:                   append([]retrieval.DebugDocument(nil), debugTrace.Fusion.Before...),
+			After:                    append([]retrieval.DebugDocument(nil), debugTrace.Fusion.After...),
+			DenseParticipationCount:  debugTrace.Fusion.DenseParticipationCount,
+			SparseParticipationCount: debugTrace.Fusion.SparseParticipationCount,
+			DualRouteFinalCount:      debugTrace.Fusion.DualRouteFinalCount,
+			PrimaryRouteDistribution: cloneIntMap(debugTrace.Fusion.PrimaryRouteDistribution),
 		}
 		response.DedupeResults = retrievalDebugDedupeResponse{
 			BeforeCount: debugTrace.Dedupe.BeforeCount,
@@ -235,11 +373,15 @@ func buildRetrievalDebugTraceResponse(
 			BeforeCount:    debugTrace.Filter.BeforeCount,
 			AfterCount:     debugTrace.Filter.AfterCount,
 			Removed:        append([]retrieval.DebugDocument(nil), debugTrace.Filter.Removed...),
+			DropReasons:    cloneIntMap(debugTrace.Filter.DropReasons),
 			TruncateReason: firstNonEmptyString(debugTrace.Filter.TruncateReason, searchMetrics.TruncateReason),
 		}
 		response.ParentChild.ChildHits = append([]retrieval.DebugDocument(nil), debugTrace.ParentChild.ChildHits...)
 		response.ParentChild.ParentContexts = append([]retrieval.DebugDocument(nil), debugTrace.ParentChild.ParentContexts...)
 		response.ParentChild.FallbackReason = debugTrace.ParentChild.FallbackReason
+		if response.ParentChild.ParentFillReason == "" {
+			response.ParentChild.ParentFillReason = debugTrace.ParentChild.FallbackReason
+		}
 		response.Degradation = retrievalDebugDegradationResponse{
 			Enabled:          debugTrace.Degradation.Enabled,
 			Reason:           debugTrace.Degradation.Reason,
@@ -296,17 +438,36 @@ func decodeRetrievalDebugTraceResponse(raw string) (*retrievalDebugTraceResponse
 func buildFallbackRouteHits(metrics retrieval.SearchMetrics) []retrievalDebugRouteHitResponse {
 	return []retrievalDebugRouteHitResponse{
 		{
-			Route:        "dense",
-			Query:        firstNonEmptyString(metrics.DenseQuery, metrics.FinalQuery, metrics.OriginalQuery),
-			Contribution: metrics.DenseContribution,
-			LatencyMs:    metrics.SearchMs,
+			Route:              "dense",
+			Query:              firstNonEmptyString(metrics.DenseQuery, metrics.FinalQuery, metrics.OriginalQuery),
+			HitsCount:          metrics.DenseHits,
+			ParticipationCount: metrics.DenseParticipation,
+			PrimaryCount:       metrics.PrimaryDenseCount,
+			Contribution:       metrics.DenseContribution,
+			LatencyMs:          metrics.SearchMs,
 		},
 		{
-			Route:        "sparse",
-			Query:        firstNonEmptyString(metrics.SparseQuery, metrics.FinalQuery, metrics.OriginalQuery),
-			Contribution: metrics.SparseContribution,
+			Route:                "sparse",
+			Query:                firstNonEmptyString(metrics.SparseQuery, metrics.FinalQuery, metrics.OriginalQuery),
+			HitsCount:            metrics.SparseHits,
+			ParticipationCount:   metrics.SparseParticipation,
+			PrimaryCount:         metrics.PrimarySparseCount,
+			Contribution:         metrics.SparseContribution,
+			CandidateCountBefore: metrics.SparseCandidateBefore,
+			CandidateCountAfter:  metrics.SparseCandidateAfter,
 		},
 	}
+}
+
+func cloneIntMap(source map[string]int) map[string]int {
+	if len(source) == 0 {
+		return nil
+	}
+	cloned := make(map[string]int, len(source))
+	for key, value := range source {
+		cloned[key] = value
+	}
+	return cloned
 }
 
 func buildDebugStageDurations(metrics retrieval.SearchMetrics, debugTrace *retrieval.DebugTrace) map[string]int64 {
@@ -391,6 +552,34 @@ func logRefusalReason(logEntry *model.KBRetrieveLog) string {
 	return logEntry.RefusalReason
 }
 
+func logSemanticCacheSimilarity(logEntry *model.KBRetrieveLog) float64 {
+	if logEntry == nil {
+		return 0
+	}
+	return logEntry.SemanticCacheSimilarity
+}
+
+func logSemanticCacheLookupMs(logEntry *model.KBRetrieveLog) int64 {
+	if logEntry == nil {
+		return 0
+	}
+	return logEntry.SemanticCacheLookupMs
+}
+
+func logEmbeddingCacheLookupMs(logEntry *model.KBRetrieveLog) int64 {
+	if logEntry == nil {
+		return 0
+	}
+	return logEntry.EmbeddingCacheLookupMs
+}
+
+func boolValue(primary bool, fallback bool) bool {
+	if primary {
+		return true
+	}
+	return fallback
+}
+
 func logParentFillStrategy(logEntry *model.KBRetrieveLog) string {
 	if logEntry == nil {
 		return ""
@@ -403,6 +592,13 @@ func logParentFillCount(logEntry *model.KBRetrieveLog) int {
 		return 0
 	}
 	return logEntry.ParentFillCount
+}
+
+func logParentFillFallback(logEntry *model.KBRetrieveLog) int {
+	if logEntry == nil {
+		return 0
+	}
+	return logEntry.ParentFillFallback
 }
 
 func logParentFillTokens(logEntry *model.KBRetrieveLog) int {

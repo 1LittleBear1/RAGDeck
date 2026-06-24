@@ -6,6 +6,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+
+	"interview-agents/internal/milvus/chunkmeta"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -24,6 +27,8 @@ type RerankResult struct {
 	Fallback   bool
 	Reason     string
 	CandidateN int
+	PreRanks   map[string]int
+	PostRanks  map[string]int
 }
 
 // Reranker is the configurable rerank interface for hybrid retrieval.
@@ -39,7 +44,7 @@ type JaccardRerankerConfig struct {
 	Version             string
 }
 
-// JaccardReranker reranks by mixing original score with Jaccard similarity.
+// JaccardReranker reranks by mixing original score with lexical query match.
 type JaccardReranker struct {
 	config *JaccardRerankerConfig
 }
@@ -54,7 +59,7 @@ func NewJaccardReranker(config *JaccardRerankerConfig) *JaccardReranker {
 			Version:             DefaultRerankVersion,
 		}
 	}
-	if config.OriginalScoreWeight < 0 || config.OriginalScoreWeight > 1 {
+	if config.OriginalScoreWeight <= 0 || config.OriginalScoreWeight > 1 {
 		config.OriginalScoreWeight = 0.7
 	}
 	if config.TopK <= 0 {
@@ -178,20 +183,26 @@ func (r *JaccardReranker) Rerank(ctx context.Context, query string, docs []*sche
 	}
 
 	scoredDocs := make([]scoredDoc, 0, len(docs))
+	preRanks := make(map[string]int, len(docs))
+	for idx, doc := range docs {
+		if doc != nil {
+			preRanks[doc.ID] = idx + 1
+		}
+	}
 	for _, doc := range docs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		contentTokens := tokenize(doc.Content)
-		jaccardScore := calculateJaccardSimilarity(queryTokens, contentTokens)
+		lexicalScore := calculateLexicalRerankScore(queryTokens, contentTokens)
 
 		originalScore := readDocScore(doc)
 		if originalScore <= 0 {
 			originalScore = 0.5
 		}
 
-		finalScore := (originalScore * r.config.OriginalScoreWeight) + (jaccardScore * (1 - r.config.OriginalScoreWeight))
-		annotateRerankMetadata(doc, finalScore, r.config.Version, 0)
+		finalScore := (originalScore * r.config.OriginalScoreWeight) + (lexicalScore * (1 - r.config.OriginalScoreWeight))
+		annotateRerankMetadata(doc, finalScore, r.config.Version, 0, preRanks[doc.ID], 0)
 
 		scoredDocs = append(scoredDocs, scoredDoc{
 			doc:   doc,
@@ -210,8 +221,10 @@ func (r *JaccardReranker) Rerank(ctx context.Context, query string, docs []*sche
 
 	latency := time.Since(start)
 	resultDocs := make([]*schema.Document, 0, resultTopK)
+	postRanks := make(map[string]int, resultTopK)
 	for i := 0; i < resultTopK; i++ {
-		annotateRerankMetadata(scoredDocs[i].doc, scoredDocs[i].score, r.config.Version, latency.Milliseconds())
+		postRanks[scoredDocs[i].doc.ID] = i + 1
+		annotateRerankMetadata(scoredDocs[i].doc, scoredDocs[i].score, r.config.Version, latency.Milliseconds(), preRanks[scoredDocs[i].doc.ID], i+1)
 		resultDocs = append(resultDocs, scoredDocs[i].doc)
 	}
 
@@ -221,10 +234,12 @@ func (r *JaccardReranker) Rerank(ctx context.Context, query string, docs []*sche
 		Version:    r.config.Version,
 		Latency:    latency,
 		CandidateN: len(docs),
+		PreRanks:   preRanks,
+		PostRanks:  postRanks,
 	}, nil
 }
 
-func annotateRerankMetadata(doc *schema.Document, score float64, version string, latencyMS int64) {
+func annotateRerankMetadata(doc *schema.Document, score float64, version string, latencyMS int64, preRank, postRank int) {
 	if doc == nil {
 		return
 	}
@@ -232,9 +247,14 @@ func annotateRerankMetadata(doc *schema.Document, score float64, version string,
 		doc.MetaData = make(map[string]interface{})
 	}
 
+	originalScore := readDocScore(doc)
 	doc.MetaData["rerank_score"] = score
 	doc.MetaData["rerank_version"] = version
 	doc.MetaData["rerank_latency_ms"] = latencyMS
+	doc.MetaData["pre_rerank_rank"] = preRank
+	doc.MetaData["post_rerank_rank"] = postRank
+	doc.MetaData["original_score"] = originalScore
+	doc.MetaData["score_delta"] = score - originalScore
 
 	source := ensureSourceMetadata(doc)
 	source["rerank_score"] = score
@@ -243,6 +263,10 @@ func annotateRerankMetadata(doc *schema.Document, score float64, version string,
 	}
 	source["rerank_version"] = version
 	source["rerank_latency_ms"] = latencyMS
+	source["pre_rerank_rank"] = preRank
+	source["post_rerank_rank"] = postRank
+	source["original_score"] = originalScore
+	source["score_delta"] = score - originalScore
 	doc.MetaData["source"] = source
 	annotateParentChildSource(doc)
 }
@@ -281,6 +305,7 @@ func annotateParentChildSource(doc *schema.Document) {
 	}
 
 	source := ensureSourceMetadata(doc)
+	doc.MetaData = chunkmeta.ApplyDefaults(doc.MetaData, chunkmeta.SplitStrategyLegacyRecursive)
 	copyMetadataFieldsToMap(source, doc.MetaData,
 		"document_id",
 		"chunk_id",
@@ -296,6 +321,21 @@ func annotateParentChildSource(doc *schema.Document) {
 		"parent_build_strategy",
 		"parent_build_version",
 		"parent_token_count",
+		chunkmeta.KeySplitStrategy,
+		chunkmeta.KeySplitVersion,
+		chunkmeta.KeySplitStage,
+		chunkmeta.KeySourceFileType,
+		chunkmeta.KeyEmbeddingBuildStrategy,
+		chunkmeta.KeyContextVersion,
+		chunkmeta.KeyEmbeddingContentHash,
+		chunkmeta.KeyContextPrefixHash,
+		chunkmeta.KeySemanticSplitEnabled,
+		chunkmeta.KeySemanticSplitScore,
+		chunkmeta.KeySemanticParentSection,
+		chunkmeta.KeySemanticBreakpointMethod,
+		chunkmeta.KeyAgenticChunkingMode,
+		chunkmeta.KeyAgenticShadowGenerated,
+		chunkmeta.KeyAgenticShadowCandidates,
 	)
 
 	parentChildAvailable := false
@@ -307,6 +347,15 @@ func annotateParentChildSource(doc *schema.Document) {
 		doc.MetaData["parent_child_available"] = parentChildAvailable
 	}
 	source["parent_child_available"] = parentChildAvailable
+	if _, exists := source[chunkmeta.KeySplitStrategy]; !exists {
+		source[chunkmeta.KeySplitStrategy] = chunkmeta.SplitStrategyLegacyRecursive
+	}
+	if _, exists := source[chunkmeta.KeyEmbeddingBuildStrategy]; !exists {
+		source[chunkmeta.KeyEmbeddingBuildStrategy] = chunkmeta.EmbeddingBuildStrategyRaw
+	}
+	if _, exists := source[chunkmeta.KeyContextVersion]; !exists {
+		source[chunkmeta.KeyContextVersion] = chunkmeta.ContextVersionRawContent
+	}
 	doc.MetaData["source"] = source
 }
 
@@ -334,14 +383,59 @@ func castBool(value interface{}) bool {
 
 func tokenize(text string) map[string]struct{} {
 	tokens := make(map[string]struct{})
-	parts := strings.Fields(strings.ToLower(text))
-	for _, p := range parts {
-		p = strings.Trim(p, ".,!?-;\"'()[]{}")
-		if len(p) > 0 {
-			tokens[p] = struct{}{}
+	var builder strings.Builder
+	flush := func() {
+		if builder.Len() == 0 {
+			return
+		}
+		token := strings.ToLower(builder.String())
+		tokens[token] = struct{}{}
+		builder.Reset()
+	}
+
+	var previousHan rune
+	for _, r := range text {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			flush()
+			token := strings.ToLower(string(r))
+			tokens[token] = struct{}{}
+			if previousHan != 0 {
+				tokens[strings.ToLower(string([]rune{previousHan, r}))] = struct{}{}
+			}
+			previousHan = r
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			builder.WriteRune(unicode.ToLower(r))
+			previousHan = 0
+		default:
+			flush()
+			previousHan = 0
 		}
 	}
+	flush()
 	return tokens
+}
+
+func calculateLexicalRerankScore(queryTokens, contentTokens map[string]struct{}) float64 {
+	jaccardScore := calculateJaccardSimilarity(queryTokens, contentTokens)
+	coverageScore := calculateQueryCoverage(queryTokens, contentTokens)
+	if coverageScore > jaccardScore {
+		return coverageScore
+	}
+	return jaccardScore
+}
+
+func calculateQueryCoverage(queryTokens, contentTokens map[string]struct{}) float64 {
+	if len(queryTokens) == 0 || len(contentTokens) == 0 {
+		return 0
+	}
+	matched := 0
+	for token := range queryTokens {
+		if _, exists := contentTokens[token]; exists {
+			matched++
+		}
+	}
+	return float64(matched) / float64(len(queryTokens))
 }
 
 func calculateJaccardSimilarity(set1, set2 map[string]struct{}) float64 {

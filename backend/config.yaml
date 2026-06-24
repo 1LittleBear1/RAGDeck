@@ -29,8 +29,19 @@ security:
 rag:
   enabled: true
   environment: dev
+  document_parser:
+    provider: http
+    engine: docling
+    endpoint: ""
+    timeout_ms: 60000
+    strict_mode: true
+    save_sidecar: true
+    ocr:
+      provider: http
+      endpoint: ""
+      timeout_ms: 30000
   auth:
-    dev_admin_bypass_enabled: true  # 仅 dev 环境可用
+    dev_admin_bypass_enabled: true  # �?dev 环境可用
     jwt_secret: "your-jwt-secret-key-here"
     access_token_ttl: "2h"
     refresh_token_ttl: "168h"
@@ -54,7 +65,7 @@ rag:
     enable_domain_terms: false
     enable_route_specific_rewrite: false
     enable_model_assisted_rewrite: false
-    enable_experiment_platform: false
+    enable_experiment_platform: true
     enable_index_lifecycle: false
     enable_cost_dashboard: false
     enable_compliance_audit: false
@@ -68,12 +79,20 @@ rag:
     enable_semantic_cache: true
     enable_cleaning: false
     cleaner_shadow_mode: false
-  thresholds:
+  semantic_cache:
+    similarity_threshold: 0.92
+    ttl_seconds: 900
+    max_candidates: 20
+    max_entries_per_scope: 200  thresholds:
     max_retry_count: 3
     retry_backoff_ms: 500
     retrieve_timeout_ms: 3000
     user_qps_limit: 20
   phase2:
+    fusion_strategy: minmax_v1
+    rrf_k: 60
+    rrf_dense_weight: 0.7
+    rrf_sparse_weight: 0.3
     hybrid_dense_weight: 0.7
     hybrid_sparse_weight: 0.3
     candidate_topk: 10
@@ -123,13 +142,17 @@ Embedding:
   APIKey: "${EMBEDDING_API_KEY}"
   Provider: "${EMBEDDING_PROVIDER}"
   Model: "${EMBEDDING_MODEL}"
+  ArkAPIType: "${ARK_EMBEDDING_API_TYPE}"
   BaseURL: "${EMBEDDING_BASE_URL}"
   Region: "${EMBEDDING_REGION}"
   Timeout: 30s
   RetryTimes: 3
-  Dimensions: 1024  # BGE 模型实际输出 1024 维，非 OpenAI 模型不传 dimensions 参数
+  Dimensions: 1024  # BGE 模型实际输出 1024 维，�?OpenAI 模型不传 dimensions 参数
   BatchSize: 10
   User: ""
+  EnableCache: true
+  CacheTTLSeconds: 1800
+  CacheMaxEntries: 2000
 
 Milvus:
   Address: "${MILVUS_ADDRESS}"
@@ -157,3 +180,19 @@ DocumentSplitter:
     - "! "
     - "? "
   KeepType: 0
+  ContextualEmbeddingEnabled: false
+  ContextualEmbeddingStrategy: "title_section_v1"
+  ContextualEmbeddingMaxPrefixChars: 400
+  ContextualEmbeddingMaxContentChars: 3000
+  SaveEmbeddingContentForDebug: false
+  EmbeddingContentMaxLength: 1200
+  SemanticSecondarySplitEnabled: false
+  SemanticMinBlockSize: 1200
+  SemanticTargetChunkSize: 1000
+  SemanticMaxChunkSize: 1400
+  SemanticBreakpointPercentile: 20
+  SemanticMinSentencesPerChunk: 2
+  AgenticChunkingEnabled: false
+  AgenticChunkingMode: "shadow"
+  AgenticChunkingMaxDocumentChars: 30000
+  AgenticChunkingAllowedKBIDs: []

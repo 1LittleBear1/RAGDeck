@@ -53,9 +53,6 @@ func main() {
 	}
 	log.Printf("[RAG-Server] Config loaded: env=%s rag.enabled=%t", cfg.RAG.Environment, cfg.RAG.Enabled)
 
-	// 初始化清洗管道（必须在 config 加载后）
-	ragqueue.InitCleaningPipeline()
-
 	// 初始化 JWT 管理器
 	jwtMgr := auth.NewJWTManager(auth.JWTConfig{
 		Secret:     cfg.RAG.Auth.JWTSecret,

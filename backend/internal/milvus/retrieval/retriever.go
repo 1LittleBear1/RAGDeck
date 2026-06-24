@@ -3,22 +3,18 @@ package retrieval
 import (
 	"context"
 	"fmt"
-	"strconv"
 
 	"github.com/cloudwego/eino-ext/components/retriever/milvus"
 	"github.com/cloudwego/eino/schema"
 	milvusClient "github.com/milvus-io/milvus-sdk-go/v2/client"
 	"github.com/milvus-io/milvus-sdk-go/v2/entity"
-
-	"interview-agents/pkg/cache"
 )
 
 // RetrieverService wraps the Milvus retriever and direct SDK search helpers.
 type RetrieverService struct {
-	retriever     *milvus.Retriever
-	config        *milvus.RetrieverConfig
-	client        milvusClient.Client
-	semanticCache *cache.SemanticCache
+	retriever *milvus.Retriever
+	config    *milvus.RetrieverConfig
+	client    milvusClient.Client
 }
 
 func NewRetrieverService(ctx context.Context, config *milvus.RetrieverConfig) (*RetrieverService, error) {
@@ -116,11 +112,7 @@ func (s *RetrieverService) RetrieveWithOptionsAndMetrics(ctx context.Context, qu
 	}
 
 	expr := BuildFilterExpr(opts)
-	kbIDStr := ""
-	if opts.ActiveGlobalKBID > 0 {
-		kbIDStr = strconv.FormatUint(opts.ActiveGlobalKBID, 10)
-	}
-	return SearchWithExprAndMetrics(ctx, s.client, s.config, query, expr, opts, s.semanticCache, kbIDStr)
+	return SearchWithExprAndMetrics(ctx, s.client, s.config, query, expr, opts)
 }
 
 func (s *RetrieverService) RetrieveWithDatabaseAndCollection(
@@ -154,7 +146,7 @@ func (s *RetrieverService) RetrieveWithDatabaseAndCollection(
 		}
 	}
 
-	result, err := SearchWithExprAndMetrics(ctx, s.client, s.config, query, BuildFilterExpr(retrieveOpts), retrieveOpts, nil, "")
+	result, err := SearchWithExprAndMetrics(ctx, s.client, s.config, query, BuildFilterExpr(retrieveOpts), retrieveOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -163,11 +155,6 @@ func (s *RetrieverService) RetrieveWithDatabaseAndCollection(
 
 func (s *RetrieverService) GetConfig() *milvus.RetrieverConfig {
 	return s.config
-}
-
-// SetSemanticCache 设置语义缓存实例，传 nil 可禁用
-func (s *RetrieverService) SetSemanticCache(sc *cache.SemanticCache) {
-	s.semanticCache = sc
 }
 
 func (s *RetrieverService) RetrieveKnowledge(ctx context.Context, query string, activeGlobalKBID uint64, topK int, collection string) ([]*schema.Document, error) {
@@ -200,6 +187,5 @@ func (s *RetrieverService) RetrieveKnowledgeWithMetrics(ctx context.Context, que
 		TopK:             topK,
 		Collection:       collection,
 	}
-	kbIDStr := strconv.FormatUint(activeGlobalKBID, 10)
-	return SearchWithExprAndMetrics(ctx, s.client, s.config, query, BuildFilterExpr(opts), opts, s.semanticCache, kbIDStr)
+	return SearchWithExprAndMetrics(ctx, s.client, s.config, query, BuildFilterExpr(opts), opts)
 }
