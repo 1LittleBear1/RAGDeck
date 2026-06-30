@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -607,12 +609,13 @@ func TestParseHandlerReturnsNormalizedDocument(t *testing.T) {
 type fakeParser struct {
 	req ParseRequest
 	doc *documentparser.NormalizedDocument
+	err error
 }
 
 func (p *fakeParser) Parse(ctx context.Context, req ParseRequest) (*documentparser.NormalizedDocument, error) {
 	_ = ctx
 	p.req = req
-	return p.doc, nil
+	return p.doc, p.err
 }
 
 type responseRecorder struct {
@@ -634,4 +637,204 @@ func (r *responseRecorder) Write(data []byte) (int, error) {
 		r.status = http.StatusOK
 	}
 	return r.body.Write(data)
+}
+
+// decodeProviderError 解析响应体为 ProviderError，便于断言错误分类字段
+func decodeProviderError(t *testing.T, body []byte) documentparser.ProviderError {
+	t.Helper()
+	var got documentparser.ProviderError
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode provider error: %v body=%s", err, body)
+	}
+	return got
+}
+
+// TestParseHandlerRejectsNonPostMethod 验证非 POST 方法直接返回 405
+func TestParseHandlerRejectsNonPostMethod(t *testing.T) {
+	handler := NewParseHandler(&fakeParser{doc: &documentparser.NormalizedDocument{ContentMarkdown: "ok"}})
+	req := httptest.NewRequest(http.MethodGet, "/parse", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405", rec.Code)
+	}
+}
+
+// TestParseHandlerHandlesNilParser 验证 parser 未配置时返回 500 且标记为可重试
+func TestParseHandlerHandlesNilParser(t *testing.T) {
+	handler := NewParseHandler(nil)
+	req := newMultipartRequest(t, "scan.pdf", "%PDF", "pdf", "")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	got := decodeProviderError(t, rec.Body.Bytes())
+	if got.Code != "parser_unavailable" || !got.Retryable {
+		t.Fatalf("provider error = %+v, want parser_unavailable retryable", got)
+	}
+}
+
+// TestParseHandlerRejectsInvalidMultipart 验证 multipart 解析失败时返回 400 且不可重试
+func TestParseHandlerRejectsInvalidMultipart(t *testing.T) {
+	handler := NewParseHandler(&fakeParser{doc: &documentparser.NormalizedDocument{ContentMarkdown: "ok"}})
+	req := httptest.NewRequest(http.MethodPost, "/parse", strings.NewReader("not multipart"))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=xxx")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	got := decodeProviderError(t, rec.Body.Bytes())
+	if got.Code != "invalid_multipart" || got.Retryable {
+		t.Fatalf("provider error = %+v, want invalid_multipart non-retryable", got)
+	}
+}
+
+// TestParseHandlerRejectsMissingFileField 验证缺少 file 字段时返回 400
+func TestParseHandlerRejectsMissingFileField(t *testing.T) {
+	handler := NewParseHandler(&fakeParser{doc: &documentparser.NormalizedDocument{ContentMarkdown: "ok"}})
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("file_type", "pdf"); err != nil {
+		t.Fatalf("WriteField: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/parse", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	got := decodeProviderError(t, rec.Body.Bytes())
+	if got.Code != "missing_file" || got.Retryable {
+		t.Fatalf("provider error = %+v, want missing_file non-retryable", got)
+	}
+}
+
+// TestParseHandlerRejectsInvalidOptionsJSON 验证 options JSON 非法时返回 400
+func TestParseHandlerRejectsInvalidOptionsJSON(t *testing.T) {
+	handler := NewParseHandler(&fakeParser{doc: &documentparser.NormalizedDocument{ContentMarkdown: "ok"}})
+	req := newMultipartRequest(t, "scan.pdf", "%PDF", "pdf", "{not-json}")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	got := decodeProviderError(t, rec.Body.Bytes())
+	if got.Code != "invalid_options" || got.Retryable {
+		t.Fatalf("provider error = %+v, want invalid_options non-retryable", got)
+	}
+}
+
+// TestParseHandlerMapsRetryableProviderErrorToBadGateway 验证可重试 ProviderError 映射为 502
+func TestParseHandlerMapsRetryableProviderErrorToBadGateway(t *testing.T) {
+	parserErr := &documentparser.ProviderError{
+		Code:      "docling_http_error",
+		Message:   "upstream returned 503",
+		Stage:     "parse",
+		Retryable: true,
+	}
+	handler := NewParseHandler(&fakeParser{err: parserErr})
+	req := newMultipartRequest(t, "scan.pdf", "%PDF", "pdf", "")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 for retryable provider error", rec.Code)
+	}
+	got := decodeProviderError(t, rec.Body.Bytes())
+	if got.Code != "docling_http_error" || !got.Retryable {
+		t.Fatalf("provider error = %+v, want original retryable error preserved", got)
+	}
+}
+
+// TestParseHandlerMapsNonRetryableProviderErrorToUnprocessable 验证不可重试 ProviderError 映射为 422
+func TestParseHandlerMapsNonRetryableProviderErrorToUnprocessable(t *testing.T) {
+	parserErr := &documentparser.ProviderError{
+		Code:      "empty_file",
+		Message:   "source file content is empty",
+		Stage:     "parse",
+		Retryable: false,
+	}
+	handler := NewParseHandler(&fakeParser{err: parserErr})
+	req := newMultipartRequest(t, "scan.pdf", "%PDF", "pdf", "")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422 for non-retryable provider error", rec.Code)
+	}
+	got := decodeProviderError(t, rec.Body.Bytes())
+	if got.Code != "empty_file" || got.Retryable {
+		t.Fatalf("provider error = %+v, want original non-retryable error preserved", got)
+	}
+}
+
+// TestParseHandlerMapsGenericErrorToBadGateway 验证非 ProviderError 的普通错误映射为 502 且标记可重试
+func TestParseHandlerMapsGenericErrorToBadGateway(t *testing.T) {
+	handler := NewParseHandler(&fakeParser{err: errors.New("network reset")})
+	req := newMultipartRequest(t, "scan.pdf", "%PDF", "pdf", "")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 for generic parse error", rec.Code)
+	}
+	got := decodeProviderError(t, rec.Body.Bytes())
+	if got.Code != "parse_failed" || !got.Retryable {
+		t.Fatalf("provider error = %+v, want parse_failed retryable", got)
+	}
+	if !strings.Contains(got.Message, "network reset") {
+		t.Fatalf("generic error message should be preserved, got %q", got.Message)
+	}
+}
+
+// multipartBody 构造一个包含 file 字段及可选 file_type/options 字段的 multipart 请求体，并返回对应的 Content-Type
+func multipartBody(t *testing.T, fileName, fileContent, fileType, options string) (*bytes.Buffer, string) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if fileContent != "" {
+		fileWriter, err := writer.CreateFormFile("file", fileName)
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		if _, err := fileWriter.Write([]byte(fileContent)); err != nil {
+			t.Fatalf("Write file: %v", err)
+		}
+	}
+	if fileType != "" {
+		if err := writer.WriteField("file_type", fileType); err != nil {
+			t.Fatalf("WriteField file_type: %v", err)
+		}
+	}
+	if options != "" {
+		if err := writer.WriteField("options", options); err != nil {
+			t.Fatalf("WriteField options: %v", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Close writer: %v", err)
+	}
+	return &body, writer.FormDataContentType()
+}
+
+// newMultipartRequest 构造带正确 Content-Type 的 multipart POST 请求
+func newMultipartRequest(t *testing.T, fileName, fileContent, fileType, options string) *http.Request {
+	t.Helper()
+	body, contentType := multipartBody(t, fileName, fileContent, fileType, options)
+	req := httptest.NewRequest(http.MethodPost, "/parse", body)
+	req.Header.Set("Content-Type", contentType)
+	return req
 }

@@ -140,3 +140,114 @@ func TestBuildParseErrorSidecar(t *testing.T) {
 		t.Fatalf("stage/page = %q/%d", sidecar.Stage, sidecar.Page)
 	}
 }
+
+// TestExtractNormalizedKnowledgeDocumentRejectsEmptyFilePath 验证空文件路径直接报错，避免后续无谓 IO
+func TestExtractNormalizedKnowledgeDocumentRejectsEmptyFilePath(t *testing.T) {
+	doc, sidecarPath, err := extractNormalizedKnowledgeDocument(context.Background(), "", "md", "empty.md")
+	if err == nil {
+		t.Fatalf("expected error for empty file path, got doc=%+v sidecar=%q", doc, sidecarPath)
+	}
+	if !strings.Contains(err.Error(), "file path is empty") {
+		t.Fatalf("error = %v, want file path is empty", err)
+	}
+}
+
+// TestExtractNormalizedKnowledgeDocumentRejectsMissingFile 验证源文件不存在时报错且错误可被上游分类
+func TestExtractNormalizedKnowledgeDocumentRejectsMissingFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does_not_exist.md")
+	_, _, err := extractNormalizedKnowledgeDocument(context.Background(), missing, "md", "does_not_exist.md")
+	if err == nil {
+		t.Fatalf("expected error for missing file")
+	}
+	if !strings.Contains(err.Error(), "failed to read source file") {
+		t.Fatalf("error = %v, want failed to read source file", err)
+	}
+}
+
+// TestExtractNormalizedKnowledgeDocumentRejectsEmptyFileType 验证文件类型为空时报错，避免走入默认分支
+func TestExtractNormalizedKnowledgeDocumentRejectsEmptyFileType(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "data.bin")
+	if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	_, _, err := extractNormalizedKnowledgeDocument(context.Background(), path, "", "data.bin")
+	if err == nil {
+		t.Fatalf("expected error for empty file type")
+	}
+	if !strings.Contains(err.Error(), "file type is empty") {
+		t.Fatalf("error = %v, want file type is empty", err)
+	}
+}
+
+// TestExtractNormalizedKnowledgeDocumentRejectsUnsupportedFileType 验证既非本地又非 Provider 支持的文件类型被拒绝
+func TestExtractNormalizedKnowledgeDocumentRejectsUnsupportedFileType(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "archive.csv")
+	if err := os.WriteFile(path, []byte("a,b,c"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	_, _, err := extractNormalizedKnowledgeDocument(context.Background(), path, "csv", "archive.csv")
+	if err == nil {
+		t.Fatalf("expected error for unsupported file type")
+	}
+	if !strings.Contains(err.Error(), "unsupported file type: csv") {
+		t.Fatalf("error = %v, want unsupported file type: csv", err)
+	}
+}
+
+// TestExtractNormalizedKnowledgeDocumentSavesErrorSidecarOnProviderFailure 验证 Provider 解析失败时落地错误 sidecar，便于排障回放
+func TestExtractNormalizedKnowledgeDocumentSavesErrorSidecarOnProviderFailure(t *testing.T) {
+	oldConfig := config.Global
+	t.Cleanup(func() {
+		config.Global = oldConfig
+	})
+
+	// 上游 Provider 返回 400，并以 ProviderError JSON 体描述失败原因
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error_code":"docling_http_error","message":"invalid pdf","stage":"parse","retryable":false}`))
+	}))
+	defer upstream.Close()
+
+	config.Global.RAG.DocumentParser = config.DocumentParserConfig{
+		Provider:    "http",
+		Engine:      "docling",
+		Endpoint:    upstream.URL,
+		TimeoutMS:   5000,
+		SaveSidecar: true,
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "broken.pdf")
+	if err := os.WriteFile(path, []byte("%PDF"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	doc, _, err := extractNormalizedKnowledgeDocument(context.Background(), path, "pdf", "broken.pdf")
+	if err == nil {
+		t.Fatalf("expected provider error, got doc=%+v", doc)
+	}
+	// buildParseErrorSidecar 通过 errors.As 提取 ProviderError，错误码应透传到 sidecar
+	if !strings.Contains(err.Error(), "docling_http_error") {
+		t.Fatalf("error = %v, want docling_http_error", err)
+	}
+
+	// 错误 sidecar 应落地，且包含原始 Provider 错误码与 stage
+	sidecarPath := path + ".normalized.error.json"
+	if _, statErr := os.Stat(sidecarPath); statErr != nil {
+		t.Fatalf("error sidecar should be persisted: %v", statErr)
+	}
+	raw, readErr := os.ReadFile(sidecarPath)
+	if readErr != nil {
+		t.Fatalf("read sidecar: %v", readErr)
+	}
+	var sidecar documentparser.ErrorSidecar
+	if jsonErr := json.Unmarshal(raw, &sidecar); jsonErr != nil {
+		t.Fatalf("decode sidecar: %v", jsonErr)
+	}
+	if sidecar.ErrorCode != "docling_http_error" || sidecar.Stage != "parse" {
+		t.Fatalf("sidecar = %+v, want ErrorCode=docling_http_error Stage=parse", sidecar)
+	}
+}
