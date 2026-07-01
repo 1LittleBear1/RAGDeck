@@ -32,6 +32,7 @@ services:
       OCR_PROVIDER: ${OCR_PROVIDER:-http}
       OCR_ENDPOINT: ${OCR_ENDPOINT:-}
       OCR_TIMEOUT_MS: ${OCR_TIMEOUT_MS:-30000}
+      RAG_RERANK_SERVER_ADDRESS: ${RAG_RERANK_SERVER_ADDRESS:-cross-encoder:50051}
     depends_on:
       mysql:
         condition: service_healthy
@@ -193,6 +194,26 @@ services:
         condition: service_healthy
     networks:
       - rag-network
+
+  # Cross-Encoder 重排序服务（Python gRPC）
+  cross-encoder:
+    build:
+      context: ./backend/services/cross-encoder
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      MODEL_NAME: /app/local_model
+      PORT: "50051"
+      MODEL_LOAD_RETRIES: "10"
+      MODEL_LOAD_RETRY_INTERVAL: "30"
+    networks:
+      - rag-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import grpc; channel = grpc.insecure_channel('localhost:50051'); grpc.channel_ready_future(channel).result(timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
 
   rag-admin:
     build:

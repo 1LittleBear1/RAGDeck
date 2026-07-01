@@ -41,7 +41,7 @@ rag:
       endpoint: ""
       timeout_ms: 30000
   auth:
-    dev_admin_bypass_enabled: true  # �?dev 环境可用
+    dev_admin_bypass_enabled: true  # �?dev 环境可用
     jwt_secret: "your-jwt-secret-key-here"
     access_token_ttl: "2h"
     refresh_token_ttl: "168h"
@@ -103,7 +103,8 @@ rag:
     rewrite_timeout_ms: 120
     rewrite_max_expansions: 3
     rerank_timeout_ms: 250
-    rerank_model: "jaccard-v1"
+    rerank_model: "cross-encoder-v1"
+    rerank_server_address: "cross-encoder:50051"
   phase3:
     parent_child_fill_strategy: section_window
     parent_child_window_size: 1
@@ -147,7 +148,7 @@ Embedding:
   Region: "${EMBEDDING_REGION}"
   Timeout: 30s
   RetryTimes: 3
-  Dimensions: 1024  # BGE 模型实际输出 1024 维，�?OpenAI 模型不传 dimensions 参数
+  Dimensions: 1024  # BGE 模型实际输出 1024 维，�?OpenAI 模型不传 dimensions 参数
   BatchSize: 10
   User: ""
   EnableCache: true

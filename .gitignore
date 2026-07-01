@@ -3,6 +3,7 @@ node_modules/
 # 忽略团队环境下的后端本地配置
 apps/backend/uploads/
 /backend/uploads/resumes/
+/backend/services/cross-encoder/cache
 .next/
 frontend/next/
 
@@ -35,6 +36,9 @@ admin/.next-dev-*-cache/
 .gocache/
 backend/.tmp/
 gaoerDocs/
+
+# 忽略 cross-encoder 离线缓存
+backend/services/cross-encoder/cache/
 
 # 生成的二进制文档文件
 *.pdf
