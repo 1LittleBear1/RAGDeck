@@ -152,6 +152,14 @@ services:
     networks:
       - rag-network
 
+  redisinsight:
+    image: redis/redisinsight:latest
+    restart: unless-stopped
+    ports:
+      - "5540:5540"
+    networks:
+      - rag-network
+
   milvus:
     image: milvusdb/milvus:v2.4.23
     restart: unless-stopped

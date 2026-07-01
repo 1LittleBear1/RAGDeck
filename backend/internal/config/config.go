@@ -240,6 +240,21 @@ type RAGConfig struct {
 	Phase2         RAGPhase2Config        `yaml:"phase2"`
 	Phase3         RAGPhase3Config        `yaml:"phase3"`
 	Release        RAGReleaseConfig       `yaml:"release"`
+	Cleaner        CleanerConfig          `yaml:"cleaner"`
+}
+
+// CleanerConfig cleaning pipeline config
+type CleanerConfig struct {
+	RemoveHeaderFooter       bool    `yaml:"remove_header_footer"`
+	MergeBrokenLines         bool    `yaml:"merge_broken_lines"`
+	StripHTML                bool    `yaml:"strip_html"`
+	StripFrontMatter         bool    `yaml:"strip_front_matter"`
+	MaxConsecutiveBlankLines int     `yaml:"max_consecutive_blank_lines"`
+	MinValidCharRatio        float64 `yaml:"min_valid_char_ratio"`
+	EnableDedup              bool    `yaml:"enable_dedup"`
+	SimHashThreshold         int     `yaml:"simhash_threshold"`
+	EnablePIIRedaction       bool    `yaml:"enable_pii_redaction"`
+	Verbose                  bool    `yaml:"verbose"`
 }
 
 type DocumentParserConfig struct {
@@ -285,6 +300,8 @@ type RAGFeatureFlags struct {
 	EnableVectorOps             bool `yaml:"enable_vector_ops"`
 	EnableGovernanceAlerts      bool `yaml:"enable_governance_alerts"`
 	EnableSemanticCache         bool `yaml:"enable_semantic_cache"`
+	EnableCleaning              bool `yaml:"enable_cleaning"`
+	CleanerShadowMode           bool `yaml:"cleaner_shadow_mode"`
 }
 
 type RAGSemanticCacheConfig struct {

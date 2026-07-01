@@ -41,7 +41,7 @@ rag:
       endpoint: ""
       timeout_ms: 30000
   auth:
-    dev_admin_bypass_enabled: true  # 仅 dev 环境可用
+    dev_admin_bypass_enabled: true  # �?dev 环境可用
     jwt_secret: "your-jwt-secret-key-here"
     access_token_ttl: "2h"
     refresh_token_ttl: "168h"
@@ -77,12 +77,13 @@ rag:
     enable_vector_ops: false
     enable_governance_alerts: false
     enable_semantic_cache: true
+    enable_cleaning: false
+    cleaner_shadow_mode: false
   semantic_cache:
     similarity_threshold: 0.92
     ttl_seconds: 900
     max_candidates: 20
-    max_entries_per_scope: 200
-  thresholds:
+    max_entries_per_scope: 200  thresholds:
     max_retry_count: 3
     retry_backoff_ms: 500
     retrieve_timeout_ms: 3000
@@ -124,6 +125,17 @@ rag:
     internal_roles: ["admin"]
     canary_percent: 5
     batch_percent: 25
+  cleaner:
+    remove_header_footer: false
+    merge_broken_lines: false
+    strip_html: true
+    strip_front_matter: true
+    max_consecutive_blank_lines: 3
+    min_valid_char_ratio: 0.3
+    enable_dedup: true
+    simhash_threshold: 4
+    enable_pii_redaction: true
+    verbose: false
     user_allowlist: []
 
 Embedding:
@@ -135,7 +147,7 @@ Embedding:
   Region: "${EMBEDDING_REGION}"
   Timeout: 30s
   RetryTimes: 3
-  Dimensions: 2048
+  Dimensions: 1024  # BGE 模型实际输出 1024 维，�?OpenAI 模型不传 dimensions 参数
   BatchSize: 10
   User: ""
   EnableCache: true

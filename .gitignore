@@ -1,5 +1,4 @@
-# 忽略Next.js的构建输出目录
-frontend/.next/
+# 忽略Next.js的构建输出目�?frontend/.next/
 node_modules/
 # 忽略团队环境下的后端本地配置
 apps/backend/uploads/
@@ -13,8 +12,7 @@ frontend/next/
 doc/营销/
 # 忽略学习文档
 backend/studyDocs/
-# 忽略 TRAE 生成的文档
-.trae
+# 忽略 TRAE 生成的文�?.trae
 # 忽略 autoclaw 相关文件
 .autoclaw-attachments/
 .openclaw/
@@ -33,8 +31,7 @@ admin/.next-dev*.log
 admin/.next-dev*.err.log
 admin/.next-dev-*-cache/
 
-# 评估报告（运行时生成，不提交）
-backend/runtime/eval-reports/*.json
+# 评估报告（运行时生成，不提交�?backend/runtime/eval-reports/*.json
 .gocache/
 backend/.tmp/
 gaoerDocs/
@@ -62,12 +59,10 @@ backend/rag-mcp-server
 
 # Go 编译产物
 backend/*.exe
+backend/cmd/*/
+# 后端运行时目�?backend/runtime/
 
-# 后端运行时目录
-backend/runtime/
-
-# 本地工具和测试脚本
-tools/
+# 本地工具和测试脚�?tools/
 
 # 本地调试产物
 check_fix.py

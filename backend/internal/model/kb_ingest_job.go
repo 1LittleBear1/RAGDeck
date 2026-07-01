@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -83,6 +84,8 @@ type (
 		OperatedAt      *time.Time        `json:"operated_at"`
 		StartedAt       *time.Time        `json:"started_at"`
 		FinishedAt      *time.Time        `json:"finished_at"`
+		CleaningReport  *string           `json:"cleaning_report" gorm:"type:json"`
+		QualityGrade    *string           `json:"quality_grade" gorm:"size:20"`
 		CreatedAt       time.Time         `json:"created_at" gorm:"autoCreateTime:milli"`
 		UpdatedAt       time.Time         `json:"updated_at" gorm:"autoUpdateTime:milli"`
 	}
@@ -217,6 +220,66 @@ func (d *_KBIngestJob) ListPendingJobs(limit int) ([]*KBIngestJob, error) {
 func (d *_KBIngestJob) UpdateStatus(id uint64, status KBIngestJobStatus, errorMsg string) error {
 	_, err := d.updateStatusWithGuard(id, status, errorMsg, nil)
 	return err
+}
+
+// SaveCleaningReport 保存清洗报告到指定任务。
+func (d *_KBIngestJob) SaveCleaningReport(id uint64, reportJSON string, qualityGrade string) {
+	if getDB == nil {
+		return
+	}
+	updates := map[string]interface{}{
+		"cleaning_report": reportJSON,
+	}
+	if qualityGrade != "" {
+		updates["quality_grade"] = qualityGrade
+	}
+	_ = getDB().Model(&KBIngestJob{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// GetCompletedSimHashesByKB 获取指定 KB 中已完成任务的 SimHash 和 ExactHash。
+// 用于 Stage 2 去重比对。
+func (d *_KBIngestJob) GetCompletedSimHashesByKB(kbID uint64, excludeJobID uint64, limit int) ([]uint64, map[string]uint64, error) {
+	if getDB == nil {
+		return nil, nil, nil
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+
+	var jobs []KBIngestJob
+	err := getDB().Model(&KBIngestJob{}).
+		Where("kb_id = ? AND status = ? AND id != ?", kbID, KBIngestJobStatusCompleted, excludeJobID).
+		Order("id DESC").
+		Limit(limit).
+		Find(&jobs).Error
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var simhashes []uint64
+	exactHashes := make(map[string]uint64)
+
+	for _, job := range jobs {
+		if job.CleaningReport == nil || *job.CleaningReport == "" {
+			continue
+		}
+
+		// 从 cleaning_report JSON 中提取 simhash 和 exact_hash
+		var report struct {
+			SimHash   uint64 `json:"simhash"`
+			ExactHash string `json:"exact_hash"`
+		}
+		if json.Unmarshal([]byte(*job.CleaningReport), &report) == nil {
+			if report.SimHash != 0 {
+				simhashes = append(simhashes, report.SimHash)
+			}
+			if report.ExactHash != "" {
+				exactHashes[report.ExactHash] = job.DocumentID
+			}
+		}
+	}
+
+	return simhashes, exactHashes, nil
 }
 
 func (d *_KBIngestJob) UpdateStatusFrom(id uint64, status KBIngestJobStatus, errorMsg string, fromStatuses ...KBIngestJobStatus) (bool, error) {
