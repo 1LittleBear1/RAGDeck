@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	"interview-agents/internal/model"
 	"interview-agents/internal/rag/indexlifecycle"
 
@@ -74,8 +75,6 @@ func (g *gateRecorder) compute(ctx context.Context, c *app.RequestContext) gover
 	if len(costSeries) > 0 {
 		latestCostPer1K = costSeries[len(costSeries)-1].CostPer1KQueries
 	}
-	costGuardPassed := latestCostPer1K < 25 || latestCostPer1K == 0
-
 	auditCoverageRate := 1.0
 	if len(retrieveLogs) > 0 {
 		auditCoverageRate = float64(len(auditEvents)) / float64(len(retrieveLogs))
@@ -83,7 +82,6 @@ func (g *gateRecorder) compute(ctx context.Context, c *app.RequestContext) gover
 			auditCoverageRate = 1
 		}
 	}
-	auditGuardPassed := auditCoverageRate >= 0.6
 
 	collectionHealthScore := 0.0
 	if len(indexRegistry) > 0 {
@@ -95,18 +93,41 @@ func (g *gateRecorder) compute(ctx context.Context, c *app.RequestContext) gover
 		}
 		collectionHealthScore = float64(healthy) / float64(len(indexRegistry))
 	}
-	indexGuardPassed := collectionHealthScore >= 0.5
 
+	// phase4 兼容模式：experiment/release 标记为 DataEmpty，门禁判定交由 domain 层纯规则
+	gateInput := govdomain.GateInput{
+		GeneratedAt:             now,
+		CostPer1KQueries:        latestCostPer1K,
+		CostDataAvailable:       govdomain.DataAvailable,
+		AuditCoverageRate:       auditCoverageRate,
+		AuditDataAvailable:      govdomain.DataAvailable,
+		CollectionHealthScore:   collectionHealthScore,
+		IndexDataAvailable:      govdomain.DataAvailable,
+		ExperimentDataAvailable: govdomain.DataEmpty,
+		ReleaseDataAvailable:    govdomain.DataEmpty,
+	}
+	if len(costTraces) == 0 {
+		gateInput.CostDataAvailable = govdomain.DataEmpty
+	}
+	if len(retrieveLogs) == 0 {
+		gateInput.AuditDataAvailable = govdomain.DataEmpty
+	}
+	if len(indexRegistry) == 0 {
+		gateInput.IndexDataAvailable = govdomain.DataEmpty
+	}
+
+	gateResult := govdomain.EvaluateGate(gateInput, govdomain.DefaultGateThresholds())
+	// phase4 兼容：只回显 cost/audit/index 门禁结果，experiment/release 字段保持历史默认值
 	return governanceGateResponse{
-		GeneratedAt:           now,
-		Passed:                costGuardPassed && auditGuardPassed && indexGuardPassed,
-		CostGuardPassed:       costGuardPassed,
-		AuditGuardPassed:      auditGuardPassed,
-		IndexGuardPassed:      indexGuardPassed,
+		GeneratedAt:           gateResult.GeneratedAt,
+		Passed:                gateResult.CostGuardPassed && gateResult.AuditGuardPassed && gateResult.IndexGuardPassed,
+		CostGuardPassed:       gateResult.CostGuardPassed,
+		AuditGuardPassed:      gateResult.AuditGuardPassed,
+		IndexGuardPassed:      gateResult.IndexGuardPassed,
 		ExperimentGuardPassed: true,
 		ReleaseGuardPassed:    true,
-		CollectionHealthScore: collectionHealthScore,
-		AuditCoverageRate:     auditCoverageRate,
-		CostPer1KQueries:      latestCostPer1K,
+		CollectionHealthScore: gateResult.CollectionHealthScore,
+		AuditCoverageRate:     gateResult.AuditCoverageRate,
+		CostPer1KQueries:      gateResult.CostPer1KQueries,
 	}
 }
