@@ -2,8 +2,10 @@ package kb
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -647,4 +649,35 @@ func float64Ptr(value float64) *float64 {
 		return nil
 	}
 	return &value
+}
+
+// loadEvalReport 从文件路径加载评估报告（strategy_insights 专用兼容函数）。
+func loadEvalReport(reportPath string) (*evaluation.Report, error) {
+	data, err := os.ReadFile(reportPath)
+	if err != nil {
+		return nil, myerrors.NewInternalError("failed to read evaluation report", err)
+	}
+	var report evaluation.Report
+	if err := json.Unmarshal(data, &report); err != nil {
+		return nil, myerrors.NewInternalError("failed to parse evaluation report", err)
+	}
+	return &report, nil
+}
+
+// resolveBaselineCandidateResults 从报告中解析基线与候选策略结果（strategy_insights 专用兼容函数）。
+func resolveBaselineCandidateResults(report *evaluation.Report) (*evaluation.StrategyResult, *evaluation.StrategyResult, error) {
+	var baselineResult *evaluation.StrategyResult
+	var candidateResult *evaluation.StrategyResult
+	for i := range report.Results {
+		if report.Results[i].Strategy.Name == report.Baseline {
+			baselineResult = &report.Results[i]
+		}
+		if report.Results[i].Strategy.Name == report.Candidate {
+			candidateResult = &report.Results[i]
+		}
+	}
+	if baselineResult == nil || candidateResult == nil {
+		return nil, nil, fmt.Errorf("baseline or candidate strategy results are missing")
+	}
+	return baselineResult, candidateResult, nil
 }
