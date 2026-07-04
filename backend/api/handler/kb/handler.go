@@ -21,6 +21,10 @@ import (
 	"interview-agents/api/response"
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	"interview-agents/internal/contexts/kb/application"
+	kbdomain "interview-agents/internal/contexts/kb/domain"
+	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
+	kbdto "interview-agents/internal/contexts/kb/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
@@ -56,6 +60,26 @@ var (
 	retrieveLimiterMu sync.Mutex
 	retrieveLimiters  = map[uint]*rate.Limiter{}
 )
+
+var (
+	kbFactoryOnce sync.Once
+	kbFactory     *kbinfra.Factory
+)
+
+// getKBFactory 懒初始化 KB 上下文 Factory。
+// Factory 聚合了 KB 上下文的所有 application 服务和 infrastructure 适配器。
+// 初始化失败时返回 nil，由调用方处理。
+func getKBFactory() *kbinfra.Factory {
+	kbFactoryOnce.Do(func() {
+		f, err := kbinfra.NewFactory()
+		if err != nil {
+			log.Printf("[KB] failed to create factory: %v", err)
+			return
+		}
+		kbFactory = f
+	})
+	return kbFactory
+}
 
 type createKnowledgeBaseRequest struct {
 	Name        string `json:"name" vd:"len($)>0"`
@@ -339,53 +363,31 @@ func CreateKnowledgeBase(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	var existing model.KBKnowledgeBase
-	err := applyActorIsolationScope(
-		repository.GetDB().Model(&model.KBKnowledgeBase{}),
-		tenantID,
-		userID,
-		"tenant_id",
-		"user_id",
-	).Where("name = ?", req.Name).First(&existing).Error
-	if err == nil {
-		response.BadRequest(ctx, c, "knowledge base name already exists")
-		return
-	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to check knowledge base", err))
+	// 转调 KB 上下文 application 服务，保留 tenant legacy fallback、lazy assign、admin 权限授予。
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	kb := &model.KBKnowledgeBase{
-		TenantID:    tenantID,
-		UserID:      userID,
+	kb, err := factory.KBService().Create(ctx, application.CreateKBCommand{
 		Name:        req.Name,
 		Description: req.Description,
-		Status:      model.KBKnowledgeBaseStatusActive,
-	}
-	if err := model.KBKnowledgeBaseDao.Create(kb); err != nil {
+		Scope: kbdomain.ActorScope{
+			TenantID: tenantID,
+			UserID:   userID,
+		},
+	})
+	if err != nil {
+		if errors.Is(err, application.ErrKBNameAlreadyExists) {
+			response.BadRequest(ctx, c, "knowledge base name already exists")
+			return
+		}
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to create knowledge base", err))
 		return
 	}
-	if _, err := ensureKnowledgeBaseCollectionAssigned(kb); err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to assign knowledge base collection", err))
-		return
-	}
 
-	// 自动授予创建者 admin 权限
-	if tenantID > 0 {
-		permRepo := repository.NewRAGTenantKBPermissionRepository(repository.GetDB())
-		perm := &model.RAGTenantKBPermission{
-			TenantID:   tenantID,
-			KBID:       kb.ID,
-			Permission: model.RAGTenantKBPermissionAdmin,
-		}
-		if err := permRepo.Create(perm); err != nil {
-			log.Printf("[KB Create] Warning: failed to grant admin permission: kb_id=%d tenant_id=%d err=%v", kb.ID, tenantID, err)
-		}
-	}
-
-	response.Success(ctx, c, kb)
+	response.Success(ctx, c, kbdto.ToKnowledgeBaseDTO(kb))
 }
 
 func ListKnowledgeBases(ctx context.Context, c *app.RequestContext) {
@@ -397,36 +399,25 @@ func ListKnowledgeBases(ctx context.Context, c *app.RequestContext) {
 	tenantID := getCurrentTenantID(c)
 
 	page, pageSize := getPagination(c)
-	var items []*model.KBKnowledgeBase
-	var total int64
-	query := applyActorIsolationScope(
-		repository.GetDB().Model(&model.KBKnowledgeBase{}),
-		tenantID,
-		userID,
-		"tenant_id",
-		"user_id",
-	)
-	if err := query.Count(&total).Error; err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list knowledge bases", err))
+
+	// 转调 KB 上下文 application 服务，保留 tenant legacy fallback 和 lazy assign。
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
-	err := query.Offset((page - 1) * pageSize).
-		Limit(pageSize).
-		Order("created_at DESC").
-		Find(&items).Error
+
+	items, total, err := factory.KBService().List(ctx, kbdomain.ActorScope{
+		TenantID: tenantID,
+		UserID:   userID,
+	}, page, pageSize)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list knowledge bases", err))
 		return
 	}
-	for _, item := range items {
-		if _, err := ensureKnowledgeBaseCollectionAssigned(item); err != nil {
-			response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to resolve knowledge base collection", err))
-			return
-		}
-	}
 
-	response.Success(ctx, c, knowledgeBaseListResponse{
-		Items:    items,
+	response.Success(ctx, c, kbdto.KnowledgeBaseListResponse{
+		Items:    kbdto.ToKnowledgeBaseDTOList(items),
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
