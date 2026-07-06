@@ -83,7 +83,8 @@ rag:
     similarity_threshold: 0.92
     ttl_seconds: 900
     max_candidates: 20
-    max_entries_per_scope: 200  thresholds:
+    max_entries_per_scope: 200
+  thresholds:
     max_retry_count: 3
     retry_backoff_ms: 500
     retrieve_timeout_ms: 3000
