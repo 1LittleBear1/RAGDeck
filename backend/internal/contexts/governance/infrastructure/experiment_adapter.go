@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"interview-agents/internal/config"
+	"interview-agents/internal/contexts/governance/application"
 	"interview-agents/internal/contexts/governance/domain"
 	"interview-agents/internal/rag/experiment"
 )
@@ -53,6 +54,43 @@ func (a *ExperimentAdapter) RollbackExperiment(ctx context.Context, experimentID
 		return domain.ExperimentRecord{}, err
 	}
 	return toDomainExperimentRecord(record), nil
+}
+
+// BuildSummary 构建实验汇总，委托给 experiment.BuildSummary。
+func (a *ExperimentAdapter) BuildSummary(ctx context.Context, logs []application.RetrieveLogLike) ([]application.ExperimentSummary, error) {
+	experimentLogs := make([]experiment.RetrieveLogLike, 0, len(logs))
+	for _, l := range logs {
+		experimentLogs = append(experimentLogs, l)
+	}
+	summaries := experiment.BuildSummary(experimentLogs)
+	result := make([]application.ExperimentSummary, 0, len(summaries))
+	for _, s := range summaries {
+		result = append(result, toApplicationExperimentSummary(s))
+	}
+	return result, nil
+}
+
+func toApplicationExperimentSummary(s experiment.Summary) application.ExperimentSummary {
+	return application.ExperimentSummary{
+		ExperimentID:          s.ExperimentID,
+		ExperimentName:        s.ExperimentName,
+		StrategyType:          s.StrategyType,
+		Status:                s.Status,
+		ShadowMode:            s.ShadowMode,
+		TrafficRatio:          s.TrafficRatio,
+		BaselineVersion:       s.BaselineVersion,
+		CandidateVersion:      s.CandidateVersion,
+		StartTime:             s.StartTime,
+		EndTime:               s.EndTime,
+		Owner:                 s.Owner,
+		BaselineSampleSize:    s.BaselineSampleSize,
+		CandidateSampleSize:   s.CandidateSampleSize,
+		ShadowSampleSize:      s.ShadowSampleSize,
+		AvgDurationDeltaMS:    s.AvgDurationDeltaMS,
+		AvgContextTokensDelta: s.AvgContextTokensDelta,
+		ErrorRateDelta:        s.ErrorRateDelta,
+		UpdatedAt:             s.UpdatedAt,
+	}
 }
 
 func toDomainExperimentRecord(r experiment.ConfigRecord) domain.ExperimentRecord {

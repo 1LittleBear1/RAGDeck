@@ -25,6 +25,7 @@ import (
 	kbdomain "interview-agents/internal/contexts/kb/domain"
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
 	kbdto "interview-agents/internal/contexts/kb/interfaces"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
@@ -98,13 +99,6 @@ type knowledgeBaseListResponse struct {
 	Total    int64                    `json:"total"`
 	Page     int                      `json:"page"`
 	PageSize int                      `json:"page_size"`
-}
-
-type documentListResponse struct {
-	Items    []*model.KBDocument `json:"items"`
-	Total    int64               `json:"total"`
-	Page     int                 `json:"page"`
-	PageSize int                 `json:"page_size"`
 }
 
 type uploadDocumentResponse struct {
@@ -598,20 +592,31 @@ func ListDocuments(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	if _, err := mustKnowledgeBaseExistForActor(c, kbID); err != nil {
-		response.ErrorFromErr(ctx, c, err)
+	page, pageSize := getPagination(c)
+
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	page, pageSize := getPagination(c)
-	items, total, err := model.KBDocumentDao.ListByKbID(kbID, page, pageSize)
+	items, total, err := factory.DocumentCommandService().List(ctx, application.ListDocumentsQuery{
+		Scope:    actorScope(c),
+		KBID:     kbID,
+		Page:     page,
+		PageSize: pageSize,
+	})
 	if err != nil {
+		if errors.Is(err, application.ErrKBNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("knowledge base"))
+			return
+		}
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list documents", err))
 		return
 	}
 
-	response.Success(ctx, c, documentListResponse{
-		Items:    items,
+	response.Success(ctx, c, kbdto.DocumentListResponse{
+		Items:    kbdto.ToDocumentDTOList(items),
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
@@ -625,10 +630,10 @@ func ListJobs(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	var status *model.KBIngestJobStatus
+	var status *kbdomain.JobStatus
 	statusRaw := strings.TrimSpace(string(c.Query("status")))
 	if statusRaw != "" {
-		parsed, ok := model.ParseKBIngestJobStatus(statusRaw)
+		parsed, ok := kbdomain.ParseJobStatus(statusRaw)
 		if !ok {
 			response.BadRequest(ctx, c, "status is invalid")
 			return
@@ -649,40 +654,30 @@ func ListJobs(ctx context.Context, c *app.RequestContext) {
 
 	page, pageSize := getPagination(c)
 
-	var items []*model.KBIngestJob
-	var total int64
-	var err error
-	if kbID != nil {
-		if _, err := mustKnowledgeBaseExistForActor(c, *kbID); err != nil {
-			response.ErrorFromErr(ctx, c, err)
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
+		return
+	}
+
+	items, total, err := factory.JobService().List(ctx, application.ListJobsQuery{
+		Scope:    actorScope(c),
+		KBID:     kbID,
+		Status:   status,
+		Page:     page,
+		PageSize: pageSize,
+	})
+	if err != nil {
+		if errors.Is(err, application.ErrKBNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("knowledge base"))
 			return
 		}
-		items, total, err = model.KBIngestJobDao.ListByKbID(*kbID, status, page, pageSize)
-	} else {
-		query := applyActorIsolationScope(
-			repository.GetDB().Model(&model.KBIngestJob{}),
-			getCurrentTenantID(c),
-			userID,
-			"tenant_id",
-			"user_id",
-		)
-		if status != nil {
-			query = query.Where("status = ?", *status)
-		}
-		if err = query.Count(&total).Error; err == nil {
-			err = query.Offset((page - 1) * pageSize).
-				Limit(pageSize).
-				Order("created_at DESC").
-				Find(&items).Error
-		}
-	}
-	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list jobs", err))
 		return
 	}
 
-	response.Success(ctx, c, jobListResponse{
-		Items:    items,
+	response.Success(ctx, c, kbdto.IngestJobListResponse{
+		Items:    kbdto.ToIngestJobDTOList(items),
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
@@ -702,12 +697,22 @@ func GetJob(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	job, err := mustJobExistForActor(c, jobID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
-	response.Success(ctx, c, job)
+
+	job, err := factory.JobService().GetForActor(ctx, jobID, actorScope(c))
+	if err != nil {
+		if errors.Is(err, application.ErrJobNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("job"))
+			return
+		}
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to get job", err))
+		return
+	}
+	response.Success(ctx, c, kbdto.ToIngestJobDTO(job))
 }
 
 func RetryJob(ctx context.Context, c *app.RequestContext) {
@@ -723,77 +728,40 @@ func RetryJob(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	job, err := mustJobExistForActor(c, jobID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
-		return
-	}
-	if job.Status != model.KBIngestJobStatusFailed && job.Status != model.KBIngestJobStatusDead {
-		response.BadRequest(ctx, c, "manual retry only allowed for failed/dead jobs")
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	doc, err := model.KBDocumentDao.GetByID(job.DocumentID)
+	result, err := factory.JobService().Retry(ctx, jobID, actorScope(c), getOperationReason(c))
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		switch {
+		case errors.Is(err, application.ErrJobNotFound):
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("job"))
+		case errors.Is(err, application.ErrJobRetryNotAllowed):
+			response.BadRequest(ctx, c, "manual retry only allowed for failed/dead jobs")
+		case errors.Is(err, application.ErrDocumentNotFound):
 			response.NotFound(ctx, c, "document not found")
-			return
-		}
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to get document", err))
-		return
-	}
-	reason := getOperationReason(c)
-	transitioned, err := model.KBIngestJobDao.MarkRetrying(jobID, userID, reason)
-	if err != nil {
-		if errors.Is(err, model.ErrInvalidKBIngestJobTransition) {
+		case errors.Is(err, application.ErrJobTransitionInvalid):
 			response.BadRequest(ctx, c, "job status transition is invalid")
-			return
+		case errors.Is(err, application.ErrPublishIngestFailed):
+			response.InternalServerError(ctx, c, "failed to enqueue retry task")
+		default:
+			response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to retry job", err))
 		}
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to retry job", err))
-		return
-	}
-	if !transitioned {
-		response.BadRequest(ctx, c, "job status transition is invalid")
 		return
 	}
 
-	if err := ragqueue.PublishKnowledgeIngest(ctx, ragqueue.KnowledgeIngestPayload{
-		UserID:          userID,
-		OperatorAdminID: userID,
-		KBID:            job.KbID,
-		DocumentID:      job.DocumentID,
-		JobID:           job.ID,
-		FilePath:        doc.StoragePath,
-		FileType:        doc.FileType,
-		Collection:      firstNonEmptyString(resolveKnowledgeBaseCollectionByID(job.KbID), ""),
-	}); err != nil {
-		errMsg := "failed to enqueue retry task: " + err.Error()
-		_, _ = model.KBIngestJobDao.UpdateStatusFrom(jobID, model.KBIngestJobStatusFailed, errMsg, model.KBIngestJobStatusRetrying)
-		_ = model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusFailed, errMsg)
-		response.InternalServerError(ctx, c, "failed to enqueue retry task")
-		return
-	}
-
-	_ = model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusPending, "")
-	_ = model.KBJobOperationLogDao.Create(&model.KBJobOperationLog{
-		JobID:           job.ID,
-		OperatorID:      userID,
-		Operation:       "retry",
-		OperationReason: reason,
-		FromStatus:      string(job.Status),
-		ToStatus:        string(model.KBIngestJobStatusRetrying),
-	})
-
-	updatedJob, getErr := model.KBIngestJobDao.GetByID(jobID)
-	if getErr != nil {
+	if result.Job == nil {
 		response.Success(ctx, c, map[string]interface{}{
-			"job_id":  jobID,
-			"status":  string(model.KBIngestJobStatusRetrying),
+			"job_id":  result.JobID,
+			"status":  result.Status,
 			"message": "retry accepted",
 		})
 		return
 	}
-	response.Success(ctx, c, updatedJob)
+	response.Success(ctx, c, kbdto.ToIngestJobDTO(result.Job))
 }
 
 func CancelJob(ctx context.Context, c *app.RequestContext) {
@@ -809,54 +777,36 @@ func CancelJob(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	job, err := mustJobExistForActor(c, jobID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
-		return
-	}
-	if job.Status == model.KBIngestJobStatusCompleted || job.Status == model.KBIngestJobStatusCanceled {
-		response.BadRequest(ctx, c, "job cannot be canceled in current status")
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	reason := getOperationReason(c)
-	transitioned, err := model.KBIngestJobDao.MarkCanceled(jobID, userID, reason)
+	result, err := factory.JobService().Cancel(ctx, jobID, actorScope(c), getOperationReason(c))
 	if err != nil {
-		if errors.Is(err, model.ErrInvalidKBIngestJobTransition) {
+		switch {
+		case errors.Is(err, application.ErrJobNotFound):
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("job"))
+		case errors.Is(err, application.ErrJobCancelNotAllowed):
+			response.BadRequest(ctx, c, "job cannot be canceled in current status")
+		case errors.Is(err, application.ErrJobTransitionInvalid):
 			response.BadRequest(ctx, c, "job status transition is invalid")
-			return
+		default:
+			response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to cancel job", err))
 		}
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to cancel job", err))
-		return
-	}
-	if !transitioned {
-		response.BadRequest(ctx, c, "job status transition is invalid")
 		return
 	}
 
-	if doc, err := model.KBDocumentDao.GetByID(job.DocumentID); err == nil {
-		_ = model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusFailed, firstNonEmptyString(reason, "canceled by operator"))
-	}
-
-	_ = model.KBJobOperationLogDao.Create(&model.KBJobOperationLog{
-		JobID:           job.ID,
-		OperatorID:      userID,
-		Operation:       "cancel",
-		OperationReason: reason,
-		FromStatus:      string(job.Status),
-		ToStatus:        string(model.KBIngestJobStatusCanceled),
-	})
-
-	updatedJob, getErr := model.KBIngestJobDao.GetByID(jobID)
-	if getErr != nil {
+	if result.Job == nil {
 		response.Success(ctx, c, map[string]interface{}{
-			"job_id":  jobID,
-			"status":  string(model.KBIngestJobStatusCanceled),
+			"job_id":  result.JobID,
+			"status":  result.Status,
 			"message": "job canceled",
 		})
 		return
 	}
-	response.Success(ctx, c, updatedJob)
+	response.Success(ctx, c, kbdto.ToIngestJobDTO(result.Job))
 }
 
 func DeleteDocument(ctx context.Context, c *app.RequestContext) {
@@ -872,35 +822,19 @@ func DeleteDocument(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	doc, err := mustDocumentExistForActor(c, documentID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
-	if err := model.KBDocumentDao.SoftDelete(documentID); err != nil {
+
+	if err := factory.DocumentCommandService().Delete(ctx, documentID, actorScope(c), getOperationReason(c)); err != nil {
+		if errors.Is(err, application.ErrDocumentNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("document"))
+			return
+		}
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to delete document", err))
 		return
-	}
-	persistAuditEvent(&model.KBAuditEvent{
-		AuditTraceID: firstNonEmptyString("audit-delete-"+c.Param("document_id"), c.Param("document_id")),
-		OperatorID:   userID,
-		UserID:       userID,
-		KBID:         mustDocumentKBID(documentID),
-		DocumentID:   documentID,
-		Action:       governance.ActionDocumentDelete,
-		ResourceType: "document",
-		ResourceID:   strconv.FormatUint(documentID, 10),
-		Result:       "deleted",
-		Reason:       getOperationReason(c),
-	})
-
-	if config.Global.RAG.Enabled {
-		if manager, err := milvus.GetMilvusManager(); err == nil {
-			collection := resolveKnowledgeBaseCollectionByID(doc.KbID)
-			if err := manager.DeleteDocumentVectors(ctx, collection, documentID); err != nil {
-				log.Printf("[KB Delete] failed to delete vectors from Milvus: document_id=%d collection=%s err=%v", documentID, collection, err)
-			}
-		}
 	}
 
 	response.Success(ctx, c, map[string]interface{}{
@@ -1208,48 +1142,24 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	}
 
 	start := time.Now()
-	var (
-		searchResult *retrieval.SearchResult
-		searchErr    error
-	)
-	if len(targets) == 1 {
-		searchResult, searchErr = searchKnowledgeBaseTarget(
-			retrieveCtx,
-			manager,
-			retriever,
-			useHybrid,
-			req.Query,
-			topK,
-			targets[0],
-			requestID,
-			queryType,
-			experimentDecision,
-		)
-	} else {
-		targetResults := make([]*retrieval.SearchResult, 0, len(targets))
-		for _, target := range targets {
-			result, err := searchKnowledgeBaseTarget(
-				retrieveCtx,
-				manager,
-				retriever,
-				useHybrid,
-				req.Query,
-				topK,
-				target,
-				requestID,
-				queryType,
-				experimentDecision,
-			)
-			if err != nil {
-				searchErr = err
-				break
-			}
-			targetResults = append(targetResults, result)
-		}
-		if searchErr == nil {
-			searchResult = mergeKnowledgeBaseSearchResults(targetResults, collection, topK, useHybrid)
+	executor := retrievalapp.NewRetrieveExecutor(manager, retriever)
+	executorTargets := make([]retrievalapp.RetrieveTargetSpec, len(targets))
+	for i, t := range targets {
+		executorTargets[i] = retrievalapp.RetrieveTargetSpec{
+			Collection: t.Collection,
+			KBIDs:      t.KBIDs,
 		}
 	}
+	searchResult, searchErr := executor.ExecuteSearch(retrieveCtx, retrievalapp.ExecuteSearchParams{
+		Query:              req.Query,
+		TopK:               topK,
+		RequestID:          requestID,
+		QueryType:          queryType,
+		UseHybrid:          useHybrid,
+		Targets:            executorTargets,
+		Collection:         collection,
+		ExperimentDecision: experimentDecision,
+	})
 	durationMs := time.Since(start).Milliseconds()
 	if searchResult == nil {
 		searchResult = &retrieval.SearchResult{}
@@ -2167,6 +2077,15 @@ func getCurrentTenantID(c *app.RequestContext) uint64 {
 		}
 	}
 	return 0
+}
+
+// actorScope 从请求上下文构建操作者作用域，供 application 服务消费。
+// 保留 tenant legacy fallback 语义：tenantID 与 userID 由 getCurrentTenantID 和 middleware 提供。
+func actorScope(c *app.RequestContext) kbdomain.ActorScope {
+	return kbdomain.ActorScope{
+		TenantID: getCurrentTenantID(c),
+		UserID:   middleware.GetUserID(c),
+	}
 }
 
 func isKnowledgeBaseAccessibleToActor(kb *model.KBKnowledgeBase, tenantID uint64, userID uint) bool {

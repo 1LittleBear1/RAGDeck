@@ -38,10 +38,14 @@ func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, run *model.KBEvalR
 			return buildSearcher(cfg, manager, profile, cfg.Milvus.CollectionName)
 		},
 	}
+	profiles := make([]evaluation.StrategyProfile, len(run.Profiles))
+	for i := range run.Profiles {
+		profiles[i] = evaluation.StrategyProfile(run.Profiles[i])
+	}
 	return runner.Run(
 		ctx,
 		dataset,
-		[]evaluation.StrategyProfile(run.Profiles),
+		profiles,
 		evaluation.GateThresholds(run.GateThresholds),
 		run.BaselineProfile,
 		run.CandidateProfile,

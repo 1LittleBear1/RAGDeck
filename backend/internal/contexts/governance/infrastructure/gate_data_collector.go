@@ -197,12 +197,20 @@ func computeExperimentErrorDeltas(retrieveLogs []*model.KBRetrieveLog) []float64
 }
 
 // computeRollbackRecommended 从检索日志计算是否建议回滚，与历史 buildReleaseSummary 行为一致。
+// 触发回滚建议的条件：phase2 错误率 >3%、phase2 Empty-After-Filter >15%、或 P95 延迟 >2000ms。
 func computeRollbackRecommended(logs []*model.KBRetrieveLog) bool {
 	phase2Requests := 0
 	phase2Failures := 0
 	phase2EmptyAfterFilter := 0
+	durationValues := make([]int64, 0, len(logs))
 	for _, item := range logs {
-		if item == nil || item.Strategy != release.StrategyPhase2 {
+		if item == nil {
+			continue
+		}
+		if item.DurationMs > 0 {
+			durationValues = append(durationValues, item.DurationMs)
+		}
+		if item.Strategy != release.StrategyPhase2 {
 			continue
 		}
 		phase2Requests++
@@ -213,12 +221,37 @@ func computeRollbackRecommended(logs []*model.KBRetrieveLog) bool {
 			phase2EmptyAfterFilter++
 		}
 	}
-	if phase2Requests == 0 {
-		return false
+	if phase2Requests > 0 {
+		errorRate := float64(phase2Failures) / float64(phase2Requests)
+		emptyAfterFilterRate := float64(phase2EmptyAfterFilter) / float64(phase2Requests)
+		if errorRate > 0.03 || emptyAfterFilterRate > 0.15 {
+			return true
+		}
 	}
-	errorRate := float64(phase2Failures) / float64(phase2Requests)
-	emptyAfterFilterRate := float64(phase2EmptyAfterFilter) / float64(phase2Requests)
-	return errorRate > 0.03 || emptyAfterFilterRate > 0.15
+	return percentileInt64(durationValues, 0.95) > 2000
+}
+
+// percentileInt64 计算有序切片的第 q 分位数值，与历史 handler.percentileInt64 行为一致。
+func percentileInt64(values []int64, q float64) int64 {
+	if len(values) == 0 {
+		return 0
+	}
+	if q <= 0 {
+		q = 0
+	}
+	if q >= 1 {
+		q = 1
+	}
+	sorted := append([]int64(nil), values...)
+	for i := 0; i < len(sorted); i++ {
+		for j := i + 1; j < len(sorted); j++ {
+			if sorted[j] < sorted[i] {
+				sorted[i], sorted[j] = sorted[j], sorted[i]
+			}
+		}
+	}
+	index := int(float64(len(sorted)-1) * q)
+	return sorted[index]
 }
 
 // governanceRetrieveLogAdapter 将 model.KBRetrieveLog 适配为 experiment.RetrieveLogLike。

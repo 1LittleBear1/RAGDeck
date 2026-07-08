@@ -59,3 +59,15 @@ func (a *HybridRetrieverAdapter) RetrieveWithMetrics(ctx context.Context, query 
 	}
 	return SchemaDocsToCandidates(result.Documents), result.Metrics, nil
 }
+
+// SearchRaw 执行混合检索并返回原始 SearchResult（含 Documents、Metrics、Debug）。
+// 供 application 层 RetrieveExecutor 使用，当需要完整检索结果（而非仅 CandidateDoc）时调用。
+func (a *HybridRetrieverAdapter) SearchRaw(ctx context.Context, query string, opts *retrieval.RetrieveOptions) (*retrieval.SearchResult, error) {
+	if a.retriever == nil {
+		return nil, fmt.Errorf("hybrid retriever is not initialized")
+	}
+	if strings.TrimSpace(query) == "" {
+		return nil, fmt.Errorf("query is empty")
+	}
+	return a.retriever.SearchWithMetrics(ctx, query, opts)
+}

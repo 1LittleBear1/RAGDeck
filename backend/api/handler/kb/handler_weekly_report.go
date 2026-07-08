@@ -12,7 +12,7 @@ func GetWeeklyReport(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
 	}
-	report, err := buildWeeklyReport()
+	report, err := buildWeeklyReport(ctx)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, err)
 		return

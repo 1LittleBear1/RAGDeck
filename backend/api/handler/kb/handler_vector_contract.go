@@ -8,6 +8,8 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
@@ -293,7 +295,8 @@ func SwitchVectorCollection(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	result, err := indexlifecycle.SwitchActive(ctx, &config.Global, record.IndexVersion, middleware.GetUserID(c), reason)
+	switchSvc := governanceinfra.NewIndexSwitchGovernanceService(&config.Global)
+	switchResult, err := switchSvc.SwitchActive(ctx, record.IndexVersion, middleware.GetUserID(c), reason)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -305,12 +308,12 @@ func SwitchVectorCollection(ctx context.Context, c *app.RequestContext) {
 		Action:       governance.ActionCollectionSwitch,
 		ResourceType: "collection",
 		ResourceID:   record.CollectionName,
-		BeforeData:   result.PreviousIndexVersion,
-		AfterData:    result.ActiveIndexVersion,
+		BeforeData:   switchResult.PreviousIndexVersion,
+		AfterData:    switchResult.ActiveIndexVersion,
 		Result:       "switched",
 		Reason:       reason,
 	})
-	response.Success(ctx, c, result)
+	response.Success(ctx, c, govinterfaces.ToIndexSwitchResultDTO(switchResult))
 }
 
 func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
@@ -335,7 +338,8 @@ func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	result, err := indexlifecycle.RollbackActive(ctx, &config.Global, middleware.GetUserID(c), reason)
+	switchSvc := governanceinfra.NewIndexSwitchGovernanceService(&config.Global)
+	rollbackResult, err := switchSvc.RollbackActive(ctx, middleware.GetUserID(c), reason)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -347,12 +351,12 @@ func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 		Action:       governance.ActionCollectionRollback,
 		ResourceType: "collection",
 		ResourceID:   record.CollectionName,
-		BeforeData:   result.PreviousIndexVersion,
-		AfterData:    result.ActiveIndexVersion,
+		BeforeData:   rollbackResult.PreviousIndexVersion,
+		AfterData:    rollbackResult.ActiveIndexVersion,
 		Result:       "rolled_back",
 		Reason:       reason,
 	})
-	response.Success(ctx, c, result)
+	response.Success(ctx, c, govinterfaces.ToIndexSwitchResultDTO(rollbackResult))
 }
 
 func ListVectorOperations(ctx context.Context, c *app.RequestContext) {

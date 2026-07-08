@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	"interview-agents/internal/model"
 	"interview-agents/internal/rag/governance"
 	"interview-agents/internal/repository"
@@ -158,7 +160,10 @@ func deriveGovernanceAlerts() []governanceAlertResponse {
 	alerts := make([]governanceAlertResponse, 0, 8)
 
 	if safeToComputeGovernanceGate() {
-		gate := newGateRecorder().compute(context.Background(), &app.RequestContext{})
+		since := now.Add(-24 * time.Hour)
+		gateSvc := governanceinfra.NewGateService()
+		gateResult, _ := gateSvc.EvaluatePhase4Acceptance(context.Background(), since, now)
+		gate := govinterfaces.ToGateResponse(gateResult)
 		if !gate.CostGuardPassed {
 			alerts = append(alerts, newDerivedAlert("cost-budget", "成本预算超阈值", "cost", "high", now, "cost_per_1k_queries", gate.CostPer1KQueries, 25, "governance_gate", "cost"))
 		}

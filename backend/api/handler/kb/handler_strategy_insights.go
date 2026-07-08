@@ -11,8 +11,10 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	"interview-agents/internal/contexts/evaluation/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
-	"interview-agents/internal/milvus/evaluation"
 	"interview-agents/internal/model"
 	"interview-agents/internal/rag/phase3"
 	"interview-agents/internal/rag/phase3admin"
@@ -68,19 +70,19 @@ type strategyGateSummaryResponse struct {
 }
 
 type strategyOperationListResponse struct {
-	Items    []phase3admin.OperationRecord `json:"items"`
-	Total    int                           `json:"total"`
-	Page     int                           `json:"page"`
-	PageSize int                           `json:"page_size"`
+	Items    []govinterfaces.OperationRecordDTO `json:"items"`
+	Total    int                                `json:"total"`
+	Page     int                                `json:"page"`
+	PageSize int                                `json:"page_size"`
 }
 
 type strategyEvalContext struct {
 	Run              *model.KBEvalRun
-	Report           *evaluation.Report
-	BaselineResult   *evaluation.StrategyResult
-	CandidateResult  *evaluation.StrategyResult
-	BaselineProfile  evaluation.StrategyProfile
-	CandidateProfile evaluation.StrategyProfile
+	Report           *domain.Report
+	BaselineResult   *domain.StrategyResult
+	CandidateResult  *domain.StrategyResult
+	BaselineProfile  domain.StrategyProfile
+	CandidateProfile domain.StrategyProfile
 }
 
 var (
@@ -301,7 +303,16 @@ func ListStrategyOperations(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	items := phase3admin.ListOperations(&config.Global, flagKey)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	records, err := svc.ListOperations(ctx, flagKey)
+	if err != nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list strategy operations", err))
+		return
+	}
+	items := make([]govinterfaces.OperationRecordDTO, 0, len(records))
+	for _, r := range records {
+		items = append(items, govinterfaces.ToOperationRecordDTO(r))
+	}
 	total := len(items)
 	start := (page - 1) * pageSize
 	if start > total {
@@ -395,11 +406,15 @@ func buildStrategyEvalContext(run *model.KBEvalRun, flagKey string) (*strategyEv
 		return nil, err
 	}
 
-	baselineProfile, baselineOK := strategyProfileByName([]evaluation.StrategyProfile(run.Profiles), run.BaselineProfile)
+	profiles := make([]domain.StrategyProfile, len(run.Profiles))
+	for i := range run.Profiles {
+		profiles[i] = domain.StrategyProfile(run.Profiles[i])
+	}
+	baselineProfile, baselineOK := strategyProfileByName(profiles, run.BaselineProfile)
 	if !baselineOK {
 		baselineProfile = baselineResult.Strategy
 	}
-	candidateProfile, candidateOK := strategyProfileByName([]evaluation.StrategyProfile(run.Profiles), run.CandidateProfile)
+	candidateProfile, candidateOK := strategyProfileByName(profiles, run.CandidateProfile)
 	if !candidateOK {
 		candidateProfile = candidateResult.Strategy
 	}
@@ -418,20 +433,20 @@ func buildStrategyEvalContext(run *model.KBEvalRun, flagKey string) (*strategyEv
 	}, nil
 }
 
-func strategyProfileByName(profiles []evaluation.StrategyProfile, name string) (evaluation.StrategyProfile, bool) {
+func strategyProfileByName(profiles []domain.StrategyProfile, name string) (domain.StrategyProfile, bool) {
 	for _, profile := range profiles {
 		if strings.EqualFold(strings.TrimSpace(profile.Name), strings.TrimSpace(name)) {
 			return profile, true
 		}
 	}
-	return evaluation.StrategyProfile{}, false
+	return domain.StrategyProfile{}, false
 }
 
-func strategyProfileChangesFlag(baseline, candidate evaluation.StrategyProfile, flagKey string) bool {
+func strategyProfileChangesFlag(baseline, candidate domain.StrategyProfile, flagKey string) bool {
 	return strategyProfileFlagEnabled(candidate, flagKey) != strategyProfileFlagEnabled(baseline, flagKey)
 }
 
-func strategyProfileFlagEnabled(profile evaluation.StrategyProfile, flagKey string) bool {
+func strategyProfileFlagEnabled(profile domain.StrategyProfile, flagKey string) bool {
 	switch flagKey {
 	case phase3.FlagParentChildRetrieval:
 		return profile.EnableParentChildRetrieval
@@ -652,12 +667,12 @@ func float64Ptr(value float64) *float64 {
 }
 
 // loadEvalReport 从文件路径加载评估报告（strategy_insights 专用兼容函数）。
-func loadEvalReport(reportPath string) (*evaluation.Report, error) {
+func loadEvalReport(reportPath string) (*domain.Report, error) {
 	data, err := os.ReadFile(reportPath)
 	if err != nil {
 		return nil, myerrors.NewInternalError("failed to read evaluation report", err)
 	}
-	var report evaluation.Report
+	var report domain.Report
 	if err := json.Unmarshal(data, &report); err != nil {
 		return nil, myerrors.NewInternalError("failed to parse evaluation report", err)
 	}
@@ -665,9 +680,9 @@ func loadEvalReport(reportPath string) (*evaluation.Report, error) {
 }
 
 // resolveBaselineCandidateResults 从报告中解析基线与候选策略结果（strategy_insights 专用兼容函数）。
-func resolveBaselineCandidateResults(report *evaluation.Report) (*evaluation.StrategyResult, *evaluation.StrategyResult, error) {
-	var baselineResult *evaluation.StrategyResult
-	var candidateResult *evaluation.StrategyResult
+func resolveBaselineCandidateResults(report *domain.Report) (*domain.StrategyResult, *domain.StrategyResult, error) {
+	var baselineResult *domain.StrategyResult
+	var candidateResult *domain.StrategyResult
 	for i := range report.Results {
 		if report.Results[i].Strategy.Name == report.Baseline {
 			baselineResult = &report.Results[i]
