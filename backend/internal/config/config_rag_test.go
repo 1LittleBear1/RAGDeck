@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"interview-agents/internal/rag/phase3"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 )
 
 func baseValidRAGConfig() *Config {
@@ -635,13 +635,13 @@ func TestRAGFeatureFlagsPhase3StrategyFlags(t *testing.T) {
 	}
 
 	got := flags.Phase3StrategyFlags()
-	if len(got) != len(phase3.ManagedFeatureFlags()) {
-		t.Fatalf("Phase3StrategyFlags len = %d, want %d", len(got), len(phase3.ManagedFeatureFlags()))
+	if len(got) != len(govdomain.ManagedFeatureFlags()) {
+		t.Fatalf("Phase3StrategyFlags len = %d, want %d", len(got), len(govdomain.ManagedFeatureFlags()))
 	}
-	if !got[phase3.FlagParentChildRetrieval] || !got[phase3.FlagStrategicTopK] || !got[phase3.FlagCitationConsistency] {
+	if !got[govdomain.FlagParentChildRetrieval] || !got[govdomain.FlagStrategicTopK] || !got[govdomain.FlagCitationConsistency] {
 		t.Fatalf("Phase3StrategyFlags missing enabled flags: %+v", got)
 	}
-	if got[phase3.FlagEvidenceRefusal] || got[phase3.FlagDomainTerms] || got[phase3.FlagModelAssistedRewrite] {
+	if got[govdomain.FlagEvidenceRefusal] || got[govdomain.FlagDomainTerms] || got[govdomain.FlagModelAssistedRewrite] {
 		t.Fatalf("Phase3StrategyFlags unexpected enabled flags: %+v", got)
 	}
 }
@@ -649,12 +649,12 @@ func TestRAGFeatureFlagsPhase3StrategyFlags(t *testing.T) {
 func TestRAGFeatureFlagsGetAndSetPhase3StrategyFlag(t *testing.T) {
 	var flags RAGFeatureFlags
 
-	if ok := flags.SetPhase3StrategyFlag(phase3.FlagModelAssistedRewrite, true); !ok {
+	if ok := flags.SetPhase3StrategyFlag(govdomain.FlagModelAssistedRewrite, true); !ok {
 		t.Fatal("SetPhase3StrategyFlag should accept managed flag")
 	}
-	value, ok := flags.GetPhase3StrategyFlag(phase3.FlagModelAssistedRewrite)
+	value, ok := flags.GetPhase3StrategyFlag(govdomain.FlagModelAssistedRewrite)
 	if !ok || !value {
-		t.Fatalf("GetPhase3StrategyFlag(%q) = (%t, %t), want (true, true)", phase3.FlagModelAssistedRewrite, value, ok)
+		t.Fatalf("GetPhase3StrategyFlag(%q) = (%t, %t), want (true, true)", govdomain.FlagModelAssistedRewrite, value, ok)
 	}
 
 	if ok := flags.SetPhase3StrategyFlag("RAG_UNKNOWN_FLAG", true); ok {

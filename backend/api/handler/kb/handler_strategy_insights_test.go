@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"interview-agents/internal/contexts/evaluation/domain"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/phase3"
 
 	ut "github.com/cloudwego/hertz/pkg/common/ut"
 )
@@ -26,7 +26,7 @@ func TestStrategyImpactAndGatesEndpoints(t *testing.T) {
 	impactResp := ut.PerformRequest(
 		h.Engine,
 		http.MethodGet,
-		"/api/admin/kb/strategy/impact?flag_key="+phase3.FlagModelAssistedRewrite+"&range=24h",
+		"/api/admin/kb/strategy/impact?flag_key="+govdomain.FlagModelAssistedRewrite+"&range=24h",
 		nil,
 	).Result()
 	if impactResp.StatusCode() != http.StatusOK {
@@ -72,7 +72,7 @@ func TestStrategyImpactAndGatesEndpoints(t *testing.T) {
 	gatesResp := ut.PerformRequest(
 		h.Engine,
 		http.MethodGet,
-		"/api/admin/kb/strategy/gates?flag_key="+phase3.FlagModelAssistedRewrite,
+		"/api/admin/kb/strategy/gates?flag_key="+govdomain.FlagModelAssistedRewrite,
 		nil,
 	).Result()
 	if gatesResp.StatusCode() != http.StatusOK {
@@ -100,9 +100,9 @@ func TestStrategyOperationsEndpointReturnsLatestChanges(t *testing.T) {
 
 	h := newAdminStrategyTestServer()
 
-	updateResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+phase3.FlagModelAssistedRewrite, map[string]interface{}{
+	updateResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+govdomain.FlagModelAssistedRewrite, map[string]interface{}{
 		"enabled":            true,
-		"status":             phase3.StatusShadow,
+		"status":             govdomain.FlagStatusShadow,
 		"rollout_percentage": 15,
 		"reason":             "ops shadow rollout",
 	})
@@ -111,8 +111,8 @@ func TestStrategyOperationsEndpointReturnsLatestChanges(t *testing.T) {
 	}
 
 	rollbackResp := performJSONRequest(t, h, http.MethodPost, "/api/admin/kb/strategy/rollback", map[string]interface{}{
-		"target_version": phase3.StrategyTargetPhase2Baseline,
-		"flag_keys":      []string{phase3.FlagModelAssistedRewrite},
+		"target_version": govdomain.StrategyTargetPhase2Baseline,
+		"flag_keys":      []string{govdomain.FlagModelAssistedRewrite},
 		"reason":         "ops rollback",
 	})
 	if rollbackResp.StatusCode() != http.StatusOK {
@@ -122,7 +122,7 @@ func TestStrategyOperationsEndpointReturnsLatestChanges(t *testing.T) {
 	operationsResp := ut.PerformRequest(
 		h.Engine,
 		http.MethodGet,
-		"/api/admin/kb/strategy/operations?flag_key="+phase3.FlagModelAssistedRewrite,
+		"/api/admin/kb/strategy/operations?flag_key="+govdomain.FlagModelAssistedRewrite,
 		nil,
 	).Result()
 	if operationsResp.StatusCode() != http.StatusOK {

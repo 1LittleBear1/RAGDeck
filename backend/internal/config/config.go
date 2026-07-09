@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"interview-agents/internal/rag/governance"
-	"interview-agents/internal/rag/phase3"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 
 	"gopkg.in/yaml.v3"
 )
@@ -320,31 +320,31 @@ type RAGSemanticCacheContract struct {
 
 func (f RAGFeatureFlags) Phase3StrategyFlags() map[string]bool {
 	return map[string]bool{
-		phase3.FlagParentChildRetrieval: f.EnableParentChildRetrieval,
-		phase3.FlagStrategicTopK:        f.EnableStrategicTopK,
-		phase3.FlagEvidenceRefusal:      f.EnableEvidenceRefusal,
-		phase3.FlagCitationConsistency:  f.EnableCitationConsistency,
-		phase3.FlagDomainTerms:          f.EnableDomainTerms,
-		phase3.FlagRouteSpecificRewrite: f.EnableRouteSpecificRewrite,
-		phase3.FlagModelAssistedRewrite: f.EnableModelAssistedRewrite,
+		govdomain.FlagParentChildRetrieval: f.EnableParentChildRetrieval,
+		govdomain.FlagStrategicTopK:        f.EnableStrategicTopK,
+		govdomain.FlagEvidenceRefusal:      f.EnableEvidenceRefusal,
+		govdomain.FlagCitationConsistency:  f.EnableCitationConsistency,
+		govdomain.FlagDomainTerms:          f.EnableDomainTerms,
+		govdomain.FlagRouteSpecificRewrite: f.EnableRouteSpecificRewrite,
+		govdomain.FlagModelAssistedRewrite: f.EnableModelAssistedRewrite,
 	}
 }
 
 func (f RAGFeatureFlags) GetPhase3StrategyFlag(flagKey string) (bool, bool) {
 	switch flagKey {
-	case phase3.FlagParentChildRetrieval:
+	case govdomain.FlagParentChildRetrieval:
 		return f.EnableParentChildRetrieval, true
-	case phase3.FlagStrategicTopK:
+	case govdomain.FlagStrategicTopK:
 		return f.EnableStrategicTopK, true
-	case phase3.FlagEvidenceRefusal:
+	case govdomain.FlagEvidenceRefusal:
 		return f.EnableEvidenceRefusal, true
-	case phase3.FlagCitationConsistency:
+	case govdomain.FlagCitationConsistency:
 		return f.EnableCitationConsistency, true
-	case phase3.FlagDomainTerms:
+	case govdomain.FlagDomainTerms:
 		return f.EnableDomainTerms, true
-	case phase3.FlagRouteSpecificRewrite:
+	case govdomain.FlagRouteSpecificRewrite:
 		return f.EnableRouteSpecificRewrite, true
-	case phase3.FlagModelAssistedRewrite:
+	case govdomain.FlagModelAssistedRewrite:
 		return f.EnableModelAssistedRewrite, true
 	default:
 		return false, false
@@ -392,19 +392,19 @@ func (f *RAGFeatureFlags) SetPhase3StrategyFlag(flagKey string, enabled bool) bo
 		return false
 	}
 	switch flagKey {
-	case phase3.FlagParentChildRetrieval:
+	case govdomain.FlagParentChildRetrieval:
 		f.EnableParentChildRetrieval = enabled
-	case phase3.FlagStrategicTopK:
+	case govdomain.FlagStrategicTopK:
 		f.EnableStrategicTopK = enabled
-	case phase3.FlagEvidenceRefusal:
+	case govdomain.FlagEvidenceRefusal:
 		f.EnableEvidenceRefusal = enabled
-	case phase3.FlagCitationConsistency:
+	case govdomain.FlagCitationConsistency:
 		f.EnableCitationConsistency = enabled
-	case phase3.FlagDomainTerms:
+	case govdomain.FlagDomainTerms:
 		f.EnableDomainTerms = enabled
-	case phase3.FlagRouteSpecificRewrite:
+	case govdomain.FlagRouteSpecificRewrite:
 		f.EnableRouteSpecificRewrite = enabled
-	case phase3.FlagModelAssistedRewrite:
+	case govdomain.FlagModelAssistedRewrite:
 		f.EnableModelAssistedRewrite = enabled
 	default:
 		return false
