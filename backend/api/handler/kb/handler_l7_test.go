@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	authpkg "interview-agents/internal/auth"
-	"interview-agents/internal/milvus/retrieval"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/model"
 
 	"github.com/cloudwego/eino/schema"
@@ -45,29 +45,29 @@ func TestMergeKnowledgeBaseSearchResultsRecomputesFinalRouteMetrics(t *testing.T
 		},
 	}
 
-	merged := mergeKnowledgeBaseSearchResults([]*retrieval.SearchResult{
+	merged := mergeKnowledgeBaseSearchResults([]*retrievalapp.SearchResult{
 		{
 			Documents: []*schema.Document{densePrimary, trimmedDense},
-			Metrics: retrieval.SearchMetrics{
+			Metrics: retrievalapp.SearchMetrics{
 				DenseHits:             2,
 				DenseParticipation:    2,
 				PrimaryDenseCount:     2,
 				DenseContribution:     2,
 				CandidateTopK:         2,
 				FinalTopK:             2,
-				RetrieverVersion:      retrieval.HybridRetrieverVersion,
+				RetrieverVersion:      retrievalapp.HybridRetrieverVersion,
 			},
 		},
 		{
 			Documents: []*schema.Document{sparsePrimary},
-			Metrics: retrieval.SearchMetrics{
+			Metrics: retrievalapp.SearchMetrics{
 				SparseHits:            3,
 				SparseParticipation:   1,
 				PrimarySparseCount:    1,
 				SparseContribution:    1,
 				CandidateTopK:         3,
 				FinalTopK:             1,
-				RetrieverVersion:      retrieval.HybridRetrieverVersion,
+				RetrieverVersion:      retrievalapp.HybridRetrieverVersion,
 			},
 		},
 	}, "multi:kb-a,kb-b", 2, true)
@@ -98,7 +98,7 @@ func TestMergeKnowledgeBaseSearchResultsRecomputesFinalRouteMetrics(t *testing.T
 func TestClassifyRewriteGainBucket(t *testing.T) {
 	tests := []struct {
 		name       string
-		metrics    retrieval.SearchMetrics
+		metrics    retrievalapp.SearchMetrics
 		finalCount int
 		status     model.RetrieveResultStatus
 		want       string
@@ -110,7 +110,7 @@ func TestClassifyRewriteGainBucket(t *testing.T) {
 		},
 		{
 			name: "model rewrite success",
-			metrics: retrieval.SearchMetrics{
+			metrics: retrievalapp.SearchMetrics{
 				RewriteApplied:      true,
 				ModelRewriteApplied: true,
 			},
@@ -120,9 +120,9 @@ func TestClassifyRewriteGainBucket(t *testing.T) {
 		},
 		{
 			name: "refusal risk",
-			metrics: retrieval.SearchMetrics{
+			metrics: retrievalapp.SearchMetrics{
 				RewriteApplied:     true,
-				EvidenceGateResult: retrieval.EvidenceGateResultRefused,
+				EvidenceGateResult: retrievalapp.EvidenceGateResultRefused,
 			},
 			status: model.RetrieveResultStatusFilteredOut,
 			want:   "risk_refusal",
@@ -146,7 +146,7 @@ func TestBuildRetrieveDebugTraceIncludesParentFillDiff(t *testing.T) {
 		RewriteGainBucket: "gain_candidate",
 		ResultStatus:      model.RetrieveResultStatusSuccess,
 	}
-	metrics := retrieval.SearchMetrics{
+	metrics := retrievalapp.SearchMetrics{
 		OriginalQuery:      "what is mvcc",
 		RewriteQuery:       "mvcc multi version concurrency control",
 		FinalQuery:         "mvcc multi version concurrency control",
@@ -220,7 +220,7 @@ func TestBuildRetrievalDebugTraceResponseUsesStructuredDebugTrace(t *testing.T) 
 		KBIDs:             "1,2",
 		RewriteGainBucket: "route_gain_candidate",
 	}
-	metrics := retrieval.SearchMetrics{
+	metrics := retrievalapp.SearchMetrics{
 		OriginalQuery:                  "java lock",
 		RewriteQuery:                   "java lock aqs",
 		RewriteStrategy:                "rule_based+domain_terms",
@@ -234,7 +234,7 @@ func TestBuildRetrievalDebugTraceResponseUsesStructuredDebugTrace(t *testing.T) 
 		TokenBudgetRemain:              120,
 		TopKPolicyVersion:              "phase3-strategic-v1",
 		TopKDecisionReason:             "high_evidence_density",
-		EvidenceGateResult:             retrieval.EvidenceGateResultPass,
+		EvidenceGateResult:             retrievalapp.EvidenceGateResultPass,
 		CitationSupported:              true,
 		CitationSupportScore:           0.94,
 		CitationCheckVersion:           "citation-v1",
@@ -254,22 +254,22 @@ func TestBuildRetrievalDebugTraceResponseUsesStructuredDebugTrace(t *testing.T) 
 		SemanticCacheThreshold:         0.95,
 		SemanticCacheHighestSimilarity: 0.98,
 	}
-	debugTrace := &retrieval.DebugTrace{
-		RouteHits: []retrieval.RouteDebugHit{
+	debugTrace := &retrievalapp.DebugTrace{
+		RouteHits: []retrievalapp.RouteDebugHit{
 			{Route: "dense", Query: "java lock", HitsCount: 5, ParticipationCount: 3, PrimaryCount: 2, Contribution: 2},
 			{Route: "sparse", Query: "java lock aqs", HitsCount: 4, ParticipationCount: 2, PrimaryCount: 2, Contribution: 2},
 		},
-		Fusion: retrieval.FusionDebugInfo{
-			Before:                   []retrieval.DebugDocument{{ChunkID: "c1"}},
-			After:                    []retrieval.DebugDocument{{ChunkID: "c2"}},
+		Fusion: retrievalapp.FusionDebugInfo{
+			Before:                   []retrievalapp.DebugDocument{{ChunkID: "c1"}},
+			After:                    []retrievalapp.DebugDocument{{ChunkID: "c2"}},
 			DenseParticipationCount:  3,
 			SparseParticipationCount: 2,
 			DualRouteFinalCount:      1,
 			PrimaryRouteDistribution: map[string]int{"dense": 2, "sparse": 2},
 		},
-		ParentChild: retrieval.ParentChildDebugInfo{
-			ChildHits:      []retrieval.DebugDocument{{ChunkID: "c3"}},
-			ParentContexts: []retrieval.DebugDocument{{ChunkID: "c4", ParentID: "p1"}},
+		ParentChild: retrievalapp.ParentChildDebugInfo{
+			ChildHits:      []retrievalapp.DebugDocument{{ChunkID: "c3"}},
+			ParentContexts: []retrievalapp.DebugDocument{{ChunkID: "c4", ParentID: "p1"}},
 		},
 	}
 
@@ -321,7 +321,7 @@ func TestBuildRetrievalDebugTraceResponseFallbackMarksContractGaps(t *testing.T)
 		TopKDecisionReason: "legacy_reason",
 		KBIDs:              "9",
 	}
-	metrics := retrieval.SearchMetrics{
+	metrics := retrievalapp.SearchMetrics{
 		OriginalQuery:         "legacy query",
 		RewriteQuery:          "legacy rewrite",
 		FinalQuery:            "legacy final",
@@ -333,7 +333,7 @@ func TestBuildRetrievalDebugTraceResponseFallbackMarksContractGaps(t *testing.T)
 		TokenBudgetRemain:     300,
 		ParentChildEnabled:    false,
 		RewriteApplied:        true,
-		EvidenceGateResult:    retrieval.EvidenceGateResultDisabled,
+		EvidenceGateResult:    retrievalapp.EvidenceGateResultDisabled,
 		CitationSupported:     false,
 		CitationSupportScore: 0,
 		SemanticCacheEnabled:  true,

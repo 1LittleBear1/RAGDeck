@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/milvus/retrieval"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/model"
 )
 
@@ -46,7 +46,7 @@ type retrievalDebugTraceResponse struct {
 type retrievalDebugRouteHitResponse struct {
 	Route                  string                    `json:"route"`
 	Query                  string                    `json:"query,omitempty"`
-	Hits                   []retrieval.DebugDocument `json:"hits,omitempty"`
+	Hits                   []retrievalapp.DebugDocument `json:"hits,omitempty"`
 	HitsCount              int                       `json:"hits_count,omitempty"`
 	ParticipationCount     int                       `json:"participation_count,omitempty"`
 	PrimaryCount           int                       `json:"primary_count,omitempty"`
@@ -60,8 +60,8 @@ type retrievalDebugRouteHitResponse struct {
 }
 
 type retrievalDebugFusionResponse struct {
-	Before                   []retrieval.DebugDocument `json:"before,omitempty"`
-	After                    []retrieval.DebugDocument `json:"after,omitempty"`
+	Before                   []retrievalapp.DebugDocument `json:"before,omitempty"`
+	After                    []retrievalapp.DebugDocument `json:"after,omitempty"`
 	DenseParticipationCount  int                       `json:"dense_participation_count,omitempty"`
 	SparseParticipationCount int                       `json:"sparse_participation_count,omitempty"`
 	DualRouteFinalCount      int                       `json:"dual_route_final_count,omitempty"`
@@ -71,12 +71,12 @@ type retrievalDebugFusionResponse struct {
 type retrievalDebugDedupeResponse struct {
 	BeforeCount int                       `json:"before_count"`
 	AfterCount  int                       `json:"after_count"`
-	Removed     []retrieval.DebugDocument `json:"removed,omitempty"`
+	Removed     []retrievalapp.DebugDocument `json:"removed,omitempty"`
 }
 
 type retrievalDebugRerankResponse struct {
-	Before        []retrieval.DebugDocument `json:"before,omitempty"`
-	After         []retrieval.DebugDocument `json:"after,omitempty"`
+	Before        []retrievalapp.DebugDocument `json:"before,omitempty"`
+	After         []retrievalapp.DebugDocument `json:"after,omitempty"`
 	RerankModel   string                    `json:"rerank_model,omitempty"`
 	RerankVersion string                    `json:"rerank_version,omitempty"`
 	Fallback      bool                      `json:"fallback,omitempty"`
@@ -86,7 +86,7 @@ type retrievalDebugRerankResponse struct {
 type retrievalDebugFilterResponse struct {
 	BeforeCount    int                       `json:"before_count"`
 	AfterCount     int                       `json:"after_count"`
-	Removed        []retrieval.DebugDocument `json:"removed,omitempty"`
+	Removed        []retrievalapp.DebugDocument `json:"removed,omitempty"`
 	DropReasons    map[string]int            `json:"drop_reasons,omitempty"`
 	TruncateReason string                    `json:"truncate_reason,omitempty"`
 }
@@ -98,8 +98,8 @@ type retrievalDebugParentChildResponse struct {
 	ParentFillFallback   int                       `json:"parent_fill_fallback"`
 	ParentFillTokens     int                       `json:"parent_fill_tokens"`
 	ParentFillReason     string                    `json:"parent_fill_reason,omitempty"`
-	ChildHits            []retrieval.DebugDocument `json:"child_hits,omitempty"`
-	ParentContexts       []retrieval.DebugDocument `json:"parent_contexts,omitempty"`
+	ChildHits            []retrievalapp.DebugDocument `json:"child_hits,omitempty"`
+	ParentContexts       []retrievalapp.DebugDocument `json:"parent_contexts,omitempty"`
 	ParentChildAvailable bool                      `json:"parent_child_available"`
 	FallbackReason       string                    `json:"fallback_reason,omitempty"`
 }
@@ -166,9 +166,9 @@ type retrievalDebugDegradationResponse struct {
 
 func buildRetrievalDebugTraceResponse(
 	logEntry *model.KBRetrieveLog,
-	searchMetrics retrieval.SearchMetrics,
+	searchMetrics retrievalapp.SearchMetrics,
 	items []retrieveItem,
-	debugTrace *retrieval.DebugTrace,
+	debugTrace *retrievalapp.DebugTrace,
 ) retrievalDebugTraceResponse {
 	response := retrievalDebugTraceResponse{
 		RequestID:      fallbackRequestID(logEntry),
@@ -335,7 +335,7 @@ func buildRetrievalDebugTraceResponse(
 			response.RouteHits = append(response.RouteHits, retrievalDebugRouteHitResponse{
 				Route:                  route.Route,
 				Query:                  route.Query,
-				Hits:                   append([]retrieval.DebugDocument(nil), route.Hits...),
+				Hits:                   append([]retrievalapp.DebugDocument(nil), route.Hits...),
 				HitsCount:              route.HitsCount,
 				ParticipationCount:     route.ParticipationCount,
 				PrimaryCount:           route.PrimaryCount,
@@ -349,8 +349,8 @@ func buildRetrievalDebugTraceResponse(
 			})
 		}
 		response.FusionResults = retrievalDebugFusionResponse{
-			Before:                   append([]retrieval.DebugDocument(nil), debugTrace.Fusion.Before...),
-			After:                    append([]retrieval.DebugDocument(nil), debugTrace.Fusion.After...),
+			Before:                   append([]retrievalapp.DebugDocument(nil), debugTrace.Fusion.Before...),
+			After:                    append([]retrievalapp.DebugDocument(nil), debugTrace.Fusion.After...),
 			DenseParticipationCount:  debugTrace.Fusion.DenseParticipationCount,
 			SparseParticipationCount: debugTrace.Fusion.SparseParticipationCount,
 			DualRouteFinalCount:      debugTrace.Fusion.DualRouteFinalCount,
@@ -359,11 +359,11 @@ func buildRetrievalDebugTraceResponse(
 		response.DedupeResults = retrievalDebugDedupeResponse{
 			BeforeCount: debugTrace.Dedupe.BeforeCount,
 			AfterCount:  debugTrace.Dedupe.AfterCount,
-			Removed:     append([]retrieval.DebugDocument(nil), debugTrace.Dedupe.Removed...),
+			Removed:     append([]retrievalapp.DebugDocument(nil), debugTrace.Dedupe.Removed...),
 		}
 		response.RerankResults = retrievalDebugRerankResponse{
-			Before:        append([]retrieval.DebugDocument(nil), debugTrace.Rerank.Before...),
-			After:         append([]retrieval.DebugDocument(nil), debugTrace.Rerank.After...),
+			Before:        append([]retrievalapp.DebugDocument(nil), debugTrace.Rerank.Before...),
+			After:         append([]retrievalapp.DebugDocument(nil), debugTrace.Rerank.After...),
 			RerankModel:   firstNonEmptyString(debugTrace.Rerank.RerankModel, searchMetrics.RerankModel),
 			RerankVersion: firstNonEmptyString(debugTrace.Rerank.RerankVersion, searchMetrics.RerankVersion),
 			Fallback:      debugTrace.Rerank.Fallback || searchMetrics.RerankFallback,
@@ -372,12 +372,12 @@ func buildRetrievalDebugTraceResponse(
 		response.FilterResults = retrievalDebugFilterResponse{
 			BeforeCount:    debugTrace.Filter.BeforeCount,
 			AfterCount:     debugTrace.Filter.AfterCount,
-			Removed:        append([]retrieval.DebugDocument(nil), debugTrace.Filter.Removed...),
+			Removed:        append([]retrievalapp.DebugDocument(nil), debugTrace.Filter.Removed...),
 			DropReasons:    cloneIntMap(debugTrace.Filter.DropReasons),
 			TruncateReason: firstNonEmptyString(debugTrace.Filter.TruncateReason, searchMetrics.TruncateReason),
 		}
-		response.ParentChild.ChildHits = append([]retrieval.DebugDocument(nil), debugTrace.ParentChild.ChildHits...)
-		response.ParentChild.ParentContexts = append([]retrieval.DebugDocument(nil), debugTrace.ParentChild.ParentContexts...)
+		response.ParentChild.ChildHits = append([]retrievalapp.DebugDocument(nil), debugTrace.ParentChild.ChildHits...)
+		response.ParentChild.ParentContexts = append([]retrievalapp.DebugDocument(nil), debugTrace.ParentChild.ParentContexts...)
 		response.ParentChild.FallbackReason = debugTrace.ParentChild.FallbackReason
 		if response.ParentChild.ParentFillReason == "" {
 			response.ParentChild.ParentFillReason = debugTrace.ParentChild.FallbackReason
@@ -435,7 +435,7 @@ func decodeRetrievalDebugTraceResponse(raw string) (*retrievalDebugTraceResponse
 	return &trace, nil
 }
 
-func buildFallbackRouteHits(metrics retrieval.SearchMetrics) []retrievalDebugRouteHitResponse {
+func buildFallbackRouteHits(metrics retrievalapp.SearchMetrics) []retrievalDebugRouteHitResponse {
 	return []retrievalDebugRouteHitResponse{
 		{
 			Route:              "dense",
@@ -470,7 +470,7 @@ func cloneIntMap(source map[string]int) map[string]int {
 	return cloned
 }
 
-func buildDebugStageDurations(metrics retrieval.SearchMetrics, debugTrace *retrieval.DebugTrace) map[string]int64 {
+func buildDebugStageDurations(metrics retrievalapp.SearchMetrics, debugTrace *retrievalapp.DebugTrace) map[string]int64 {
 	result := map[string]int64{
 		"embedding_ms":   metrics.EmbeddingMs,
 		"search_ms":      metrics.SearchMs,

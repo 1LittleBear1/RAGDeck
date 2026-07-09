@@ -4,20 +4,20 @@ import (
 	"encoding/json"
 	"testing"
 
-	"interview-agents/internal/milvus/retrieval"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 )
 
 func TestBuildStandardRefusalPayload(t *testing.T) {
-	payload := buildStandardRefusalPayload(retrieval.EvidenceGateOutcome{
-		Result:               retrieval.EvidenceGateResultRefused,
-		RefusalReason:        retrieval.RefusalReasonOutOfKBScope,
+	payload := buildStandardRefusalPayload(retrievalapp.EvidenceGateOutcome{
+		Result:               retrievalapp.EvidenceGateResultRefused,
+		RefusalReason:        retrievalapp.RefusalReasonOutOfKBScope,
 		CitationSupportScore: 0.25,
 	})
 	if payload == nil {
 		t.Fatal("expected refusal payload")
 	}
-	if payload.Reason != retrieval.RefusalReasonOutOfKBScope {
-		t.Fatalf("reason = %q, want %q", payload.Reason, retrieval.RefusalReasonOutOfKBScope)
+	if payload.Reason != retrievalapp.RefusalReasonOutOfKBScope {
+		t.Fatalf("reason = %q, want %q", payload.Reason, retrievalapp.RefusalReasonOutOfKBScope)
 	}
 	if payload.CitationSupportScore != 0.25 {
 		t.Fatalf("citation_support_score = %.2f, want 0.25", payload.CitationSupportScore)
@@ -31,7 +31,7 @@ func TestRetrieveResponseWithRefusalJSON(t *testing.T) {
 	resp := retrieveResponse{
 		RequestID:          "req-1",
 		Items:              []retrieveItem{},
-		EvidenceGateResult: retrieval.EvidenceGateResultRefused,
+		EvidenceGateResult: retrievalapp.EvidenceGateResultRefused,
 		CitationCheck: &citationCheckResponse{
 			Supported:             false,
 			SupportScore:          0.3,
@@ -41,7 +41,7 @@ func TestRetrieveResponseWithRefusalJSON(t *testing.T) {
 			LatencyMs:             8,
 		},
 		Refusal: &refusalPayload{
-			Reason:               retrieval.RefusalReasonLowRerankConfidence,
+			Reason:               retrievalapp.RefusalReasonLowRerankConfidence,
 			Message:              "evidence too weak",
 			Suggestions:          []string{"narrow the question"},
 			CitationSupportScore: 0.3,
@@ -58,15 +58,15 @@ func TestRetrieveResponseWithRefusalJSON(t *testing.T) {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
 
-	if parsed["evidence_gate_result"] != retrieval.EvidenceGateResultRefused {
-		t.Fatalf("evidence_gate_result = %v, want %q", parsed["evidence_gate_result"], retrieval.EvidenceGateResultRefused)
+	if parsed["evidence_gate_result"] != retrievalapp.EvidenceGateResultRefused {
+		t.Fatalf("evidence_gate_result = %v, want %q", parsed["evidence_gate_result"], retrievalapp.EvidenceGateResultRefused)
 	}
 	refusal, ok := parsed["refusal"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("expected refusal object, got %T", parsed["refusal"])
 	}
-	if refusal["reason"] != retrieval.RefusalReasonLowRerankConfidence {
-		t.Fatalf("reason = %v, want %q", refusal["reason"], retrieval.RefusalReasonLowRerankConfidence)
+	if refusal["reason"] != retrievalapp.RefusalReasonLowRerankConfidence {
+		t.Fatalf("reason = %v, want %q", refusal["reason"], retrievalapp.RefusalReasonLowRerankConfidence)
 	}
 	citationCheck, ok := parsed["citation_check"].(map[string]interface{})
 	if !ok {

@@ -5,9 +5,8 @@ import (
 	"testing"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/milvus/retrieval"
-	"interview-agents/internal/model"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
+	"interview-agents/internal/model"
 )
 
 func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
@@ -49,7 +48,7 @@ func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
 
 	filtered := base
 	filtered.ResultStatus = model.RetrieveResultStatusFilteredOut
-	filtered.Response.EvidenceGateResult = retrieval.EvidenceGateResultRefused
+	filtered.Response.EvidenceGateResult = retrievalapp.EvidenceGateResultRefused
 	if reason := shouldSemanticCacheBackfill(filtered); reason != "evidence_refusal" {
 		t.Fatalf("filtered reason = %q, want evidence_refusal", reason)
 	}

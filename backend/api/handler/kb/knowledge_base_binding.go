@@ -11,11 +11,11 @@ import (
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/kb/application"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
+	retrievalinfra "interview-agents/internal/contexts/retrieval/infrastructure"
 	kbdto "interview-agents/internal/contexts/kb/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
-	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
 
 	"github.com/cloudwego/eino/schema"
@@ -119,10 +119,14 @@ func buildKnowledgeBaseRetrieveTargets(kbIDs []uint64) ([]kbRetrieveTarget, stri
 	return targets, label, nil
 }
 
+// searchKnowledgeBaseTarget 是旧路径回滚函数（当前未被调用）。
+// Wave 6：参数从 *retrieval.RetrieverService 改为 *retrievalinfra.DenseRetrieverAdapter，
+// 返回类型从 *retrieval.SearchResult 改为 *retrievalapp.SearchResult，
+// 通过 adapter 做类型转换，handler 不再直接引用 internal/milvus/retrieval 数据类型。
 func searchKnowledgeBaseTarget(
 	ctx context.Context,
 	manager *milvus.MilvusManager,
-	retrieverService *retrieval.RetrieverService,
+	denseAdapter *retrievalinfra.DenseRetrieverAdapter,
 	useHybrid bool,
 	query string,
 	topK int,
@@ -130,7 +134,7 @@ func searchKnowledgeBaseTarget(
 	requestID string,
 	queryType string,
 	experimentDecision retrievalapp.ExperimentDecision,
-) (*retrieval.SearchResult, error) {
+) (*retrievalapp.SearchResult, error) {
 	expr := buildKBFilterExpr(target.KBIDs)
 	activeKBID := uint64(0)
 	if len(target.KBIDs) == 1 {
@@ -138,7 +142,7 @@ func searchKnowledgeBaseTarget(
 	}
 
 	if useHybrid {
-		searchOpts := &retrieval.RetrieveOptions{
+		searchOpts := &retrievalapp.RetrieveOptions{
 			TopK:             topK,
 			Collection:       target.Collection,
 			Expr:             expr,
@@ -157,21 +161,30 @@ func searchKnowledgeBaseTarget(
 				searchOpts.CandidateTopK = experimentDecision.Override.CandidateTopK
 			}
 		}
-		return manager.GetHybridRetriever().SearchWithMetrics(ctx, query, searchOpts)
+		hybridAdapter := retrievalinfra.NewHybridRetrieverAdapter(manager.GetHybridRetriever())
+		result, err := hybridAdapter.SearchRaw(ctx, query, retrievalapp.RetrieveOptionsFromApp(searchOpts))
+		if err != nil {
+			return nil, err
+		}
+		return retrievalapp.SearchResultToApp(result), nil
 	}
 
-	searchOpts := &retrieval.RetrieveOptions{
+	searchOpts := &retrievalapp.RetrieveOptions{
 		TopK:             topK,
 		Collection:       target.Collection,
 		Expr:             expr,
 		KBScope:          "global",
 		ActiveGlobalKBID: activeKBID,
 	}
-	return retrieverService.RetrieveWithOptionsAndMetrics(ctx, query, searchOpts)
+	result, err := denseAdapter.SearchRaw(ctx, query, retrievalapp.RetrieveOptionsFromApp(searchOpts))
+	if err != nil {
+		return nil, err
+	}
+	return retrievalapp.SearchResultToApp(result), nil
 }
 
-func mergeKnowledgeBaseSearchResults(results []*retrieval.SearchResult, collectionLabel string, topK int, useHybrid bool) *retrieval.SearchResult {
-	merged := &retrieval.SearchResult{
+func mergeKnowledgeBaseSearchResults(results []*retrievalapp.SearchResult, collectionLabel string, topK int, useHybrid bool) *retrievalapp.SearchResult {
+	merged := &retrievalapp.SearchResult{
 		Documents: []*schema.Document{},
 	}
 	if len(results) == 0 {
@@ -245,9 +258,9 @@ func mergeKnowledgeBaseSearchResults(results []*retrieval.SearchResult, collecti
 	merged.Metrics.SparseContribution = finalSummary.PrimarySparseCount
 	if merged.Metrics.RetrieverVersion == "" {
 		if useHybrid {
-			merged.Metrics.RetrieverVersion = retrieval.HybridRetrieverVersion
+			merged.Metrics.RetrieverVersion = retrievalapp.HybridRetrieverVersion
 		} else {
-			merged.Metrics.RetrieverVersion = retrieval.DenseRetrieverVersion
+			merged.Metrics.RetrieverVersion = retrievalapp.DenseRetrieverVersion
 		}
 	}
 	return merged
