@@ -10,8 +10,7 @@ import (
 	"interview-agents/internal/contexts/evaluation/domain"
 )
 
-// 以下自定义类型实现 GORM 的 Value/Scan 接口，使用 JSON 序列化，
-// 不依赖 internal/milvus/evaluation 包，仅依赖 domain 类型。
+// 以下自定义类型实现 GORM 的 Value/Scan 接口，使用 JSON 序列化，仅依赖 domain 类型。
 
 type strategyProfileList []domain.StrategyProfile
 

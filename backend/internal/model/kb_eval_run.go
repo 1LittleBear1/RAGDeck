@@ -1,5 +1,12 @@
 package model
 
+// 保留说明（第三轮 Wave 1 归属处置）：
+// KBEvalRun 及其 DAO 仍被 api/handler/kb 多个 handler 与 internal/repository/database.go
+// 直接引用，作为 GORM 持久化模型承担 kb_eval_run 表的读写。
+// evaluation 上下文已在其 infrastructure/persistence 中定义 EvalRunPO 映射同一张表，
+// 后续若将 handler 切换到 evaluation 上下文的 PO 类型，可再删除本文件。
+// 第三轮 Wave 1 范围为"休眠代码删除"，本文件仍被活跃引用，故明确保留。
+
 import (
 	"database/sql/driver"
 	"encoding/json"
