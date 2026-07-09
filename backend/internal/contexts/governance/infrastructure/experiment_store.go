@@ -1,4 +1,4 @@
-package experiment
+package infrastructure
 
 import (
 	"context"
@@ -56,7 +56,8 @@ const (
 	EnvExternal = "external"
 )
 
-type ConfigRecord struct {
+// experimentConfigRecord 实验配置记录（infrastructure 内部类型，外部使用 domain.ExperimentRecord）。
+type experimentConfigRecord struct {
 	ExperimentID      string    `json:"experiment_id"`
 	ExperimentName    string    `json:"experiment_name"`
 	StrategyType      string    `json:"strategy_type"`
@@ -75,30 +76,33 @@ type ConfigRecord struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
-type Override struct {
+// experimentOverride 实验覆盖项（infrastructure 内部类型）。
+type experimentOverride struct {
 	QueryType       string
 	CandidateTopK   int
 	ForceRewriteOff bool
 }
 
-type Decision struct {
-	ExperimentID      string   `json:"experiment_id"`
-	ExperimentName    string   `json:"experiment_name,omitempty"`
-	StrategyType      string   `json:"strategy_type,omitempty"`
-	Group             string   `json:"group,omitempty"`
-	BaselineVersion   string   `json:"baseline_version,omitempty"`
-	CandidateVersion  string   `json:"candidate_version,omitempty"`
-	TrafficRatio      int      `json:"traffic_ratio,omitempty"`
-	TargetKBIDs       []uint64 `json:"target_kb_ids,omitempty"`
-	TargetQueryTypes  []string `json:"target_query_types,omitempty"`
-	TargetEnvironment string   `json:"target_environment,omitempty"`
-	ShadowMode        bool     `json:"shadow_mode"`
-	Matched           bool     `json:"matched"`
-	Reason            string   `json:"reason,omitempty"`
-	Override          Override `json:"override"`
+// experimentDecision 实验决策结果（infrastructure 内部类型）。
+type experimentDecision struct {
+	ExperimentID      string             `json:"experiment_id"`
+	ExperimentName    string             `json:"experiment_name,omitempty"`
+	StrategyType      string             `json:"strategy_type,omitempty"`
+	Group             string             `json:"group,omitempty"`
+	BaselineVersion   string             `json:"baseline_version,omitempty"`
+	CandidateVersion  string             `json:"candidate_version,omitempty"`
+	TrafficRatio      int                `json:"traffic_ratio,omitempty"`
+	TargetKBIDs       []uint64           `json:"target_kb_ids,omitempty"`
+	TargetQueryTypes  []string           `json:"target_query_types,omitempty"`
+	TargetEnvironment string             `json:"target_environment,omitempty"`
+	ShadowMode        bool               `json:"shadow_mode"`
+	Matched           bool               `json:"matched"`
+	Reason            string             `json:"reason,omitempty"`
+	Override          experimentOverride `json:"override"`
 }
 
-type Summary struct {
+// experimentSummary 实验汇总（infrastructure 内部类型）。
+type experimentSummary struct {
 	ExperimentID          string    `json:"experiment_id"`
 	ExperimentName        string    `json:"experiment_name"`
 	StrategyType          string    `json:"strategy_type"`
@@ -131,17 +135,18 @@ type requestScope struct {
 }
 
 var (
-	stateMu       sync.RWMutex
-	experiments   = map[string]ConfigRecord{}
-	order         []string
-	experimentSeq int
+	experimentStateMu sync.RWMutex
+	experiments       = map[string]experimentConfigRecord{}
+	order             []string
+	experimentSeq     int
 )
 
-func List() []ConfigRecord {
-	stateMu.RLock()
-	defer stateMu.RUnlock()
+// List 列出所有实验配置记录。
+func List() []experimentConfigRecord {
+	experimentStateMu.RLock()
+	defer experimentStateMu.RUnlock()
 
-	items := make([]ConfigRecord, 0, len(order))
+	items := make([]experimentConfigRecord, 0, len(order))
 	for _, id := range order {
 		record, ok := experiments[id]
 		if ok {
@@ -151,20 +156,22 @@ func List() []ConfigRecord {
 	return items
 }
 
-func Get(experimentID string) (ConfigRecord, bool) {
-	stateMu.RLock()
-	defer stateMu.RUnlock()
+// Get 获取指定实验配置记录。
+func Get(experimentID string) (experimentConfigRecord, bool) {
+	experimentStateMu.RLock()
+	defer experimentStateMu.RUnlock()
 
 	record, ok := experiments[strings.TrimSpace(experimentID)]
 	if !ok {
-		return ConfigRecord{}, false
+		return experimentConfigRecord{}, false
 	}
 	return cloneRecord(record), true
 }
 
-func Save(record ConfigRecord) (ConfigRecord, error) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
+// Save 创建或更新实验配置记录。
+func Save(record experimentConfigRecord) (experimentConfigRecord, error) {
+	experimentStateMu.Lock()
+	defer experimentStateMu.Unlock()
 
 	now := time.Now().UTC()
 	if record.ExperimentID == "" {
@@ -187,19 +194,20 @@ func Save(record ConfigRecord) (ConfigRecord, error) {
 	record.UpdatedAt = now
 
 	if err := validateRecord(record); err != nil {
-		return ConfigRecord{}, err
+		return experimentConfigRecord{}, err
 	}
 	experiments[record.ExperimentID] = record
 	return cloneRecord(record), nil
 }
 
-func Rollback(ctx context.Context, cfg *config.Config, experimentID, reason string) (ConfigRecord, error) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
+// RollbackExperimentConfig 回滚实验，停止实验并清零流量。
+func RollbackExperimentConfig(ctx context.Context, cfg *config.Config, experimentID, reason string) (experimentConfigRecord, error) {
+	experimentStateMu.Lock()
+	defer experimentStateMu.Unlock()
 
 	record, ok := experiments[strings.TrimSpace(experimentID)]
 	if !ok {
-		return ConfigRecord{}, fmt.Errorf("experiment not found: %s", experimentID)
+		return experimentConfigRecord{}, fmt.Errorf("experiment not found: %s", experimentID)
 	}
 	record.Status = StatusStopped
 	record.TrafficRatio = 0
@@ -219,9 +227,10 @@ func Rollback(ctx context.Context, cfg *config.Config, experimentID, reason stri
 	return cloneRecord(record), nil
 }
 
-func Decide(cfg *config.Config, userID uint, userRole string, kbIDs []uint64, query, requestID string, topK int) Decision {
-	stateMu.RLock()
-	defer stateMu.RUnlock()
+// Decide 根据请求上下文决策实验分组。
+func Decide(cfg *config.Config, userID uint, userRole string, kbIDs []uint64, query, requestID string, topK int) experimentDecision {
+	experimentStateMu.RLock()
+	defer experimentStateMu.RUnlock()
 
 	scope := requestScope{
 		userID:    userID,
@@ -244,14 +253,15 @@ func Decide(cfg *config.Config, userID uint, userRole string, kbIDs []uint64, qu
 			return decision
 		}
 	}
-	return Decision{Reason: "no_active_experiment"}
+	return experimentDecision{Reason: "no_active_experiment"}
 }
 
-func BuildSummary(logs []RetrieveLogLike) []Summary {
-	stateMu.RLock()
-	defer stateMu.RUnlock()
+// BuildSummary 构建实验汇总。
+func BuildSummary(logs []RetrieveLogLike) []experimentSummary {
+	experimentStateMu.RLock()
+	defer experimentStateMu.RUnlock()
 
-	summaries := make([]Summary, 0, len(order))
+	summaries := make([]experimentSummary, 0, len(order))
 	for _, id := range order {
 		record, ok := experiments[id]
 		if !ok {
@@ -262,6 +272,7 @@ func BuildSummary(logs []RetrieveLogLike) []Summary {
 	return summaries
 }
 
+// RetrieveLogLike 实验检索日志接口。
 type RetrieveLogLike interface {
 	GetExperimentID() string
 	GetExperimentGroup() string
@@ -270,8 +281,8 @@ type RetrieveLogLike interface {
 	GetResultStatus() string
 }
 
-func decideOne(cfg *config.Config, record ConfigRecord, scope requestScope) Decision {
-	decision := Decision{
+func decideOne(cfg *config.Config, record experimentConfigRecord, scope requestScope) experimentDecision {
+	decision := experimentDecision{
 		ExperimentID:      record.ExperimentID,
 		ExperimentName:    record.ExperimentName,
 		StrategyType:      record.StrategyType,
@@ -331,8 +342,8 @@ func decideOne(cfg *config.Config, record ConfigRecord, scope requestScope) Deci
 	return decision
 }
 
-func buildOverride(record ConfigRecord, scope requestScope) Override {
-	override := Override{
+func buildOverride(record experimentConfigRecord, scope requestScope) experimentOverride {
+	override := experimentOverride{
 		QueryType: scope.queryType,
 	}
 	switch record.StrategyType {
@@ -348,8 +359,8 @@ func buildOverride(record ConfigRecord, scope requestScope) Override {
 	return override
 }
 
-func summarizeRecord(record ConfigRecord, logs []RetrieveLogLike) Summary {
-	summary := Summary{
+func summarizeRecord(record experimentConfigRecord, logs []RetrieveLogLike) experimentSummary {
+	summary := experimentSummary{
 		ExperimentID:     record.ExperimentID,
 		ExperimentName:   record.ExperimentName,
 		StrategyType:     record.StrategyType,
@@ -413,7 +424,7 @@ func classifyLogGroup(experimentGroup string, shadowMode bool) string {
 	return GroupBaseline
 }
 
-func validateRecord(record ConfigRecord) error {
+func validateRecord(record experimentConfigRecord) error {
 	if record.ExperimentName == "" {
 		return fmt.Errorf("experiment_name is required")
 	}
@@ -581,7 +592,7 @@ func normalizeStrings(items []string) []string {
 	return result
 }
 
-func cloneRecord(record ConfigRecord) ConfigRecord {
+func cloneRecord(record experimentConfigRecord) experimentConfigRecord {
 	record.TargetKBIDs = append([]uint64(nil), record.TargetKBIDs...)
 	record.TargetQueryTypes = append([]string(nil), record.TargetQueryTypes...)
 	return record

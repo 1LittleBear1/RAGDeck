@@ -913,7 +913,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		response.Success(ctx, c, retrieveResponse{RequestID: requestID, Items: []retrieveItem{}})
 		return
 	}
-	experimentAdapter := retrievalapp.NewExperimentAdapter()
+	experimentAdapter := governanceinfra.NewExperimentAdapter(&config.Global)
 	experimentDecision := experimentAdapter.Decide(ctx, &config.Global, userID, middleware.GetUserRole(c), kbIDs, req.Query, requestID, topK)
 	queryType := firstNonEmptyString(experimentDecision.Override.QueryType, "general")
 	semanticCacheStrategyVersion := resolveSemanticCacheStrategyVersion(experimentDecision, releaseDecision)

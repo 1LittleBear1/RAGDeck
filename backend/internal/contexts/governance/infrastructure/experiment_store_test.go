@@ -1,4 +1,4 @@
-package experiment
+package infrastructure
 
 import (
 	"testing"
@@ -29,7 +29,7 @@ func (f fakeRetrieveLog) GetResultStatus() string    { return f.resultStatus }
 
 func TestSaveAndDecide(t *testing.T) {
 	SetCompensationEnqueuer(noopEnqueuerStub{})
-	record, err := Save(ConfigRecord{
+	record, err := Save(experimentConfigRecord{
 		ExperimentName:    "rewrite shadow",
 		StrategyType:      StrategyTypeRewrite,
 		BaselineVersion:   "rewrite_on",
@@ -66,7 +66,7 @@ func TestSaveAndDecide(t *testing.T) {
 }
 
 func TestCandidateTopKOverride(t *testing.T) {
-	_, err := Save(ConfigRecord{
+	_, err := Save(experimentConfigRecord{
 		ExperimentName:    "topk candidate",
 		StrategyType:      StrategyTypeCandidateTopK,
 		BaselineVersion:   "topk:5",
@@ -98,7 +98,7 @@ func TestCandidateTopKOverride(t *testing.T) {
 }
 
 func TestRollbackStopsExperiment(t *testing.T) {
-	record, err := Save(ConfigRecord{
+	record, err := Save(experimentConfigRecord{
 		ExperimentName:    "rollback me",
 		StrategyType:      StrategyTypeRewrite,
 		BaselineVersion:   "rewrite_on",
@@ -115,7 +115,7 @@ func TestRollbackStopsExperiment(t *testing.T) {
 	}
 
 	cfg := &config.Config{}
-	rolled, err := Rollback(nil, cfg, record.ExperimentID, "manual rollback")
+	rolled, err := RollbackExperimentConfig(nil, cfg, record.ExperimentID, "manual rollback")
 	if err != nil {
 		t.Fatalf("Rollback failed: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestRollbackStopsExperiment(t *testing.T) {
 }
 
 func TestBuildSummary(t *testing.T) {
-	record, err := Save(ConfigRecord{
+	record, err := Save(experimentConfigRecord{
 		ExperimentName:    "summary exp",
 		StrategyType:      StrategyTypeCandidateTopK,
 		BaselineVersion:   "topk:5",

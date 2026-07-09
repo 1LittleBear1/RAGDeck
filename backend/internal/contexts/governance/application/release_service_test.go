@@ -2,36 +2,62 @@ package application
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/governance/domain"
 )
 
-// noopReleaseOverridePort 空实现 ReleaseOverridePort，用于测试不依赖端口的 release 包装方法。
-type noopReleaseOverridePort struct{}
+// inMemoryReleaseOverridePort 内存态 ReleaseOverridePort 实现，用于测试 release 包装方法。
+// 与 infrastructure.ReleaseOverrideAdapter 行为一致：stage 经 domain.NormalizeStage 归一化。
+type inMemoryReleaseOverridePort struct {
+	mu       sync.RWMutex
+	override domain.ReleaseOverride
+}
 
-func (noopReleaseOverridePort) GetOverride(ctx context.Context) (domain.ReleaseOverride, error) {
-	return domain.ReleaseOverride{}, nil
+func (p *inMemoryReleaseOverridePort) GetOverride(ctx context.Context) (domain.ReleaseOverride, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.override, nil
 }
-func (noopReleaseOverridePort) SetOverride(ctx context.Context, stage, reason string, updatedBy uint) (domain.ReleaseOverride, error) {
-	return domain.ReleaseOverride{}, nil
+
+func (p *inMemoryReleaseOverridePort) SetOverride(ctx context.Context, stage, reason string, updatedBy uint) (domain.ReleaseOverride, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.override = domain.ReleaseOverride{
+		Active:    true,
+		Stage:     domain.NormalizeStage(stage),
+		Reason:    strings.TrimSpace(reason),
+		UpdatedBy: updatedBy,
+		UpdatedAt: time.Now().UTC(),
+	}
+	return p.override, nil
 }
-func (noopReleaseOverridePort) ClearOverride(ctx context.Context) error { return nil }
+
+func (p *inMemoryReleaseOverridePort) ClearOverride(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.override = domain.ReleaseOverride{}
+	return nil
+}
 
 func newTestReleaseGovernanceService() *ReleaseGovernanceService {
-	return NewReleaseGovernanceService(noopReleaseOverridePort{})
+	return NewReleaseGovernanceService(&inMemoryReleaseOverridePort{})
 }
 
 func TestReleaseGovernanceServiceDecide(t *testing.T) {
 	svc := newTestReleaseGovernanceService()
+	ctx := context.Background()
 	// phase2 不可用时强制 phase1
-	decision := svc.Decide(context.Background(), config.RAGConfig{}, false, 100, "admin")
+	decision := svc.Decide(ctx, config.RAGConfig{}, false, 100, "admin")
 	if decision.UsePhase2 || decision.Strategy != ReleaseStrategyPhase1 {
 		t.Fatalf("expected phase1 when phase2 unavailable, got %+v", decision)
 	}
 	// legacy flags（Release 未启用）时走 phase2 full
-	decision = svc.Decide(context.Background(), config.RAGConfig{}, true, 100, "user")
+	decision = svc.Decide(ctx, config.RAGConfig{}, true, 100, "user")
 	if !decision.UsePhase2 || decision.Stage != ReleaseStageFull {
 		t.Fatalf("expected legacy phase2 full, got %+v", decision)
 	}
@@ -39,19 +65,20 @@ func TestReleaseGovernanceServiceDecide(t *testing.T) {
 
 func TestReleaseGovernanceServiceRuntimeOverride(t *testing.T) {
 	svc := newTestReleaseGovernanceService()
-	svc.ClearRuntimeOverride()
-	defer svc.ClearRuntimeOverride()
+	ctx := context.Background()
+	svc.ClearRuntimeOverride(ctx)
+	defer svc.ClearRuntimeOverride(ctx)
 
-	o := svc.SetRuntimeOverride(ReleaseStagePhase1, "test_reason", 7)
+	o := svc.SetRuntimeOverride(ctx, ReleaseStagePhase1, "test_reason", 7)
 	if !o.Active || o.Stage != ReleaseStagePhase1 || o.Reason != "test_reason" || o.UpdatedBy != 7 {
 		t.Fatalf("unexpected override: %+v", o)
 	}
-	got := svc.GetRuntimeOverride()
+	got := svc.GetRuntimeOverride(ctx)
 	if !got.Active || got.Stage != ReleaseStagePhase1 {
 		t.Fatalf("expected active phase1 override, got %+v", got)
 	}
-	svc.ClearRuntimeOverride()
-	got = svc.GetRuntimeOverride()
+	svc.ClearRuntimeOverride(ctx)
+	got = svc.GetRuntimeOverride(ctx)
 	if got.Active {
 		t.Fatalf("expected inactive override after clear, got %+v", got)
 	}
@@ -85,14 +112,15 @@ func TestReleaseGovernanceServicePlans(t *testing.T) {
 
 func TestReleaseGovernanceServiceGetReleaseStatus(t *testing.T) {
 	svc := newTestReleaseGovernanceService()
-	svc.ClearRuntimeOverride()
-	defer svc.ClearRuntimeOverride()
+	ctx := context.Background()
+	svc.ClearRuntimeOverride(ctx)
+	defer svc.ClearRuntimeOverride(ctx)
 
 	cfg := config.RAGConfig{
 		Release:      config.RAGReleaseConfig{Enabled: true, Stage: ReleaseStageFull},
 		FeatureFlags: config.RAGFeatureFlags{EnableHybridRetrieval: true},
 	}
-	status := svc.GetReleaseStatus(context.Background(), cfg)
+	status := svc.GetReleaseStatus(ctx, cfg)
 	if status.CurrentStrategy != ReleaseStrategyPhase2 {
 		t.Fatalf("expected strategy phase2, got %q", status.CurrentStrategy)
 	}
@@ -109,9 +137,10 @@ func TestReleaseGovernanceServiceGetReleaseStatus(t *testing.T) {
 
 func TestReleaseGovernanceServiceRollbackRelease(t *testing.T) {
 	svc := newTestReleaseGovernanceService()
-	defer svc.ClearRuntimeOverride()
+	ctx := context.Background()
+	defer svc.ClearRuntimeOverride(ctx)
 
-	result := svc.RollbackRelease(context.Background(), "manual", 9)
+	result := svc.RollbackRelease(ctx, "manual", 9)
 	if !result.RolledBack {
 		t.Fatal("expected rolled_back=true")
 	}
@@ -125,14 +154,15 @@ func TestReleaseGovernanceServiceRollbackRelease(t *testing.T) {
 
 func TestReleaseGovernanceServiceActivateRelease(t *testing.T) {
 	svc := newTestReleaseGovernanceService()
+	ctx := context.Background()
 	// 先设置一个覆盖，再激活清除
-	svc.SetRuntimeOverride(ReleaseStagePhase1, "temp", 1)
-	defer svc.ClearRuntimeOverride()
+	svc.SetRuntimeOverride(ctx, ReleaseStagePhase1, "temp", 1)
+	defer svc.ClearRuntimeOverride(ctx)
 
 	cfg := config.RAGConfig{
 		Release: config.RAGReleaseConfig{Enabled: true, Stage: ReleaseStageFull},
 	}
-	result := svc.ActivateRelease(context.Background(), cfg)
+	result := svc.ActivateRelease(ctx, cfg)
 	if result.RolledBack {
 		t.Fatal("expected rolled_back=false")
 	}
@@ -141,5 +171,53 @@ func TestReleaseGovernanceServiceActivateRelease(t *testing.T) {
 	}
 	if len(result.StagePlan) == 0 {
 		t.Fatal("expected non-empty stage plan")
+	}
+}
+
+// 以下用例迁移自历史 release controller_test.go，直接验证 decide 纯决策逻辑。
+
+func TestDecideLegacyFlags(t *testing.T) {
+	decision := decide(config.RAGConfig{}, true, 100, "user", ReleaseRuntimeOverride{})
+	if !decision.UsePhase2 || decision.Strategy != ReleaseStrategyPhase2 {
+		t.Fatalf("expected legacy decision to use phase2, got %+v", decision)
+	}
+}
+
+func TestDecideInternalStage(t *testing.T) {
+	cfg := config.RAGConfig{
+		Release: config.RAGReleaseConfig{
+			Enabled:       true,
+			Stage:         "internal",
+			InternalRoles: []string{"admin"},
+		},
+	}
+	if d := decide(cfg, true, 100, "admin", ReleaseRuntimeOverride{}); !d.UsePhase2 {
+		t.Fatalf("expected admin to receive phase2, got %+v", d)
+	}
+	if d := decide(cfg, true, 100, "user", ReleaseRuntimeOverride{}); d.UsePhase2 {
+		t.Fatalf("expected normal user to stay on phase1, got %+v", d)
+	}
+}
+
+func TestDecideCanaryStageAllowlist(t *testing.T) {
+	cfg := config.RAGConfig{
+		Release: config.RAGReleaseConfig{
+			Enabled:       true,
+			Stage:         "small_flow",
+			CanaryPercent: 1,
+			UserAllowlist: []uint{42},
+		},
+	}
+	d := decide(cfg, true, 42, "user", ReleaseRuntimeOverride{})
+	if !d.UsePhase2 || d.Reason != "allowlist" {
+		t.Fatalf("expected allowlisted user to receive phase2, got %+v", d)
+	}
+}
+
+func TestDecideRuntimeOverridePhase1(t *testing.T) {
+	override := ReleaseRuntimeOverride{Active: true, Stage: ReleaseStagePhase1, Reason: "rollback"}
+	d := decide(config.RAGConfig{}, true, 100, "admin", override)
+	if d.UsePhase2 || d.Strategy != ReleaseStrategyPhase1 {
+		t.Fatalf("expected runtime override to force phase1, got %+v", d)
 	}
 }

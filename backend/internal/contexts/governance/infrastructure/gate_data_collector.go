@@ -7,9 +7,7 @@ import (
 	"interview-agents/internal/contexts/governance/domain"
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
 	"interview-agents/internal/rag/indexlifecycle"
-	"interview-agents/internal/rag/release"
 )
 
 // GateDataCollector 治理门数据采集器实现，从 model DAO、indexlifecycle、experiment 等数据源聚合 GateInput。
@@ -182,13 +180,13 @@ func computeCollectionHealthScore(registry []*model.KBIndexRegistry) float64 {
 
 // computeExperimentErrorDeltas 从检索日志计算实验错误率回归值列表。
 func computeExperimentErrorDeltas(retrieveLogs []*model.KBRetrieveLog) []float64 {
-	logs := make([]experiment.RetrieveLogLike, 0, len(retrieveLogs))
+	logs := make([]RetrieveLogLike, 0, len(retrieveLogs))
 	for _, item := range retrieveLogs {
 		if item != nil {
 			logs = append(logs, governanceRetrieveLogAdapter{item})
 		}
 	}
-	summary := experiment.BuildSummary(logs)
+	summary := BuildSummary(logs)
 	deltas := make([]float64, 0, len(summary))
 	for _, item := range summary {
 		deltas = append(deltas, item.ErrorRateDelta)
@@ -210,7 +208,7 @@ func computeRollbackRecommended(logs []*model.KBRetrieveLog) bool {
 		if item.DurationMs > 0 {
 			durationValues = append(durationValues, item.DurationMs)
 		}
-		if item.Strategy != release.StrategyPhase2 {
+		if item.Strategy != domain.StrategyPhase2 {
 			continue
 		}
 		phase2Requests++
@@ -254,7 +252,7 @@ func percentileInt64(values []int64, q float64) int64 {
 	return sorted[index]
 }
 
-// governanceRetrieveLogAdapter 将 model.KBRetrieveLog 适配为 experiment.RetrieveLogLike。
+// governanceRetrieveLogAdapter 将 model.KBRetrieveLog 适配为 RetrieveLogLike。
 type governanceRetrieveLogAdapter struct {
 	entry *model.KBRetrieveLog
 }
