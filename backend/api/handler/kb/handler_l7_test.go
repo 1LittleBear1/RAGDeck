@@ -131,7 +131,7 @@ func TestClassifyRewriteGainBucket(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := classifyRewriteGainBucket(tt.metrics, tt.finalCount, tt.status); got != tt.want {
+			if got := retrievalapp.ClassifyRewriteGainBucket(tt.metrics, tt.finalCount, string(tt.status)); got != tt.want {
 				t.Fatalf("classifyRewriteGainBucket() = %q, want %q", got, tt.want)
 			}
 		})
@@ -273,7 +273,7 @@ func TestBuildRetrievalDebugTraceResponseUsesStructuredDebugTrace(t *testing.T) 
 		},
 	}
 
-	trace := buildRetrievalDebugTraceResponse(logEntry, metrics, nil, debugTrace)
+	trace := retrievalapp.BuildDebugTraceResponse(buildDebugTraceLogInput(logEntry), metrics, nil, debugTrace, buildDebugTraceThresholds())
 	if !trace.DebugAvailable {
 		t.Fatal("DebugAvailable = false, want true")
 	}
@@ -351,7 +351,7 @@ func TestBuildRetrievalDebugTraceResponseFallbackMarksContractGaps(t *testing.T)
 		SparseCandidateAfter:  4,
 	}
 
-	trace := buildRetrievalDebugTraceResponse(logEntry, metrics, nil, nil)
+	trace := retrievalapp.BuildDebugTraceResponse(buildDebugTraceLogInput(logEntry), metrics, nil, nil, buildDebugTraceThresholds())
 	if trace.DebugAvailable {
 		t.Fatal("DebugAvailable = true, want false")
 	}
