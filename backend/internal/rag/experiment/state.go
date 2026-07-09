@@ -10,8 +10,32 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/rag/governance"
 )
+
+// CompensationEnqueuer 补偿任务入队端口，由外部注入以避免与 governance/infrastructure 形成循环依赖。
+// governance/infrastructure 通过 SetCompensationEnqueuer 注入 CompensationQueue 的包装实现。
+type CompensationEnqueuer interface {
+	Enqueue(scope, traceID, requestID, reason string, payload map[string]interface{})
+}
+
+// noopCompensationEnqueuer 默认空实现，未注入时不执行任何操作。
+type noopCompensationEnqueuer struct{}
+
+func (noopCompensationEnqueuer) Enqueue(scope, traceID, requestID, reason string, payload map[string]interface{}) {
+}
+
+// compensationEnqueuer 包级注入实例，默认 noop。由 governance/infrastructure 调用
+// SetCompensationEnqueuer 注入真实实现。
+var compensationEnqueuer CompensationEnqueuer = noopCompensationEnqueuer{}
+
+// SetCompensationEnqueuer 注入补偿任务入队实现（由 main 或 adapter 初始化时调用）。
+func SetCompensationEnqueuer(enq CompensationEnqueuer) {
+	if enq == nil {
+		compensationEnqueuer = noopCompensationEnqueuer{}
+		return
+	}
+	compensationEnqueuer = enq
+}
 
 const (
 	StrategyTypeRewrite       = "rewrite"
@@ -182,7 +206,7 @@ func Rollback(ctx context.Context, cfg *config.Config, experimentID, reason stri
 	record.UpdatedAt = time.Now().UTC()
 	experiments[record.ExperimentID] = record
 
-	governance.EnqueueCompensation(
+	compensationEnqueuer.Enqueue(
 		"experiment_rollback",
 		record.ExperimentID,
 		"",

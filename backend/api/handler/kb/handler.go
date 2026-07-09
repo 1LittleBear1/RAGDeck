@@ -22,6 +22,7 @@ import (
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
 	govdomain "interview-agents/internal/contexts/governance/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	"interview-agents/internal/contexts/kb/application"
 	kbdomain "interview-agents/internal/contexts/kb/domain"
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
@@ -34,7 +35,6 @@ import (
 	"interview-agents/internal/model"
 	"interview-agents/internal/observability/metrics"
 	"interview-agents/internal/rag/experiment"
-	"interview-agents/internal/rag/governance"
 	"interview-agents/internal/rag/release"
 	"interview-agents/internal/ragqueue"
 	"interview-agents/internal/repository"
@@ -2512,7 +2512,7 @@ func persistRetrieveLog(entry *model.KBRetrieveLog) {
 			log.Printf("[KB Retrieve Audit] failed to persist retrieve log request_id=%s err=%v", entry.RequestID, err)
 			metrics.IncError("retrieve_audit", "persist_failed")
 			traceID := firstNonEmptyString(entry.AuditTraceID, entry.RequestID)
-			governance.EnqueueCompensation(
+			governanceinfra.DefaultCompensationQueue().Enqueue(
 				"retrieve_audit",
 				traceID,
 				entry.RequestID,
@@ -2555,7 +2555,7 @@ func persistAuditEvent(entry *model.KBAuditEvent) {
 		if err := model.KBAuditEventDao.Create(entry); err != nil {
 			log.Printf("[KB Audit] failed to persist audit event audit_trace_id=%s action=%s err=%v", entry.AuditTraceID, entry.Action, err)
 			metrics.IncError("audit_event", "persist_failed")
-			governance.EnqueueCompensation(
+			governanceinfra.DefaultCompensationQueue().Enqueue(
 				"audit_event",
 				firstNonEmptyString(entry.AuditTraceID, entry.RequestID),
 				entry.RequestID,

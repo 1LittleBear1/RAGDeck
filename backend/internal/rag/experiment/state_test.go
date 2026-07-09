@@ -5,8 +5,13 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/rag/governance"
 )
+
+// noopEnqueuerStub 测试用空 enqueuer，避免依赖共享单例。
+type noopEnqueuerStub struct{}
+
+func (noopEnqueuerStub) Enqueue(scope, traceID, requestID, reason string, payload map[string]interface{}) {
+}
 
 type fakeRetrieveLog struct {
 	experimentID    string
@@ -23,7 +28,7 @@ func (f fakeRetrieveLog) GetContextTokens() int      { return f.contextTokens }
 func (f fakeRetrieveLog) GetResultStatus() string    { return f.resultStatus }
 
 func TestSaveAndDecide(t *testing.T) {
-	governance.ResetCompensationTasks()
+	SetCompensationEnqueuer(noopEnqueuerStub{})
 	record, err := Save(ConfigRecord{
 		ExperimentName:    "rewrite shadow",
 		StrategyType:      StrategyTypeRewrite,
