@@ -21,6 +21,7 @@ import (
 	"interview-agents/api/response"
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
 	govdomain "interview-agents/internal/contexts/governance/domain"
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	"interview-agents/internal/contexts/kb/application"
@@ -34,7 +35,6 @@ import (
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
 	"interview-agents/internal/observability/metrics"
-	"interview-agents/internal/rag/release"
 	"interview-agents/internal/ragqueue"
 	"interview-agents/internal/repository"
 	"interview-agents/internal/storage"
@@ -184,15 +184,6 @@ type retrieveResponse struct {
 	EvidenceGateResult string                 `json:"evidence_gate_result,omitempty"`
 	CitationCheck      *citationCheckResponse `json:"citation_check,omitempty"`
 	Refusal            *refusalPayload        `json:"refusal,omitempty"`
-}
-
-type releaseStatusResponse struct {
-	Config          config.RAGReleaseConfig `json:"config"`
-	RuntimeOverride release.RuntimeOverride `json:"runtime_override"`
-	EffectiveStage  string                  `json:"effective_stage"`
-	CurrentStrategy string                  `json:"current_strategy"`
-	StagePlan       []string                `json:"stage_plan"`
-	RollbackPlan    []string                `json:"rollback_plan"`
 }
 
 type releaseSummaryResponse struct {
@@ -904,7 +895,8 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	phase2Available := config.Global.RAG.FeatureFlags.EnableHybridRetrieval && manager.GetHybridRetriever() != nil
-	releaseDecision := release.Decide(config.Global.RAG, phase2Available, userID, middleware.GetUserRole(c))
+	releaseSvc := governanceinfra.NewReleaseGovernanceService()
+	releaseDecision := releaseSvc.Decide(ctx, config.Global.RAG, phase2Available, userID, middleware.GetUserRole(c))
 	useHybrid := releaseDecision.UsePhase2 && manager.GetHybridRetriever() != nil
 
 	topK := clampTopK(req.TopK)
@@ -3699,31 +3691,8 @@ func GetReleaseStatus(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	stage := config.Global.RAG.Release.Stage
-	strategy := release.StrategyPhase1
-	if config.Global.RAG.FeatureFlags.EnableHybridRetrieval {
-		strategy = release.StrategyPhase2
-	}
-	override := release.GetRuntimeOverride()
-	if override.Active {
-		stage = override.Stage
-		if release.NormalizeStage(stage) == release.StagePhase1 {
-			strategy = release.StrategyPhase1
-		}
-	} else if !config.Global.RAG.Release.Enabled {
-		stage = "legacy_full"
-	} else if release.NormalizeStage(stage) == release.StagePhase1 {
-		strategy = release.StrategyPhase1
-	}
-
-	response.Success(ctx, c, releaseStatusResponse{
-		Config:          config.Global.RAG.Release,
-		RuntimeOverride: override,
-		EffectiveStage:  stage,
-		CurrentStrategy: strategy,
-		StagePlan:       release.StagePlan(stage, config.Global.RAG.Release),
-		RollbackPlan:    release.RollbackPlan(),
-	})
+	svc := governanceinfra.NewReleaseGovernanceService()
+	response.Success(ctx, c, svc.GetReleaseStatus(ctx, config.Global.RAG))
 }
 
 func RollbackRelease(ctx context.Context, c *app.RequestContext) {
@@ -3733,13 +3702,10 @@ func RollbackRelease(ctx context.Context, c *app.RequestContext) {
 
 	userID := middleware.GetUserID(c)
 	reason := firstNonEmptyString(strings.TrimSpace(string(c.Query("reason"))), strings.TrimSpace(c.PostForm("reason")), "manual_rollback")
-	override := release.SetRuntimeOverride(release.StagePhase1, reason, userID)
-	metrics.ObserveReleaseRollback("rollback", release.StagePhase1)
-	response.Success(ctx, c, map[string]interface{}{
-		"rolled_back":      true,
-		"runtime_override": override,
-		"rollback_plan":    release.RollbackPlan(),
-	})
+	svc := governanceinfra.NewReleaseGovernanceService()
+	result := svc.RollbackRelease(ctx, reason, userID)
+	metrics.ObserveReleaseRollback("rollback", govapplication.ReleaseStagePhase1)
+	response.Success(ctx, c, result)
 }
 
 func ActivateRelease(ctx context.Context, c *app.RequestContext) {
@@ -3747,13 +3713,10 @@ func ActivateRelease(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	release.ClearRuntimeOverride()
-	metrics.ObserveReleaseRollback("resume", release.NormalizeStage(config.Global.RAG.Release.Stage))
-	response.Success(ctx, c, map[string]interface{}{
-		"rolled_back":      false,
-		"runtime_override": release.GetRuntimeOverride(),
-		"stage_plan":       release.StagePlan(config.Global.RAG.Release.Stage, config.Global.RAG.Release),
-	})
+	svc := governanceinfra.NewReleaseGovernanceService()
+	result := svc.ActivateRelease(ctx, config.Global.RAG)
+	metrics.ObserveReleaseRollback("resume", svc.NormalizeStage(config.Global.RAG.Release.Stage))
+	response.Success(ctx, c, result)
 }
 
 func GetReleaseSummary(ctx context.Context, c *app.RequestContext) {
@@ -3848,7 +3811,7 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 		if item.RerankMs > 0 {
 			rerankValues = append(rerankValues, item.RerankMs)
 		}
-		if item.Strategy == release.StrategyPhase2 {
+		if item.Strategy == govapplication.ReleaseStrategyPhase2 {
 			phase2Requests++
 			if item.ResultStatus == model.RetrieveResultStatusError || item.ResultStatus == model.RetrieveResultStatusTimeout {
 				phase2Failures++

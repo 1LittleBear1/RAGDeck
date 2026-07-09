@@ -11,10 +11,10 @@ import (
 
 	semanticcache "interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/storage"
-	"interview-agents/internal/rag/release"
 	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -237,7 +237,7 @@ func semanticCacheBypassReason(input semanticCacheLookupInput) string {
 	return ""
 }
 
-func resolveSemanticCacheStrategyVersion(experimentDecision retrievalapp.ExperimentDecision, releaseDecision release.Decision) string {
+func resolveSemanticCacheStrategyVersion(experimentDecision retrievalapp.ExperimentDecision, releaseDecision govapplication.ReleaseDecision) string {
 	switch experimentDecision.Group {
 	case retrievalapp.ExperimentGroupCandidate, retrievalapp.ExperimentGroupShadow:
 		return firstNonEmptyString(experimentDecision.CandidateVersion, releaseDecision.Strategy)
