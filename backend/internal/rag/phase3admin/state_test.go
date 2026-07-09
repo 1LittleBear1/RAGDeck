@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/rag/phase3"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 )
 
 func resetStateForTest() {
@@ -40,10 +40,10 @@ func TestListFlagsBootstrapsManagedFlags(t *testing.T) {
 	cfg := baseConfig()
 
 	items := ListFlags(cfg)
-	if len(items) != len(phase3.ManagedFeatureFlags()) {
-		t.Fatalf("ListFlags len = %d, want %d", len(items), len(phase3.ManagedFeatureFlags()))
+	if len(items) != len(govdomain.ManagedFeatureFlags()) {
+		t.Fatalf("ListFlags len = %d, want %d", len(items), len(govdomain.ManagedFeatureFlags()))
 	}
-	if items[0].FlagKey != phase3.FlagParentChildRetrieval {
+	if items[0].FlagKey != govdomain.FlagParentChildRetrieval {
 		t.Fatalf("first flag = %q", items[0].FlagKey)
 	}
 }
@@ -52,7 +52,7 @@ func TestUpdateFlagRejectsDirectEnableOfHighRiskFlag(t *testing.T) {
 	resetStateForTest()
 	cfg := baseConfig()
 
-	_, err := UpdateFlag(context.Background(), cfg, phase3.FlagModelAssistedRewrite, true, phase3.StatusEnabled, 100, "enable directly", 1)
+	_, err := UpdateFlag(context.Background(), cfg, govdomain.FlagModelAssistedRewrite, true, govdomain.FlagStatusEnabled, 100, "enable directly", 1)
 	if err == nil {
 		t.Fatal("expected high-risk direct enable to fail")
 	}
@@ -62,7 +62,7 @@ func TestUpdateFlagRejectsInvalidRolloutPercentage(t *testing.T) {
 	resetStateForTest()
 	cfg := baseConfig()
 
-	_, err := UpdateFlag(context.Background(), cfg, phase3.FlagModelAssistedRewrite, true, phase3.StatusShadow, 101, "bad rollout", 1)
+	_, err := UpdateFlag(context.Background(), cfg, govdomain.FlagModelAssistedRewrite, true, govdomain.FlagStatusShadow, 101, "bad rollout", 1)
 	if err == nil {
 		t.Fatal("expected invalid rollout to fail")
 	}
@@ -72,14 +72,14 @@ func TestUpdateFlagAppliesConfigMutation(t *testing.T) {
 	resetStateForTest()
 	cfg := baseConfig()
 
-	state, err := UpdateFlag(context.Background(), cfg, phase3.FlagModelAssistedRewrite, true, phase3.StatusShadow, 25, "shadow rollout", 7)
+	state, err := UpdateFlag(context.Background(), cfg, govdomain.FlagModelAssistedRewrite, true, govdomain.FlagStatusShadow, 25, "shadow rollout", 7)
 	if err != nil {
 		t.Fatalf("UpdateFlag failed: %v", err)
 	}
-	if !state.Enabled || state.Status != phase3.StatusShadow || state.RolloutPercentage != 25 {
+	if !state.Enabled || state.Status != govdomain.FlagStatusShadow || state.RolloutPercentage != 25 {
 		t.Fatalf("state = %#v", state)
 	}
-	value, ok := cfg.RAG.FeatureFlags.GetPhase3StrategyFlag(phase3.FlagModelAssistedRewrite)
+	value, ok := cfg.RAG.FeatureFlags.GetPhase3StrategyFlag(govdomain.FlagModelAssistedRewrite)
 	if !ok || !value {
 		t.Fatalf("config flag = (%t, %t), want (true, true)", value, ok)
 	}
@@ -91,16 +91,16 @@ func TestUpdateFlagAppliesConfigMutation(t *testing.T) {
 func TestRollbackPhase2BaselineDisablesManagedFlags(t *testing.T) {
 	resetStateForTest()
 	cfg := baseConfig()
-	_, _ = UpdateFlag(context.Background(), cfg, phase3.FlagModelAssistedRewrite, true, phase3.StatusShadow, 20, "shadow rollout", 7)
+	_, _ = UpdateFlag(context.Background(), cfg, govdomain.FlagModelAssistedRewrite, true, govdomain.FlagStatusShadow, 20, "shadow rollout", 7)
 
-	result, err := Rollback(context.Background(), cfg, phase3.StrategyTargetPhase2Baseline, nil, "rollback all", 9)
+	result, err := Rollback(context.Background(), cfg, govdomain.StrategyTargetPhase2Baseline, nil, "rollback all", 9)
 	if err != nil {
 		t.Fatalf("Rollback failed: %v", err)
 	}
 	if result.Status != "succeeded" {
 		t.Fatalf("rollback status = %q", result.Status)
 	}
-	for _, flagKey := range phase3.ManagedFeatureFlags() {
+	for _, flagKey := range govdomain.ManagedFeatureFlags() {
 		value, ok := cfg.RAG.FeatureFlags.GetPhase3StrategyFlag(flagKey)
 		if !ok {
 			t.Fatalf("flag %q missing after rollback", flagKey)
@@ -115,13 +115,13 @@ func TestRollbackToVersionRestoresSavedState(t *testing.T) {
 	resetStateForTest()
 	cfg := baseConfig()
 
-	shadowState, err := UpdateFlag(context.Background(), cfg, phase3.FlagModelAssistedRewrite, true, phase3.StatusShadow, 25, "shadow rollout", 7)
+	shadowState, err := UpdateFlag(context.Background(), cfg, govdomain.FlagModelAssistedRewrite, true, govdomain.FlagStatusShadow, 25, "shadow rollout", 7)
 	if err != nil {
 		t.Fatalf("UpdateFlag shadow failed: %v", err)
 	}
-	shadowVersion := ListVersions(cfg, phase3.FlagModelAssistedRewrite)[0]
+	shadowVersion := ListVersions(cfg, govdomain.FlagModelAssistedRewrite)[0]
 
-	_, err = UpdateFlag(context.Background(), cfg, phase3.FlagModelAssistedRewrite, true, phase3.StatusEnabled, 100, "full rollout", 7)
+	_, err = UpdateFlag(context.Background(), cfg, govdomain.FlagModelAssistedRewrite, true, govdomain.FlagStatusEnabled, 100, "full rollout", 7)
 	if err != nil {
 		t.Fatalf("UpdateFlag enabled failed: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestRollbackToVersionRestoresSavedState(t *testing.T) {
 	if len(result.ChangedFlags) != 1 {
 		t.Fatalf("changed flags len = %d, want 1", len(result.ChangedFlags))
 	}
-	if result.ChangedFlags[0].FlagKey != phase3.FlagModelAssistedRewrite {
+	if result.ChangedFlags[0].FlagKey != govdomain.FlagModelAssistedRewrite {
 		t.Fatalf("changed flag = %q", result.ChangedFlags[0].FlagKey)
 	}
 	if result.ChangedFlags[0].Status != shadowState.Status || result.ChangedFlags[0].RolloutPercentage != shadowState.RolloutPercentage {
@@ -151,7 +151,7 @@ func TestRollbackFailureKeepsStateUntouched(t *testing.T) {
 	resetStateForTest()
 	cfg := baseConfig()
 
-	_, err := UpdateFlag(context.Background(), cfg, phase3.FlagModelAssistedRewrite, true, phase3.StatusShadow, 20, "shadow rollout", 7)
+	_, err := UpdateFlag(context.Background(), cfg, govdomain.FlagModelAssistedRewrite, true, govdomain.FlagStatusShadow, 20, "shadow rollout", 7)
 	if err != nil {
 		t.Fatalf("UpdateFlag failed: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestRollbackFailureKeepsStateUntouched(t *testing.T) {
 		return errors.New("reconfigure failed")
 	}
 
-	result, err := Rollback(context.Background(), cfg, phase3.StrategyTargetPhase2Baseline, nil, "force failure", 9)
+	result, err := Rollback(context.Background(), cfg, govdomain.StrategyTargetPhase2Baseline, nil, "force failure", 9)
 	if err != nil {
 		t.Fatalf("Rollback returned error: %v", err)
 	}
