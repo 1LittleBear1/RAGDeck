@@ -3,7 +3,6 @@ package infrastructure
 import (
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/governance/application"
-	"interview-agents/internal/rag/experiment"
 )
 
 // NewStrategyGovernanceService 创建策略治理应用服务，注入 StrategyFlagAdapter。
@@ -24,8 +23,8 @@ func NewGateService() *application.GateService {
 // 同时向 experiment 包注入 CompensationQueue enqueuer，打通 experiment.Rollback 的补偿入队。
 func NewExperimentGovernanceService(cfg *config.Config) *application.ExperimentGovernanceService {
 	adapter := NewExperimentAdapter(cfg)
-	// 注入补偿队列 enqueuer，让 experiment.Rollback 的补偿任务入队到共享单例。
-	experiment.SetCompensationEnqueuer(compensationQueueEnqueuer{})
+	// 注入补偿队列 enqueuer，让 experiment_store.Rollback 的补偿任务入队到共享单例。
+	SetCompensationEnqueuer(compensationQueueEnqueuer{})
 	return application.NewExperimentGovernanceService(adapter, adapter)
 }
 
