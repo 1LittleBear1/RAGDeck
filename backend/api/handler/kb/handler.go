@@ -21,6 +21,7 @@ import (
 	"interview-agents/api/response"
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	"interview-agents/internal/contexts/kb/application"
 	kbdomain "interview-agents/internal/contexts/kb/domain"
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
@@ -565,7 +566,7 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 		UserID:       userID,
 		KBID:         kbID,
 		DocumentID:   doc.ID,
-		Action:       governance.ActionDocumentUpload,
+		Action:       govdomain.ActionDocumentUpload,
 		ResourceType: "document",
 		ResourceID:   strconv.FormatUint(doc.ID, 10),
 		AfterData:    fmt.Sprintf(`{"file_name":"%s","job_id":%d}`, doc.FileName, job.ID),

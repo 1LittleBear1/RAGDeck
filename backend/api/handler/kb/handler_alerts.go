@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	"interview-agents/internal/model"
@@ -104,11 +105,11 @@ func ListAlerts(ctx context.Context, c *app.RequestContext) {
 }
 
 func AckAlert(ctx context.Context, c *app.RequestContext) {
-	mutateAlertState(ctx, c, "acknowledged", governance.ActionAlertAck)
+	mutateAlertState(ctx, c, "acknowledged", govdomain.ActionAlertAck)
 }
 
 func ResolveAlert(ctx context.Context, c *app.RequestContext) {
-	mutateAlertState(ctx, c, "resolved", governance.ActionAlertResolve)
+	mutateAlertState(ctx, c, "resolved", govdomain.ActionAlertResolve)
 }
 
 func mutateAlertState(ctx context.Context, c *app.RequestContext, nextStatus string, action string) {

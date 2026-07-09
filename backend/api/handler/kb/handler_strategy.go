@@ -12,7 +12,6 @@ import (
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -95,7 +94,7 @@ func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-strategy-" + flagKey,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionStrategyFlagUpdate,
+		Action:       govdomain.ActionStrategyFlagUpdate,
 		ResourceType: "strategy_flag",
 		ResourceID:   flagKey,
 		AfterData:    state.StrategyVersion,
@@ -202,7 +201,7 @@ func RollbackStrategy(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-strategy-rollback-" + targetVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionStrategyRollback,
+		Action:       govdomain.ActionStrategyRollback,
 		ResourceType: "strategy_flag",
 		ResourceID:   targetVersion,
 		AfterData:    result.Status,
