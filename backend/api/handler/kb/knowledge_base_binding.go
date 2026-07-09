@@ -10,13 +10,13 @@ import (
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/kb/application"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	kbdto "interview-agents/internal/contexts/kb/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -129,7 +129,7 @@ func searchKnowledgeBaseTarget(
 	target kbRetrieveTarget,
 	requestID string,
 	queryType string,
-	experimentDecision experiment.Decision,
+	experimentDecision retrievalapp.ExperimentDecision,
 ) (*retrieval.SearchResult, error) {
 	expr := buildKBFilterExpr(target.KBIDs)
 	activeKBID := uint64(0)

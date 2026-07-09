@@ -10,9 +10,9 @@ import (
 
 	semanticcache "interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
 )
 
 const semanticCacheAsyncTimeout = 3 * time.Second
@@ -25,7 +25,7 @@ type semanticCacheBackfillInput struct {
 	KBIDs              []uint64
 	QueryType          string
 	StrategyVersion    string
-	ExperimentDecision experiment.Decision
+	ExperimentDecision retrievalapp.ExperimentDecision
 	DebugRequested     bool
 	RetrieverVersion   string
 	Response           retrieveResponse

@@ -8,7 +8,7 @@ import (
 
 	semanticcache "interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
-	"interview-agents/internal/rag/experiment"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/rag/release"
 )
 
@@ -84,7 +84,7 @@ func TestSemanticCacheBypassReason(t *testing.T) {
 		QueryType:          "general",
 		StrategyVersion:    "phase1",
 		TenantID:           9,
-		ExperimentDecision: experiment.Decision{Group: experiment.GroupShadow},
+		ExperimentDecision: retrievalapp.ExperimentDecision{Group: retrievalapp.ExperimentGroupShadow},
 	})
 	if reason != "high_risk_experiment" {
 		t.Fatalf("reason = %q, want high_risk_experiment", reason)
@@ -158,7 +158,7 @@ func TestTrySemanticCacheHitRequiresExactTopK(t *testing.T) {
 		KBIDs:              []uint64{1},
 		QueryType:          "general",
 		StrategyVersion:    "phase1",
-		ExperimentDecision: experiment.Decision{Group: experiment.GroupBaseline},
+		ExperimentDecision: retrievalapp.ExperimentDecision{Group: retrievalapp.ExperimentGroupBaseline},
 	}, store, embedder)
 	if err != nil {
 		t.Fatalf("trySemanticCacheHit err: %v", err)
@@ -252,7 +252,7 @@ func TestTrySemanticCacheHitReturnsScopedResponse(t *testing.T) {
 		KBIDs:              []uint64{1},
 		QueryType:          "general",
 		StrategyVersion:    "phase1",
-		ExperimentDecision: experiment.Decision{Group: experiment.GroupBaseline},
+		ExperimentDecision: retrievalapp.ExperimentDecision{Group: retrievalapp.ExperimentGroupBaseline},
 	}, store, embedder)
 	if err != nil {
 		t.Fatalf("trySemanticCacheHit err: %v", err)
@@ -282,8 +282,8 @@ func TestTrySemanticCacheHitReturnsScopedResponse(t *testing.T) {
 
 func TestResolveSemanticCacheStrategyVersion(t *testing.T) {
 	version := resolveSemanticCacheStrategyVersion(
-		experiment.Decision{
-			Group:            experiment.GroupCandidate,
+		retrievalapp.ExperimentDecision{
+			Group:            retrievalapp.ExperimentGroupCandidate,
 			CandidateVersion: "cand-v2",
 			BaselineVersion:  "base-v1",
 		},
