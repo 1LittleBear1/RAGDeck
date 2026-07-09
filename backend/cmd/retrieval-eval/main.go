@@ -14,8 +14,9 @@ import (
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/milvus"
-	"interview-agents/internal/milvus/evaluation"
 	"interview-agents/internal/milvus/retrieval"
+	evaluation "interview-agents/internal/contexts/evaluation/domain"
+	evalio "interview-agents/internal/contexts/evaluation/infrastructure"
 )
 
 func main() {
@@ -37,13 +38,13 @@ func main() {
 	exitIfErr(err)
 	defer manager.Close()
 
-	datasetBundle, err := evaluation.LoadDatasetBundle(*datasetPath)
+	datasetBundle, err := evalio.LoadDatasetBundle(*datasetPath)
 	exitIfErr(err)
 
 	profiles := evaluation.DefaultProfiles()
 	profileVersion := "builtin-defaults"
 	if *profilesPath != "" {
-		profileBundle, err := evaluation.LoadProfileBundle(*profilesPath)
+		profileBundle, err := evalio.LoadProfileBundle(*profilesPath)
 		exitIfErr(err)
 		profiles = profileBundle.Profiles
 		profileVersion = profileBundle.ProfileVersion
@@ -51,7 +52,7 @@ func main() {
 
 	thresholds := evaluation.DefaultGateThresholds()
 	if *gatesPath != "" {
-		thresholds, err = evaluation.LoadGateThresholds(*gatesPath)
+		thresholds, err = evalio.LoadGateThresholds(*gatesPath)
 		exitIfErr(err)
 	}
 
@@ -72,8 +73,8 @@ func main() {
 
 	jsonPath := *outputPrefix + ".json"
 	mdPath := *outputPrefix + ".md"
-	exitIfErr(evaluation.SaveReportJSON(jsonPath, report))
-	exitIfErr(evaluation.SaveReportMarkdown(mdPath, report))
+	exitIfErr(evalio.SaveReportJSON(jsonPath, report))
+	exitIfErr(evalio.SaveReportMarkdown(mdPath, report))
 	fmt.Printf("retrieval evaluation report written to %s and %s\n", filepath.Clean(jsonPath), filepath.Clean(mdPath))
 
 	if gateErr := report.Gate.Error(); gateErr != nil {
