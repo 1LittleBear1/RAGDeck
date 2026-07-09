@@ -8,8 +8,8 @@ import (
 
 	semanticcache "interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
-	"interview-agents/internal/rag/release"
 )
 
 type fakeSemanticCacheStore struct {
@@ -287,7 +287,7 @@ func TestResolveSemanticCacheStrategyVersion(t *testing.T) {
 			CandidateVersion: "cand-v2",
 			BaselineVersion:  "base-v1",
 		},
-		release.Decision{Strategy: "phase2"},
+		govapplication.ReleaseDecision{Strategy: "phase2"},
 	)
 	if version != "cand-v2" {
 		t.Fatalf("version = %q, want cand-v2", version)
