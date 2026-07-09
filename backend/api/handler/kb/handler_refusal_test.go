@@ -8,7 +8,7 @@ import (
 )
 
 func TestBuildStandardRefusalPayload(t *testing.T) {
-	payload := buildStandardRefusalPayload(retrievalapp.EvidenceGateOutcome{
+	payload := retrievalapp.BuildStandardRefusalPayload(retrievalapp.EvidenceGateOutcome{
 		Result:               retrievalapp.EvidenceGateResultRefused,
 		RefusalReason:        retrievalapp.RefusalReasonOutOfKBScope,
 		CitationSupportScore: 0.25,
@@ -32,7 +32,7 @@ func TestRetrieveResponseWithRefusalJSON(t *testing.T) {
 		RequestID:          "req-1",
 		Items:              []retrieveItem{},
 		EvidenceGateResult: retrievalapp.EvidenceGateResultRefused,
-		CitationCheck: &citationCheckResponse{
+		CitationCheck: &retrievalapp.CitationCheckResult{
 			Supported:             false,
 			SupportScore:          0.3,
 			UnsupportedClaims:     []string{"scheduler detail"},
@@ -40,7 +40,7 @@ func TestRetrieveResponseWithRefusalJSON(t *testing.T) {
 			Version:               "phase3-citation-v1",
 			LatencyMs:             8,
 		},
-		Refusal: &refusalPayload{
+		Refusal: &retrievalapp.RefusalPayload{
 			Reason:               retrievalapp.RefusalReasonLowRerankConfidence,
 			Message:              "evidence too weak",
 			Suggestions:          []string{"narrow the question"},

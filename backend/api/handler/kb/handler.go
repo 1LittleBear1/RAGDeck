@@ -160,29 +160,12 @@ type retrieveItem struct {
 	Source   source   `json:"source"`
 }
 
-type refusalPayload struct {
-	Reason               string   `json:"reason"`
-	Message              string   `json:"message"`
-	Suggestions          []string `json:"suggestions,omitempty"`
-	CitationSupportScore float64  `json:"citation_support_score,omitempty"`
-}
-
-type citationCheckResponse struct {
-	Supported             bool     `json:"supported"`
-	SupportScore          float64  `json:"support_score"`
-	UnsupportedClaims     []string `json:"unsupported_claims,omitempty"`
-	UnsupportedClaimCount int      `json:"unsupported_claim_count"`
-	Version               string   `json:"version,omitempty"`
-	LatencyMs             int64    `json:"latency_ms,omitempty"`
-	Error                 string   `json:"error,omitempty"`
-}
-
 type retrieveResponse struct {
-	RequestID          string                 `json:"request_id"`
-	Items              []retrieveItem         `json:"items"`
-	EvidenceGateResult string                 `json:"evidence_gate_result,omitempty"`
-	CitationCheck      *citationCheckResponse `json:"citation_check,omitempty"`
-	Refusal            *refusalPayload        `json:"refusal,omitempty"`
+	RequestID          string                          `json:"request_id"`
+	Items              []retrieveItem                  `json:"items"`
+	EvidenceGateResult string                          `json:"evidence_gate_result,omitempty"`
+	CitationCheck      *retrievalapp.CitationCheckResult `json:"citation_check,omitempty"`
+	Refusal            *retrievalapp.RefusalPayload    `json:"refusal,omitempty"`
 }
 
 type releaseSummaryResponse struct {
@@ -1089,11 +1072,12 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			TimeoutMs:               retrieveTimeout.Milliseconds(),
 		}
 		enrichRetrieveLogWithPlatformContext(ctx, c, retrieveLog, "allowed")
-		retrieveLog.DebugTrace = encodeRetrievalDebugTraceResponse(buildRetrievalDebugTraceResponse(
-			retrieveLog,
+		retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
+			buildDebugTraceLogInput(retrieveLog),
 			searchMetrics,
 			hit.Response.Items,
 			nil,
+			buildDebugTraceThresholds(),
 		))
 		persistRetrieveLog(retrieveLog)
 		costTrace := buildRetrieveCostTrace(retrieveLog)
@@ -1235,7 +1219,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			RefusalReason:           searchResult.Metrics.RefusalReason,
 			CitationSupported:       searchResult.Metrics.CitationSupported,
 			CitationSupportScore:    searchResult.Metrics.CitationSupportScore,
-			RewriteGainBucket:       classifyRewriteGainBucket(searchResult.Metrics, 0, errorStatus),
+			RewriteGainBucket:       retrievalapp.ClassifyRewriteGainBucket(searchResult.Metrics, 0, string(errorStatus)),
 			UnsupportedClaimCount:   searchResult.Metrics.UnsupportedClaimCount,
 			CitationCheckVersion:    searchResult.Metrics.CitationCheckVersion,
 			CitationCheckLatencyMs:  searchResult.Metrics.CitationCheckLatencyMs,
@@ -1274,11 +1258,12 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			TimeoutMs:               retrieveTimeout.Milliseconds(),
 		}
 		enrichRetrieveLogWithPlatformContext(ctx, c, retrieveLog, "allowed")
-		retrieveLog.DebugTrace = encodeRetrievalDebugTraceResponse(buildRetrievalDebugTraceResponse(
-			retrieveLog,
+		retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
+			buildDebugTraceLogInput(retrieveLog),
 			searchResult.Metrics,
 			nil,
 			searchResult.Debug,
+			buildDebugTraceThresholds(),
 		))
 		persistRetrieveLog(retrieveLog)
 		costTrace := buildRetrieveCostTrace(retrieveLog)
@@ -1292,7 +1277,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 
 	docs := searchResult.Documents
 	searchMetrics := searchResult.Metrics
-	annotateRetrieveDocs(docs, collection, searchMetrics.RetrieverVersion, useHybrid)
+	retrievalapp.AnnotateRetrieveDocs(docs, collection, searchMetrics.RetrieverVersion, useHybrid)
 	sortRetrieveDocsByDisplayScore(docs)
 
 	allowedKBs := make(map[uint64]struct{}, len(kbIDs))
@@ -1363,13 +1348,18 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		})
 	}
 
-	evidenceOutcome := resolveEvidenceGateOutcome(req.Query, docs, searchMetrics)
+	evidenceOutcome := retrievalapp.ResolveEvidenceGateOutcome(req.Query, docs, searchMetrics, retrievalapp.EvidenceGateConfig{
+		Enabled:             config.Global.RAG.FeatureFlags.EnableEvidenceRefusal,
+		MinRerankScore:      config.Global.RAG.Phase3.EvidenceMinRerankScore,
+		MinEvidenceDensity:  config.Global.RAG.Phase3.EvidenceMinDensity,
+		MinCitationCoverage: config.Global.RAG.Phase3.EvidenceMinCitationCoverage,
+	})
 	searchMetrics.EvidenceGateResult = evidenceOutcome.Result
 	searchMetrics.RefusalReason = evidenceOutcome.RefusalReason
 	searchMetrics.CitationSupportScore = evidenceOutcome.CitationSupportScore
 	searchMetrics.EvidenceGateError = evidenceOutcome.Error
-	citationCheck := buildCitationCheckResponse(searchMetrics)
-	refusal := buildStandardRefusalPayload(evidenceOutcome)
+	citationCheck := retrievalapp.BuildCitationCheckResponse(searchMetrics)
+	refusal := retrievalapp.BuildStandardRefusalPayload(evidenceOutcome)
 
 	resultStatus := model.RetrieveResultStatusSuccess
 	emptyReason := searchMetrics.EmptyReason
@@ -1456,7 +1446,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		RefusalReason:           searchMetrics.RefusalReason,
 		CitationSupported:       searchMetrics.CitationSupported,
 		CitationSupportScore:    searchMetrics.CitationSupportScore,
-		RewriteGainBucket:       classifyRewriteGainBucket(searchMetrics, len(items), resultStatus),
+		RewriteGainBucket:       retrievalapp.ClassifyRewriteGainBucket(searchMetrics, len(items), string(resultStatus)),
 		UnsupportedClaimCount:   searchMetrics.UnsupportedClaimCount,
 		CitationCheckVersion:    searchMetrics.CitationCheckVersion,
 		CitationCheckLatencyMs:  searchMetrics.CitationCheckLatencyMs,
@@ -1482,11 +1472,12 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		TimeoutMs:               retrieveTimeout.Milliseconds(),
 	}
 	enrichRetrieveLogWithPlatformContext(ctx, c, retrieveLog, "allowed")
-	retrieveLog.DebugTrace = encodeRetrievalDebugTraceResponse(buildRetrievalDebugTraceResponse(
-		retrieveLog,
+	retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
+		buildDebugTraceLogInput(retrieveLog),
 		searchMetrics,
 		items,
 		searchResult.Debug,
+		buildDebugTraceThresholds(),
 	))
 	persistRetrieveLog(retrieveLog)
 	costTrace := buildRetrieveCostTrace(retrieveLog)
@@ -1657,31 +1648,6 @@ func getStringMetadataFromDocs(docs []*schema.Document, key string) string {
 		}
 	}
 	return ""
-}
-
-func classifyRewriteGainBucket(metrics retrievalapp.SearchMetrics, finalCount int, resultStatus model.RetrieveResultStatus) string {
-	if !metrics.RewriteApplied {
-		return "not_applied"
-	}
-	switch resultStatus {
-	case model.RetrieveResultStatusError, model.RetrieveResultStatusTimeout:
-		return "error"
-	case model.RetrieveResultStatusFilteredOut:
-		if strings.EqualFold(metrics.EvidenceGateResult, retrievalapp.EvidenceGateResultRefused) {
-			return "risk_refusal"
-		}
-		return "risk_filtered"
-	}
-	if finalCount <= 0 {
-		return "risk_no_result"
-	}
-	if metrics.ModelRewriteApplied {
-		return "model_gain_candidate"
-	}
-	if metrics.RouteRewriteDense != "" || metrics.RouteRewriteSparse != "" {
-		return "route_gain_candidate"
-	}
-	return "gain_candidate"
 }
 
 func buildRetrieveDebugTrace(
@@ -2398,21 +2364,6 @@ func getBoolMetadata(metadata map[string]interface{}, key string) bool {
 	}
 }
 
-func buildCitationCheckResponse(metrics retrievalapp.SearchMetrics) *citationCheckResponse {
-	if metrics.CitationCheckVersion == "" && metrics.CitationCheckLatencyMs == 0 && metrics.CitationCheckError == "" && metrics.UnsupportedClaimCount == 0 {
-		return nil
-	}
-	return &citationCheckResponse{
-		Supported:             metrics.CitationSupported,
-		SupportScore:          metrics.CitationSupportScore,
-		UnsupportedClaims:     append([]string(nil), metrics.UnsupportedClaims...),
-		UnsupportedClaimCount: metrics.UnsupportedClaimCount,
-		Version:               metrics.CitationCheckVersion,
-		LatencyMs:             metrics.CitationCheckLatencyMs,
-		Error:                 metrics.CitationCheckError,
-	}
-}
-
 func getStringMetadata(metadata map[string]interface{}, key string) string {
 	if metadata == nil {
 		return ""
@@ -2732,23 +2683,55 @@ func formatKBIDs(ids []uint64) string {
 	return strings.Join(parts, ",")
 }
 
-func annotateRetrieveDocs(docs []*schema.Document, collection, retrieverVersion string, useHybrid bool) {
-	for _, doc := range docs {
-		if doc == nil {
-			continue
-		}
-		if doc.MetaData == nil {
-			doc.MetaData = make(map[string]interface{})
-		}
-		doc.MetaData["collection"] = firstNonEmptyString(getStringMetadata(doc.MetaData, "collection"), collection)
-		doc.MetaData["retriever_version"] = firstNonEmptyString(getStringMetadata(doc.MetaData, "retriever_version"), retrieverVersion)
-		if getStringMetadata(doc.MetaData, "route") == "" {
-			if useHybrid {
-				doc.MetaData["route"] = "hybrid"
-			} else {
-				doc.MetaData["route"] = "dense"
-			}
-		}
+// buildDebugTraceLogInput 从 KBRetrieveLog 提取调试追踪所需的日志字段。
+// 避免 application 层直接依赖 model.KBRetrieveLog（GORM 模型）。
+func buildDebugTraceLogInput(logEntry *model.KBRetrieveLog) retrievalapp.DebugTraceLogInput {
+	if logEntry == nil {
+		return retrievalapp.DebugTraceLogInput{}
+	}
+	return retrievalapp.DebugTraceLogInput{
+		RequestID:               logEntry.RequestID,
+		FusionStrategy:          logEntry.FusionStrategy,
+		RRFK:                    logEntry.RRFK,
+		KBIDs:                   logEntry.KBIDs,
+		Query:                   logEntry.Query,
+		Rewrite:                 logEntry.Rewrite,
+		FinalQuery:              logEntry.FinalQuery,
+		RewriteStrategy:         logEntry.RewriteStrategy,
+		RewriteGainBucket:       logEntry.RewriteGainBucket,
+		TopKDecisionReason:      logEntry.TopKDecisionReason,
+		RefusalReason:           logEntry.RefusalReason,
+		SemanticCacheSimilarity: logEntry.SemanticCacheSimilarity,
+		SemanticCacheLookupMs:   logEntry.SemanticCacheLookupMs,
+		SemanticCacheReason:     logEntry.SemanticCacheReason,
+		SemanticCacheEntryID:    logEntry.SemanticCacheEntryID,
+		SemanticCacheHit:        logEntry.SemanticCacheHit,
+		SemanticCacheEnabled:    logEntry.SemanticCacheEnabled,
+		EmbeddingCacheEnabled:   logEntry.EmbeddingCacheEnabled,
+		EmbeddingCacheHit:       logEntry.EmbeddingCacheHit,
+		EmbeddingCacheLookupMs:  logEntry.EmbeddingCacheLookupMs,
+		EmbeddingCacheReason:    logEntry.EmbeddingCacheReason,
+		ParentFillStrategy:      logEntry.ParentFillStrategy,
+		ParentFillCount:         logEntry.ParentFillCount,
+		ParentFillFallback:      logEntry.ParentFillFallback,
+		ParentFillTokens:        logEntry.ParentFillTokens,
+		CreatedAt:               logEntry.CreatedAt,
+		EvidenceGateResult:      logEntry.EvidenceGateResult,
+		EvidenceGateError:       logEntry.EvidenceGateError,
+		CitationCheckVersion:    logEntry.CitationCheckVersion,
+		CitationCheckLatencyMs:  logEntry.CitationCheckLatencyMs,
+		CitationCheckError:      logEntry.CitationCheckError,
+		UnsupportedClaimCount:   logEntry.UnsupportedClaimCount,
+	}
+}
+
+// buildDebugTraceThresholds 从全局配置构建调试追踪阈值。
+func buildDebugTraceThresholds() retrievalapp.DebugTraceThresholds {
+	return retrievalapp.DebugTraceThresholds{
+		MinRerankScore:             config.Global.RAG.Phase3.EvidenceMinRerankScore,
+		MinDensity:                 config.Global.RAG.Phase3.EvidenceMinDensity,
+		MinCitationCoverage:        config.Global.RAG.Phase3.EvidenceMinCitationCoverage,
+		SemanticCacheSimilarityThreshold: config.Global.RAG.SemanticCache.SimilarityThreshold,
 	}
 }
 
@@ -3282,49 +3265,52 @@ func GetRetrieveDebugView(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	trace, err := decodeRetrievalDebugTraceResponse(logEntry.DebugTrace)
+	trace, err := retrievalapp.DecodeDebugTraceResponse(logEntry.DebugTrace)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewInternalError("failed to decode retrieve debug trace", err))
 		return
 	}
 	if trace == nil {
-		fallback := buildRetrievalDebugTraceResponse(logEntry, retrievalapp.SearchMetrics{
-			OriginalQuery:          logEntry.Query,
-			RewriteQuery:           logEntry.Rewrite,
-			FinalQuery:             logEntry.FinalQuery,
-			RewriteStrategy:        logEntry.RewriteStrategy,
-			RewriteApplied:         logEntry.RewriteApplied,
-			ParentChildEnabled:     logEntry.ParentChildEnabled,
-			ParentFillStrategy:     logEntry.ParentFillStrategy,
-			ParentFillCount:        logEntry.ParentFillCount,
-			ParentFillFallback:     logEntry.ParentFillFallback,
-			ParentFillTokens:       logEntry.ParentFillTokens,
-			TopKDecisionReason:     logEntry.TopKDecisionReason,
-			EvidenceGateResult:     logEntry.EvidenceGateResult,
-			RefusalReason:          logEntry.RefusalReason,
-			CitationSupported:      logEntry.CitationSupported,
-			CitationSupportScore:   logEntry.CitationSupportScore,
-			UnsupportedClaimCount:  logEntry.UnsupportedClaimCount,
-			CitationCheckVersion:   logEntry.CitationCheckVersion,
-			CitationCheckLatencyMs: logEntry.CitationCheckLatencyMs,
-			EvidenceGateError:      logEntry.EvidenceGateError,
-			CitationCheckError:     logEntry.CitationCheckError,
-			CandidateTopK:          logEntry.CandidateTopK,
-			FinalTopK:              logEntry.FinalTopK,
-			TokenBudget:            logEntry.TokenBudget,
-			TruncateReason:         logEntry.TruncateReason,
-			DenseHits:              logEntry.DenseHits,
-			SparseHits:             logEntry.SparseHits,
-			DenseParticipation:     logEntry.DenseParticipation,
-			SparseParticipation:    logEntry.SparseParticipation,
-			PrimaryDenseCount:      logEntry.PrimaryDenseCount,
-			PrimarySparseCount:     logEntry.PrimarySparseCount,
-			DualRouteFinalCount:    logEntry.DualRouteFinalCount,
-			DenseContribution:      logEntry.DenseContribution,
-			SparseContribution:     logEntry.SparseContribution,
-			SparseCandidateBefore:  logEntry.SparseCandidateBefore,
-			SparseCandidateAfter:   logEntry.SparseCandidateAfter,
-		}, nil, nil)
+		fallback := retrievalapp.BuildDebugTraceResponse(
+			buildDebugTraceLogInput(logEntry),
+			retrievalapp.SearchMetrics{
+				OriginalQuery:          logEntry.Query,
+				RewriteQuery:           logEntry.Rewrite,
+				FinalQuery:             logEntry.FinalQuery,
+				RewriteStrategy:        logEntry.RewriteStrategy,
+				RewriteApplied:         logEntry.RewriteApplied,
+				ParentChildEnabled:     logEntry.ParentChildEnabled,
+				ParentFillStrategy:     logEntry.ParentFillStrategy,
+				ParentFillCount:        logEntry.ParentFillCount,
+				ParentFillFallback:     logEntry.ParentFillFallback,
+				ParentFillTokens:       logEntry.ParentFillTokens,
+				TopKDecisionReason:     logEntry.TopKDecisionReason,
+				EvidenceGateResult:     logEntry.EvidenceGateResult,
+				RefusalReason:          logEntry.RefusalReason,
+				CitationSupported:      logEntry.CitationSupported,
+				CitationSupportScore:   logEntry.CitationSupportScore,
+				UnsupportedClaimCount:  logEntry.UnsupportedClaimCount,
+				CitationCheckVersion:   logEntry.CitationCheckVersion,
+				CitationCheckLatencyMs: logEntry.CitationCheckLatencyMs,
+				EvidenceGateError:      logEntry.EvidenceGateError,
+				CitationCheckError:     logEntry.CitationCheckError,
+				CandidateTopK:          logEntry.CandidateTopK,
+				FinalTopK:              logEntry.FinalTopK,
+				TokenBudget:            logEntry.TokenBudget,
+				TruncateReason:         logEntry.TruncateReason,
+				DenseHits:              logEntry.DenseHits,
+				SparseHits:             logEntry.SparseHits,
+				DenseParticipation:     logEntry.DenseParticipation,
+				SparseParticipation:    logEntry.SparseParticipation,
+				PrimaryDenseCount:      logEntry.PrimaryDenseCount,
+				PrimarySparseCount:     logEntry.PrimarySparseCount,
+				DualRouteFinalCount:    logEntry.DualRouteFinalCount,
+				DenseContribution:      logEntry.DenseContribution,
+				SparseContribution:     logEntry.SparseContribution,
+				SparseCandidateBefore:  logEntry.SparseCandidateBefore,
+				SparseCandidateAfter:   logEntry.SparseCandidateAfter,
+			}, nil, nil, buildDebugTraceThresholds(),
+		)
 		trace = &fallback
 	}
 	if trace.RequestID == "" {

@@ -35,7 +35,7 @@ func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
 	}
 
 	refused := base
-	refused.Response.Refusal = &refusalPayload{Reason: "No-Retrieval-Hit"}
+	refused.Response.Refusal = &retrievalapp.RefusalPayload{Reason: "No-Retrieval-Hit"}
 	if reason := shouldSemanticCacheBackfill(refused); reason != "evidence_refusal" {
 		t.Fatalf("refusal reason = %q, want evidence_refusal", reason)
 	}
