@@ -17,7 +17,6 @@ import (
 	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/phase3admin"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -99,7 +98,7 @@ func GetStrategyImpact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	flagKey, versionID, err := resolveStrategySelection(c)
+	flagKey, versionID, err := resolveStrategySelection(ctx, c)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, err)
 		return
@@ -245,7 +244,7 @@ func GetStrategyGates(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	flagKey, versionID, err := resolveStrategySelection(c)
+	flagKey, versionID, err := resolveStrategySelection(ctx, c)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, err)
 		return
@@ -264,7 +263,13 @@ func GetStrategyGates(ctx context.Context, c *app.RequestContext) {
 	}
 
 	if versionID != "" {
-		if record, ok := phase3admin.GetVersion(&config.Global, versionID); ok && strings.TrimSpace(record.GateStatus) != "" {
+		svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+		record, ok, err := svc.GetVersion(ctx, versionID)
+		if err != nil {
+			response.ErrorFromErr(ctx, c, err)
+			return
+		}
+		if ok && strings.TrimSpace(record.GateStatus) != "" {
 			resp.GateStatus = strings.TrimSpace(record.GateStatus)
 		}
 	}
@@ -331,7 +336,7 @@ func ListStrategyOperations(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-func resolveStrategySelection(c *app.RequestContext) (string, string, error) {
+func resolveStrategySelection(ctx context.Context, c *app.RequestContext) (string, string, error) {
 	flagKey := strings.TrimSpace(string(c.Query("flag_key")))
 	versionID := strings.TrimSpace(string(c.Query("version")))
 
@@ -342,7 +347,11 @@ func resolveStrategySelection(c *app.RequestContext) (string, string, error) {
 		return flagKey, versionID, nil
 	}
 
-	record, ok := phase3admin.GetVersion(&config.Global, versionID)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	record, ok, err := svc.GetVersion(ctx, versionID)
+	if err != nil {
+		return "", "", err
+	}
 	if !ok {
 		return "", "", myerrors.NewNotFoundError("strategy version")
 	}

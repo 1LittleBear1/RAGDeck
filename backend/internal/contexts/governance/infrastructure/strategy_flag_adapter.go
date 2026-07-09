@@ -5,11 +5,10 @@ import (
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/governance/domain"
-	"interview-agents/internal/rag/phase3admin"
 )
 
-// StrategyFlagAdapter 策略标志端口适配器，包装遗留 phase3admin 包。
-// config mutation 和 Milvus reconfigure 由 phase3admin 内部处理，不暴露给 domain。
+// StrategyFlagAdapter 策略标志端口适配器，包装本包内的策略标志状态管理实现。
+// config mutation 和 Milvus reconfigure 由 store 内部处理，不暴露给 domain。
 type StrategyFlagAdapter struct {
 	cfg *config.Config
 }
@@ -22,7 +21,7 @@ func NewStrategyFlagAdapter(cfg *config.Config) *StrategyFlagAdapter {
 
 // ListFlags 列出所有策略标志状态。
 func (a *StrategyFlagAdapter) ListFlags(ctx context.Context) ([]domain.FlagState, error) {
-	states := phase3admin.ListFlags(a.cfg)
+	states := ListFlags(a.cfg)
 	result := make([]domain.FlagState, 0, len(states))
 	for _, s := range states {
 		result = append(result, toDomainFlagState(s))
@@ -30,10 +29,10 @@ func (a *StrategyFlagAdapter) ListFlags(ctx context.Context) ([]domain.FlagState
 	return result, nil
 }
 
-// UpdateFlag 更新策略标志，委托给 phase3admin.UpdateFlag。
-// config mutation 和 Milvus reconfigure 在 phase3admin 内部完成。
+// UpdateFlag 更新策略标志，委托给本包 UpdateFlag。
+// config mutation 和 Milvus reconfigure 在 store 内部完成。
 func (a *StrategyFlagAdapter) UpdateFlag(ctx context.Context, req domain.UpdateFlagRequest) (domain.FlagState, error) {
-	state, err := phase3admin.UpdateFlag(ctx, a.cfg, req.FlagKey, req.Enabled, req.Status, req.RolloutPercentage, req.Reason, req.OperatorID)
+	state, err := UpdateFlag(ctx, a.cfg, req.FlagKey, req.Enabled, req.Status, req.RolloutPercentage, req.Reason, req.OperatorID)
 	if err != nil {
 		return domain.FlagState{}, err
 	}
@@ -42,7 +41,7 @@ func (a *StrategyFlagAdapter) UpdateFlag(ctx context.Context, req domain.UpdateF
 
 // ListVersions 列出策略版本记录。
 func (a *StrategyFlagAdapter) ListVersions(ctx context.Context, flagKey string) ([]domain.VersionRecord, error) {
-	records := phase3admin.ListVersions(a.cfg, flagKey)
+	records := ListVersions(a.cfg, flagKey)
 	result := make([]domain.VersionRecord, 0, len(records))
 	for _, r := range records {
 		result = append(result, toDomainVersionRecord(r))
@@ -52,17 +51,17 @@ func (a *StrategyFlagAdapter) ListVersions(ctx context.Context, flagKey string) 
 
 // GetVersion 获取指定策略版本记录。
 func (a *StrategyFlagAdapter) GetVersion(ctx context.Context, versionID string) (domain.VersionRecord, bool, error) {
-	record, ok := phase3admin.GetVersion(a.cfg, versionID)
+	record, ok := GetVersion(a.cfg, versionID)
 	if !ok {
 		return domain.VersionRecord{}, false, nil
 	}
 	return toDomainVersionRecord(record), true, nil
 }
 
-// Rollback 执行策略回滚，委托给 phase3admin.Rollback。
-// rollback reconfigure 失败时 phase3admin 会恢复 config 快照，不污染状态。
+// Rollback 执行策略回滚，委托给本包 Rollback。
+// rollback reconfigure 失败时 store 会恢复 config 快照，不污染状态。
 func (a *StrategyFlagAdapter) Rollback(ctx context.Context, req domain.RollbackRequest) (domain.RollbackResult, error) {
-	result, err := phase3admin.Rollback(ctx, a.cfg, req.TargetVersion, req.FlagKeys, req.Reason, req.OperatorID)
+	result, err := Rollback(ctx, a.cfg, req.TargetVersion, req.FlagKeys, req.Reason, req.OperatorID)
 	if err != nil {
 		return domain.RollbackResult{}, err
 	}
@@ -71,7 +70,7 @@ func (a *StrategyFlagAdapter) Rollback(ctx context.Context, req domain.RollbackR
 
 // ListOperations 列出策略操作记录。
 func (a *StrategyFlagAdapter) ListOperations(ctx context.Context, flagKey string) ([]domain.OperationRecord, error) {
-	records := phase3admin.ListOperations(a.cfg, flagKey)
+	records := ListOperations(a.cfg, flagKey)
 	result := make([]domain.OperationRecord, 0, len(records))
 	for _, r := range records {
 		result = append(result, toDomainOperationRecord(r))
@@ -79,7 +78,7 @@ func (a *StrategyFlagAdapter) ListOperations(ctx context.Context, flagKey string
 	return result, nil
 }
 
-func toDomainFlagState(s phase3admin.FlagState) domain.FlagState {
+func toDomainFlagState(s strategyFlagState) domain.FlagState {
 	return domain.FlagState{
 		FlagKey:           s.FlagKey,
 		Label:             s.Label,
@@ -92,7 +91,7 @@ func toDomainFlagState(s phase3admin.FlagState) domain.FlagState {
 	}
 }
 
-func toDomainVersionRecord(r phase3admin.VersionRecord) domain.VersionRecord {
+func toDomainVersionRecord(r strategyVersionRecord) domain.VersionRecord {
 	return domain.VersionRecord{
 		VersionID:         r.VersionID,
 		FlagKey:           r.FlagKey,
@@ -106,7 +105,7 @@ func toDomainVersionRecord(r phase3admin.VersionRecord) domain.VersionRecord {
 	}
 }
 
-func toDomainOperationRecord(r phase3admin.OperationRecord) domain.OperationRecord {
+func toDomainOperationRecord(r strategyOperationRecord) domain.OperationRecord {
 	return domain.OperationRecord{
 		ID:                    r.ID,
 		OperatorID:            r.OperatorID,
@@ -121,7 +120,7 @@ func toDomainOperationRecord(r phase3admin.OperationRecord) domain.OperationReco
 	}
 }
 
-func toDomainRollbackResult(r phase3admin.RollbackResult) domain.RollbackResult {
+func toDomainRollbackResult(r strategyRollbackResult) domain.RollbackResult {
 	changed := make([]domain.FlagState, 0, len(r.ChangedFlags))
 	for _, s := range r.ChangedFlags {
 		changed = append(changed, toDomainFlagState(s))
