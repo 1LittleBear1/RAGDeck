@@ -34,7 +34,6 @@ import (
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
 	"interview-agents/internal/observability/metrics"
-	"interview-agents/internal/rag/experiment"
 	"interview-agents/internal/rag/release"
 	"interview-agents/internal/ragqueue"
 	"interview-agents/internal/repository"
@@ -922,7 +921,8 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		response.Success(ctx, c, retrieveResponse{RequestID: requestID, Items: []retrieveItem{}})
 		return
 	}
-	experimentDecision := experiment.Decide(&config.Global, userID, middleware.GetUserRole(c), kbIDs, req.Query, requestID, topK)
+	experimentAdapter := retrievalapp.NewExperimentAdapter()
+	experimentDecision := experimentAdapter.Decide(ctx, &config.Global, userID, middleware.GetUserRole(c), kbIDs, req.Query, requestID, topK)
 	queryType := firstNonEmptyString(experimentDecision.Override.QueryType, "general")
 	semanticCacheStrategyVersion := resolveSemanticCacheStrategyVersion(experimentDecision, releaseDecision)
 
@@ -1180,9 +1180,9 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	searchResult.Metrics.QueryType = queryType
 	searchResult.Metrics.ExperimentID = experimentDecision.ExperimentID
 	switch experimentDecision.Group {
-	case experiment.GroupCandidate, experiment.GroupShadow:
+	case retrievalapp.ExperimentGroupCandidate, retrievalapp.ExperimentGroupShadow:
 		searchResult.Metrics.StrategyVersion = firstNonEmptyString(experimentDecision.CandidateVersion, searchResult.Metrics.StrategyVersion)
-	case experiment.GroupBaseline:
+	case retrievalapp.ExperimentGroupBaseline:
 		searchResult.Metrics.StrategyVersion = firstNonEmptyString(experimentDecision.BaselineVersion, searchResult.Metrics.StrategyVersion)
 	}
 	searchResult.Metrics.ReleaseID = firstNonEmptyString(experimentDecision.ExperimentID, searchResult.Metrics.ReleaseID)

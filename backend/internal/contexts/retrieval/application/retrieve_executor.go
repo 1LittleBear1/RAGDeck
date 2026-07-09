@@ -9,7 +9,6 @@ import (
 	"interview-agents/internal/contexts/retrieval/infrastructure"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/retrieval"
-	"interview-agents/internal/rag/experiment"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -30,7 +29,7 @@ type ExecuteSearchParams struct {
 	UseHybrid          bool
 	Targets            []RetrieveTargetSpec
 	Collection         string
-	ExperimentDecision experiment.Decision
+	ExperimentDecision ExperimentDecision
 }
 
 // RetrieveExecutor orchestrates the actual retrieval search across KB targets.

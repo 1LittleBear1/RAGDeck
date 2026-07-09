@@ -7,7 +7,7 @@ import (
 	"interview-agents/internal/config"
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 )
 
 func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
@@ -26,7 +26,7 @@ func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
 		KBIDs:              []uint64{1},
 		QueryType:          "general",
 		StrategyVersion:    "phase1",
-		ExperimentDecision: experiment.Decision{Group: experiment.GroupBaseline},
+		ExperimentDecision: retrievalapp.ExperimentDecision{Group: retrievalapp.ExperimentGroupBaseline},
 		ResultStatus:       model.RetrieveResultStatusSuccess,
 		Response: retrieveResponse{
 			Items: []retrieveItem{
@@ -75,7 +75,7 @@ func TestBackfillSemanticCacheWritesEntry(t *testing.T) {
 		KBIDs:              []uint64{3, 1},
 		QueryType:          "general",
 		StrategyVersion:    "phase1",
-		ExperimentDecision: experiment.Decision{Group: experiment.GroupBaseline},
+		ExperimentDecision: retrievalapp.ExperimentDecision{Group: retrievalapp.ExperimentGroupBaseline},
 		RetrieverVersion:   "phase1-dense-v1",
 		ResultStatus:       model.RetrieveResultStatusSuccess,
 		Response: retrieveResponse{

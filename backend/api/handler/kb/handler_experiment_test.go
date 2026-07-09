@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/rag/experiment"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -85,8 +86,9 @@ func TestExperimentDecideTopKCandidate(t *testing.T) {
 		t.Fatalf("save experiment failed: %v", err)
 	}
 
-	decision := experiment.Decide(&config.Global, 12, "user", []uint64{1}, "how does topk work", "req-topk", 5)
-	if !decision.Matched || decision.Group != experiment.GroupCandidate {
+	adapter := retrievalapp.NewExperimentAdapter()
+	decision := adapter.Decide(context.Background(), &config.Global, 12, "user", []uint64{1}, "how does topk work", "req-topk", 5)
+	if !decision.Matched || decision.Group != retrievalapp.ExperimentGroupCandidate {
 		t.Fatalf("unexpected decision: %+v", decision)
 	}
 	if decision.Override.CandidateTopK != 11 {
