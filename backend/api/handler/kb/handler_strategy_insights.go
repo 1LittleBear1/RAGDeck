@@ -12,11 +12,11 @@ import (
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/evaluation/domain"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/phase3"
 	"interview-agents/internal/rag/phase3admin"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -298,7 +298,7 @@ func ListStrategyOperations(ctx context.Context, c *app.RequestContext) {
 
 	page, pageSize := getPagination(c)
 	flagKey := strings.TrimSpace(string(c.Query("flag_key")))
-	if flagKey != "" && !phase3.IsManagedFeatureFlag(flagKey) {
+	if flagKey != "" && !govdomain.IsManagedFeatureFlag(flagKey) {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError("unsupported flag_key: "+flagKey))
 		return
 	}
@@ -335,7 +335,7 @@ func resolveStrategySelection(c *app.RequestContext) (string, string, error) {
 	flagKey := strings.TrimSpace(string(c.Query("flag_key")))
 	versionID := strings.TrimSpace(string(c.Query("version")))
 
-	if flagKey != "" && !phase3.IsManagedFeatureFlag(flagKey) {
+	if flagKey != "" && !govdomain.IsManagedFeatureFlag(flagKey) {
 		return "", "", myerrors.NewValidationError("unsupported flag_key: " + flagKey)
 	}
 	if versionID == "" {
@@ -448,19 +448,19 @@ func strategyProfileChangesFlag(baseline, candidate domain.StrategyProfile, flag
 
 func strategyProfileFlagEnabled(profile domain.StrategyProfile, flagKey string) bool {
 	switch flagKey {
-	case phase3.FlagParentChildRetrieval:
+	case govdomain.FlagParentChildRetrieval:
 		return profile.EnableParentChildRetrieval
-	case phase3.FlagStrategicTopK:
+	case govdomain.FlagStrategicTopK:
 		return profile.EnableStrategicTopK
-	case phase3.FlagEvidenceRefusal:
+	case govdomain.FlagEvidenceRefusal:
 		return profile.EnableEvidenceRefusal
-	case phase3.FlagCitationConsistency:
+	case govdomain.FlagCitationConsistency:
 		return profile.EnableCitationConsistency
-	case phase3.FlagDomainTerms:
+	case govdomain.FlagDomainTerms:
 		return profile.EnableDomainTerms
-	case phase3.FlagRouteSpecificRewrite:
+	case govdomain.FlagRouteSpecificRewrite:
 		return profile.EnableRouteSpecificRewrite
-	case phase3.FlagModelAssistedRewrite:
+	case govdomain.FlagModelAssistedRewrite:
 		return profile.EnableModelAssistedRewrite
 	default:
 		return false
@@ -495,21 +495,21 @@ func strategyCandidateLog(flagKey string, logEntry *model.KBRetrieveLog) bool {
 	rewriteStrategy := strings.ToLower(strings.TrimSpace(logEntry.RewriteStrategy))
 	rewriteBucket := strings.ToLower(strings.TrimSpace(logEntry.RewriteGainBucket))
 	switch flagKey {
-	case phase3.FlagParentChildRetrieval:
+	case govdomain.FlagParentChildRetrieval:
 		return logEntry.ParentChildEnabled
-	case phase3.FlagStrategicTopK:
+	case govdomain.FlagStrategicTopK:
 		return strings.Contains(strings.ToLower(logEntry.TopKDecisionReason), "strategic") ||
 			strings.Contains(strings.ToLower(logEntry.Strategy), "phase3")
-	case phase3.FlagEvidenceRefusal:
+	case govdomain.FlagEvidenceRefusal:
 		return strings.TrimSpace(logEntry.EvidenceGateResult) != "" &&
 			!strings.EqualFold(strings.TrimSpace(logEntry.EvidenceGateResult), "disabled")
-	case phase3.FlagCitationConsistency:
+	case govdomain.FlagCitationConsistency:
 		return strings.TrimSpace(logEntry.CitationCheckVersion) != ""
-	case phase3.FlagDomainTerms:
+	case govdomain.FlagDomainTerms:
 		return strings.Contains(rewriteStrategy, "domain_terms")
-	case phase3.FlagRouteSpecificRewrite:
+	case govdomain.FlagRouteSpecificRewrite:
 		return strings.Contains(rewriteStrategy, "route_specific")
-	case phase3.FlagModelAssistedRewrite:
+	case govdomain.FlagModelAssistedRewrite:
 		return strings.Contains(rewriteStrategy, "model_assisted_shadow") ||
 			strings.Contains(rewriteBucket, "model_gain_candidate")
 	default:

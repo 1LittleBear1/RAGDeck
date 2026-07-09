@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	"interview-agents/internal/milvus"
-	"interview-agents/internal/rag/phase3"
 )
 
 type FlagState struct {
@@ -79,31 +79,31 @@ var (
 	reconfigureManager = milvus.ReconfigureGlobalManager
 
 	flagLabels = map[string]string{
-		phase3.FlagParentChildRetrieval: "Parent Child Retrieval",
-		phase3.FlagStrategicTopK:        "Strategic TopK",
-		phase3.FlagEvidenceRefusal:      "Evidence Refusal",
-		phase3.FlagCitationConsistency:  "Citation Consistency",
-		phase3.FlagDomainTerms:          "Domain Terms",
-		phase3.FlagRouteSpecificRewrite: "Route Specific Rewrite",
-		phase3.FlagModelAssistedRewrite: "Model Assisted Rewrite",
+		govdomain.FlagParentChildRetrieval: "Parent Child Retrieval",
+		govdomain.FlagStrategicTopK:        "Strategic TopK",
+		govdomain.FlagEvidenceRefusal:      "Evidence Refusal",
+		govdomain.FlagCitationConsistency:  "Citation Consistency",
+		govdomain.FlagDomainTerms:          "Domain Terms",
+		govdomain.FlagRouteSpecificRewrite: "Route Specific Rewrite",
+		govdomain.FlagModelAssistedRewrite: "Model Assisted Rewrite",
 	}
 	flagRiskLevels = map[string]string{
-		phase3.FlagParentChildRetrieval: "medium",
-		phase3.FlagStrategicTopK:        "medium",
-		phase3.FlagEvidenceRefusal:      "medium",
-		phase3.FlagCitationConsistency:  "medium",
-		phase3.FlagDomainTerms:          "low",
-		phase3.FlagRouteSpecificRewrite: "medium",
-		phase3.FlagModelAssistedRewrite: "high",
+		govdomain.FlagParentChildRetrieval: "medium",
+		govdomain.FlagStrategicTopK:        "medium",
+		govdomain.FlagEvidenceRefusal:      "medium",
+		govdomain.FlagCitationConsistency:  "medium",
+		govdomain.FlagDomainTerms:          "low",
+		govdomain.FlagRouteSpecificRewrite: "medium",
+		govdomain.FlagModelAssistedRewrite: "high",
 	}
 	flagVersions = map[string]string{
-		phase3.FlagParentChildRetrieval: "p3-parent-child-v1",
-		phase3.FlagStrategicTopK:        "p3-strategic-topk-v1",
-		phase3.FlagEvidenceRefusal:      "p3-evidence-refusal-v1",
-		phase3.FlagCitationConsistency:  "p3-citation-consistency-v1",
-		phase3.FlagDomainTerms:          "p3-domain-terms-v1",
-		phase3.FlagRouteSpecificRewrite: "p3-route-specific-rewrite-v1",
-		phase3.FlagModelAssistedRewrite: "p3-model-assisted-rewrite-v1",
+		govdomain.FlagParentChildRetrieval: "p3-parent-child-v1",
+		govdomain.FlagStrategicTopK:        "p3-strategic-topk-v1",
+		govdomain.FlagEvidenceRefusal:      "p3-evidence-refusal-v1",
+		govdomain.FlagCitationConsistency:  "p3-citation-consistency-v1",
+		govdomain.FlagDomainTerms:          "p3-domain-terms-v1",
+		govdomain.FlagRouteSpecificRewrite: "p3-route-specific-rewrite-v1",
+		govdomain.FlagModelAssistedRewrite: "p3-model-assisted-rewrite-v1",
 	}
 )
 
@@ -113,7 +113,7 @@ func ListFlags(cfg *config.Config) []FlagState {
 
 	ensureStateLocked(cfg)
 	items := make([]FlagState, 0, len(flagStates))
-	for _, flagKey := range phase3.ManagedFeatureFlags() {
+	for _, flagKey := range govdomain.ManagedFeatureFlags() {
 		items = append(items, flagStates[flagKey])
 	}
 	return items
@@ -124,7 +124,7 @@ func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled
 	defer stateMu.Unlock()
 
 	ensureStateLocked(cfg)
-	if !phase3.IsManagedFeatureFlag(flagKey) {
+	if !govdomain.IsManagedFeatureFlag(flagKey) {
 		return FlagState{}, fmt.Errorf("unsupported flag_key: %s", flagKey)
 	}
 	if strings.TrimSpace(reason) == "" {
@@ -133,14 +133,14 @@ func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled
 	if rolloutPercentage < 0 || rolloutPercentage > 100 {
 		return FlagState{}, fmt.Errorf("rollout_percentage must be between 0 and 100")
 	}
-	if !phase3.IsStrategyStatus(status) {
+	if !govdomain.IsStrategyStatus(status) {
 		return FlagState{}, fmt.Errorf("unsupported status: %s", status)
 	}
 
 	current := flagStates[flagKey]
 	fromStatus := current.Status
 	fromRollout := current.RolloutPercentage
-	if isHighRiskFlag(flagKey) && !current.Enabled && enabled && status != phase3.StatusShadow && status != phase3.StatusCanary {
+	if isHighRiskFlag(flagKey) && !current.Enabled && enabled && status != govdomain.FlagStatusShadow && status != govdomain.FlagStatusCanary {
 		return FlagState{}, fmt.Errorf("high-risk flag %s must be enabled through shadow or canary first", flagKey)
 	}
 
@@ -171,7 +171,7 @@ func ListVersions(cfg *config.Config, flagKey string) []VersionRecord {
 	ensureStateLocked(cfg)
 	if flagKey == "" {
 		records := make([]VersionRecord, 0)
-		for _, managedFlag := range phase3.ManagedFeatureFlags() {
+		for _, managedFlag := range govdomain.ManagedFeatureFlags() {
 			records = append(records, versionRecords[managedFlag]...)
 		}
 		sort.SliceStable(records, func(i, j int) bool {
@@ -284,7 +284,7 @@ func ensureStateLocked(cfg *config.Config) {
 	}
 
 	now := time.Now().UTC()
-	for _, flagKey := range phase3.ManagedFeatureFlags() {
+	for _, flagKey := range govdomain.ManagedFeatureFlags() {
 		enabled, _ := cfg.RAG.FeatureFlags.GetPhase3StrategyFlag(flagKey)
 		state := FlagState{
 			FlagKey:           flagKey,
@@ -312,7 +312,7 @@ func ensureStateLocked(cfg *config.Config) {
 }
 
 func buildRollbackChangesLocked(targetVersion string, flagKeys []string) ([]pendingRollbackChange, error) {
-	if targetVersion == phase3.StrategyTargetPhase2Baseline {
+	if targetVersion == govdomain.StrategyTargetPhase2Baseline {
 		targets, err := resolveRollbackTargets(flagKeys)
 		if err != nil {
 			return nil, err
@@ -322,7 +322,7 @@ func buildRollbackChangesLocked(targetVersion string, flagKeys []string) ([]pend
 			current := flagStates[flagKey]
 			next := current
 			next.Enabled = false
-			next.Status = phase3.StatusDisabled
+			next.Status = govdomain.FlagStatusDisabled
 			next.RolloutPercentage = 0
 			changes = append(changes, pendingRollbackChange{
 				Previous: current,
@@ -373,7 +373,7 @@ func stateFromVersionRecord(current FlagState, record VersionRecord) (FlagState,
 		return FlagState{}, fmt.Errorf("strategy version %s missing enabled metadata", record.VersionID)
 	}
 	status, ok := stringMetadata(metadata, "status")
-	if !ok || !phase3.IsStrategyStatus(status) {
+	if !ok || !govdomain.IsStrategyStatus(status) {
 		return FlagState{}, fmt.Errorf("strategy version %s missing valid status metadata", record.VersionID)
 	}
 	rolloutPercentage, ok := intMetadata(metadata, "rollout_percentage")
@@ -434,19 +434,19 @@ func recordOperationLocked(operation, flagKey, fromStatus, toStatus string, from
 
 func resolveRollbackTargets(flagKeys []string) ([]string, error) {
 	if len(flagKeys) == 0 {
-		return phase3.RollbackOrder(), nil
+		return govdomain.RollbackOrder(), nil
 	}
 
 	targets := make([]string, 0, len(flagKeys))
 	allowed := make(map[string]struct{}, len(flagKeys))
 	for _, flagKey := range flagKeys {
 		trimmed := strings.TrimSpace(flagKey)
-		if !phase3.IsManagedFeatureFlag(trimmed) {
+		if !govdomain.IsManagedFeatureFlag(trimmed) {
 			return nil, fmt.Errorf("unsupported flag_key: %s", trimmed)
 		}
 		allowed[trimmed] = struct{}{}
 	}
-	for _, flagKey := range phase3.RollbackOrder() {
+	for _, flagKey := range govdomain.RollbackOrder() {
 		if _, ok := allowed[flagKey]; ok {
 			targets = append(targets, flagKey)
 		}
@@ -458,11 +458,11 @@ func applyRolloutSideEffects(cfg *config.Config, flagKey, status string, rollout
 	if cfg == nil {
 		return
 	}
-	if flagKey == phase3.FlagModelAssistedRewrite {
+	if flagKey == govdomain.FlagModelAssistedRewrite {
 		switch status {
-		case phase3.StatusShadow, phase3.StatusCanary:
+		case govdomain.FlagStatusShadow, govdomain.FlagStatusCanary:
 			cfg.RAG.Phase3.ModelRewriteShadowRatio = float64(rolloutPercentage) / 100
-		case phase3.StatusEnabled:
+		case govdomain.FlagStatusEnabled:
 			cfg.RAG.Phase3.ModelRewriteShadowRatio = 1
 		default:
 			cfg.RAG.Phase3.ModelRewriteShadowRatio = 0
@@ -472,26 +472,26 @@ func applyRolloutSideEffects(cfg *config.Config, flagKey, status string, rollout
 
 func resolveStatus(flagKey string, enabled bool, cfg *config.Config) string {
 	if !enabled {
-		return phase3.StatusDisabled
+		return govdomain.FlagStatusDisabled
 	}
-	if flagKey == phase3.FlagModelAssistedRewrite && cfg != nil && cfg.RAG.Phase3.ModelRewriteShadowRatio > 0 && cfg.RAG.Phase3.ModelRewriteShadowRatio < 1 {
-		return phase3.StatusShadow
+	if flagKey == govdomain.FlagModelAssistedRewrite && cfg != nil && cfg.RAG.Phase3.ModelRewriteShadowRatio > 0 && cfg.RAG.Phase3.ModelRewriteShadowRatio < 1 {
+		return govdomain.FlagStatusShadow
 	}
-	return phase3.StatusEnabled
+	return govdomain.FlagStatusEnabled
 }
 
 func resolveRollout(flagKey string, enabled bool, cfg *config.Config) int {
 	if !enabled {
 		return 0
 	}
-	if flagKey == phase3.FlagModelAssistedRewrite && cfg != nil && cfg.RAG.Phase3.ModelRewriteShadowRatio > 0 && cfg.RAG.Phase3.ModelRewriteShadowRatio < 1 {
+	if flagKey == govdomain.FlagModelAssistedRewrite && cfg != nil && cfg.RAG.Phase3.ModelRewriteShadowRatio > 0 && cfg.RAG.Phase3.ModelRewriteShadowRatio < 1 {
 		return int(cfg.RAG.Phase3.ModelRewriteShadowRatio * 100)
 	}
 	return 100
 }
 
 func isHighRiskFlag(flagKey string) bool {
-	return flagKey == phase3.FlagModelAssistedRewrite
+	return flagKey == govdomain.FlagModelAssistedRewrite
 }
 
 func createdByLabel(operatorID uint) string {
