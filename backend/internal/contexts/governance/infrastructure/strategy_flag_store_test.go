@@ -1,4 +1,4 @@
-package phase3admin
+package infrastructure
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 
 func resetStateForTest() {
 	initialized = false
-	flagStates = map[string]FlagState{}
-	versionRecords = map[string][]VersionRecord{}
-	versionByID = map[string]VersionRecord{}
+	flagStates = map[string]strategyFlagState{}
+	versionRecords = map[string][]strategyVersionRecord{}
+	versionByID = map[string]strategyVersionRecord{}
 	operationRecords = nil
 	versionCounter = 0
 	operationCounter = 0

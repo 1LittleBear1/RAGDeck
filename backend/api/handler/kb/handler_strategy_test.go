@@ -8,7 +8,7 @@ import (
 
 	"interview-agents/internal/config"
 	govdomain "interview-agents/internal/contexts/governance/domain"
-	"interview-agents/internal/rag/phase3admin"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -27,7 +27,7 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 	var flagsPayload struct {
 		Code int `json:"code"`
 		Data struct {
-			Items []phase3admin.FlagState `json:"items"`
+			Items []govinterfaces.FlagStateDTO `json:"items"`
 		} `json:"data"`
 	}
 	decodeJSONResponse(t, flagsResp.Body(), &flagsPayload)
@@ -52,7 +52,7 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 	var versionsPayload struct {
 		Code int `json:"code"`
 		Data struct {
-			Items []phase3admin.VersionRecord `json:"items"`
+			Items []govinterfaces.VersionRecordDTO `json:"items"`
 			Total int                         `json:"total"`
 		} `json:"data"`
 	}
@@ -68,7 +68,7 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 	}
 	var versionDetailPayload struct {
 		Code int                       `json:"code"`
-		Data phase3admin.VersionRecord `json:"data"`
+		Data govinterfaces.VersionRecordDTO `json:"data"`
 	}
 	decodeJSONResponse(t, versionDetailResp.Body(), &versionDetailPayload)
 	if versionDetailPayload.Data.VersionID != targetVersionID {
@@ -96,7 +96,7 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 		Code int `json:"code"`
 		Data struct {
 			Status       string                  `json:"status"`
-			ChangedFlags []phase3admin.FlagState `json:"changed_flags"`
+			ChangedFlags []govinterfaces.FlagStateDTO `json:"changed_flags"`
 		} `json:"data"`
 	}
 	decodeJSONResponse(t, rollbackResp.Body(), &rollbackPayload)

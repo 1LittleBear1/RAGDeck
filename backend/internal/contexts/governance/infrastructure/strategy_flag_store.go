@@ -1,4 +1,4 @@
-package phase3admin
+package infrastructure
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"interview-agents/internal/milvus"
 )
 
-type FlagState struct {
+type strategyFlagState struct {
 	FlagKey           string    `json:"flag_key"`
 	Label             string    `json:"label"`
 	Status            string    `json:"status"`
@@ -24,7 +24,7 @@ type FlagState struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
-type VersionRecord struct {
+type strategyVersionRecord struct {
 	VersionID         string                 `json:"version_id"`
 	FlagKey           string                 `json:"flag_key"`
 	Label             string                 `json:"label"`
@@ -36,7 +36,7 @@ type VersionRecord struct {
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 }
 
-type OperationRecord struct {
+type strategyOperationRecord struct {
 	ID                    string    `json:"id"`
 	OperatorID            uint      `json:"operator_id"`
 	Operation             string    `json:"operation"`
@@ -49,28 +49,28 @@ type OperationRecord struct {
 	CreatedAt             time.Time `json:"created_at"`
 }
 
-type RollbackResult struct {
-	RollbackID    string      `json:"rollback_id"`
-	Status        string      `json:"status"`
-	ChangedFlags  []FlagState `json:"changed_flags"`
-	TargetVersion string      `json:"target_version"`
-	StartedAt     time.Time   `json:"started_at"`
-	FinishedAt    time.Time   `json:"finished_at"`
-	ErrorMsg      string      `json:"error_msg,omitempty"`
+type strategyRollbackResult struct {
+	RollbackID    string              `json:"rollback_id"`
+	Status        string              `json:"status"`
+	ChangedFlags  []strategyFlagState `json:"changed_flags"`
+	TargetVersion string              `json:"target_version"`
+	StartedAt     time.Time           `json:"started_at"`
+	FinishedAt    time.Time           `json:"finished_at"`
+	ErrorMsg      string              `json:"error_msg,omitempty"`
 }
 
 type pendingRollbackChange struct {
-	Previous FlagState
-	Next     FlagState
+	Previous strategyFlagState
+	Next     strategyFlagState
 }
 
 var (
 	stateMu           sync.Mutex
 	initialized       bool
-	flagStates        = map[string]FlagState{}
-	versionRecords    = map[string][]VersionRecord{}
-	versionByID       = map[string]VersionRecord{}
-	operationRecords  []OperationRecord
+	flagStates        = map[string]strategyFlagState{}
+	versionRecords    = map[string][]strategyVersionRecord{}
+	versionByID       = map[string]strategyVersionRecord{}
+	operationRecords  []strategyOperationRecord
 	versionCounter    int
 	operationCounter  int
 	rollbackCounter   int
@@ -107,51 +107,51 @@ var (
 	}
 )
 
-func ListFlags(cfg *config.Config) []FlagState {
+func ListFlags(cfg *config.Config) []strategyFlagState {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
 	ensureStateLocked(cfg)
-	items := make([]FlagState, 0, len(flagStates))
+	items := make([]strategyFlagState, 0, len(flagStates))
 	for _, flagKey := range govdomain.ManagedFeatureFlags() {
 		items = append(items, flagStates[flagKey])
 	}
 	return items
 }
 
-func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled bool, status string, rolloutPercentage int, reason string, operatorID uint) (FlagState, error) {
+func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled bool, status string, rolloutPercentage int, reason string, operatorID uint) (strategyFlagState, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
 	ensureStateLocked(cfg)
 	if !govdomain.IsManagedFeatureFlag(flagKey) {
-		return FlagState{}, fmt.Errorf("unsupported flag_key: %s", flagKey)
+		return strategyFlagState{}, fmt.Errorf("unsupported flag_key: %s", flagKey)
 	}
 	if strings.TrimSpace(reason) == "" {
-		return FlagState{}, fmt.Errorf("reason is required")
+		return strategyFlagState{}, fmt.Errorf("reason is required")
 	}
 	if rolloutPercentage < 0 || rolloutPercentage > 100 {
-		return FlagState{}, fmt.Errorf("rollout_percentage must be between 0 and 100")
+		return strategyFlagState{}, fmt.Errorf("rollout_percentage must be between 0 and 100")
 	}
 	if !govdomain.IsStrategyStatus(status) {
-		return FlagState{}, fmt.Errorf("unsupported status: %s", status)
+		return strategyFlagState{}, fmt.Errorf("unsupported status: %s", status)
 	}
 
 	current := flagStates[flagKey]
 	fromStatus := current.Status
 	fromRollout := current.RolloutPercentage
 	if isHighRiskFlag(flagKey) && !current.Enabled && enabled && status != govdomain.FlagStatusShadow && status != govdomain.FlagStatusCanary {
-		return FlagState{}, fmt.Errorf("high-risk flag %s must be enabled through shadow or canary first", flagKey)
+		return strategyFlagState{}, fmt.Errorf("high-risk flag %s must be enabled through shadow or canary first", flagKey)
 	}
 
 	snapshot := *cfg
 	if !cfg.RAG.FeatureFlags.SetPhase3StrategyFlag(flagKey, enabled) {
-		return FlagState{}, fmt.Errorf("failed to apply flag_key: %s", flagKey)
+		return strategyFlagState{}, fmt.Errorf("failed to apply flag_key: %s", flagKey)
 	}
 	applyRolloutSideEffects(cfg, flagKey, status, rolloutPercentage)
 	if err := reconfigureManager(ctx, cfg); err != nil {
 		*cfg = snapshot
-		return FlagState{}, err
+		return strategyFlagState{}, err
 	}
 
 	current.Enabled = enabled
@@ -164,13 +164,13 @@ func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled
 	return current, nil
 }
 
-func ListVersions(cfg *config.Config, flagKey string) []VersionRecord {
+func ListVersions(cfg *config.Config, flagKey string) []strategyVersionRecord {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
 	ensureStateLocked(cfg)
 	if flagKey == "" {
-		records := make([]VersionRecord, 0)
+		records := make([]strategyVersionRecord, 0)
 		for _, managedFlag := range govdomain.ManagedFeatureFlags() {
 			records = append(records, versionRecords[managedFlag]...)
 		}
@@ -179,10 +179,10 @@ func ListVersions(cfg *config.Config, flagKey string) []VersionRecord {
 		})
 		return records
 	}
-	return append([]VersionRecord(nil), versionRecords[flagKey]...)
+	return append([]strategyVersionRecord(nil), versionRecords[flagKey]...)
 }
 
-func GetVersion(cfg *config.Config, versionID string) (VersionRecord, bool) {
+func GetVersion(cfg *config.Config, versionID string) (strategyVersionRecord, bool) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
@@ -191,18 +191,18 @@ func GetVersion(cfg *config.Config, versionID string) (VersionRecord, bool) {
 	return record, ok
 }
 
-func Rollback(ctx context.Context, cfg *config.Config, targetVersion string, flagKeys []string, reason string, operatorID uint) (RollbackResult, error) {
+func Rollback(ctx context.Context, cfg *config.Config, targetVersion string, flagKeys []string, reason string, operatorID uint) (strategyRollbackResult, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
 	ensureStateLocked(cfg)
 	if strings.TrimSpace(reason) == "" {
-		return RollbackResult{}, fmt.Errorf("reason is required")
+		return strategyRollbackResult{}, fmt.Errorf("reason is required")
 	}
 
 	startedAt := time.Now().UTC()
 	rollbackCounter++
-	result := RollbackResult{
+	result := strategyRollbackResult{
 		RollbackID:    fmt.Sprintf("rollback-%d", rollbackCounter),
 		Status:        "running",
 		TargetVersion: targetVersion,
@@ -211,7 +211,7 @@ func Rollback(ctx context.Context, cfg *config.Config, targetVersion string, fla
 
 	changes, err := buildRollbackChangesLocked(targetVersion, flagKeys)
 	if err != nil {
-		return RollbackResult{}, err
+		return strategyRollbackResult{}, err
 	}
 
 	snapshot := *cfg
@@ -233,7 +233,7 @@ func Rollback(ctx context.Context, cfg *config.Config, targetVersion string, fla
 		return result, nil
 	}
 
-	changedFlags := make([]FlagState, 0, len(changes))
+	changedFlags := make([]strategyFlagState, 0, len(changes))
 	for _, change := range changes {
 		next := change.Next
 		next.UpdatedAt = time.Now().UTC()
@@ -258,15 +258,15 @@ func Rollback(ctx context.Context, cfg *config.Config, targetVersion string, fla
 	return result, nil
 }
 
-func ListOperations(cfg *config.Config, flagKey string) []OperationRecord {
+func ListOperations(cfg *config.Config, flagKey string) []strategyOperationRecord {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
 	ensureStateLocked(cfg)
 	if flagKey == "" {
-		return append([]OperationRecord(nil), operationRecords...)
+		return append([]strategyOperationRecord(nil), operationRecords...)
 	}
-	filtered := make([]OperationRecord, 0)
+	filtered := make([]strategyOperationRecord, 0)
 	for _, record := range operationRecords {
 		if record.FlagKey == flagKey {
 			filtered = append(filtered, record)
@@ -286,7 +286,7 @@ func ensureStateLocked(cfg *config.Config) {
 	now := time.Now().UTC()
 	for _, flagKey := range govdomain.ManagedFeatureFlags() {
 		enabled, _ := cfg.RAG.FeatureFlags.GetPhase3StrategyFlag(flagKey)
-		state := FlagState{
+		state := strategyFlagState{
 			FlagKey:           flagKey,
 			Label:             flagLabels[flagKey],
 			Status:            resolveStatus(flagKey, enabled, cfg),
@@ -362,26 +362,26 @@ func buildRollbackChangesLocked(targetVersion string, flagKeys []string) ([]pend
 	}}, nil
 }
 
-func stateFromVersionRecord(current FlagState, record VersionRecord) (FlagState, error) {
+func stateFromVersionRecord(current strategyFlagState, record strategyVersionRecord) (strategyFlagState, error) {
 	metadata := record.Metadata
 	if metadata == nil {
-		return FlagState{}, fmt.Errorf("strategy version %s metadata is empty", record.VersionID)
+		return strategyFlagState{}, fmt.Errorf("strategy version %s metadata is empty", record.VersionID)
 	}
 
 	enabled, ok := boolMetadata(metadata, "enabled")
 	if !ok {
-		return FlagState{}, fmt.Errorf("strategy version %s missing enabled metadata", record.VersionID)
+		return strategyFlagState{}, fmt.Errorf("strategy version %s missing enabled metadata", record.VersionID)
 	}
 	status, ok := stringMetadata(metadata, "status")
 	if !ok || !govdomain.IsStrategyStatus(status) {
-		return FlagState{}, fmt.Errorf("strategy version %s missing valid status metadata", record.VersionID)
+		return strategyFlagState{}, fmt.Errorf("strategy version %s missing valid status metadata", record.VersionID)
 	}
 	rolloutPercentage, ok := intMetadata(metadata, "rollout_percentage")
 	if !ok {
-		return FlagState{}, fmt.Errorf("strategy version %s missing rollout_percentage metadata", record.VersionID)
+		return strategyFlagState{}, fmt.Errorf("strategy version %s missing rollout_percentage metadata", record.VersionID)
 	}
 	if rolloutPercentage < 0 || rolloutPercentage > 100 {
-		return FlagState{}, fmt.Errorf("strategy version %s has invalid rollout_percentage metadata", record.VersionID)
+		return strategyFlagState{}, fmt.Errorf("strategy version %s has invalid rollout_percentage metadata", record.VersionID)
 	}
 
 	next := current
@@ -394,9 +394,9 @@ func stateFromVersionRecord(current FlagState, record VersionRecord) (FlagState,
 	return next, nil
 }
 
-func appendVersionLocked(state FlagState, operatorID uint) {
+func appendVersionLocked(state strategyFlagState, operatorID uint) {
 	versionCounter++
-	record := VersionRecord{
+	record := strategyVersionRecord{
 		VersionID:  fmt.Sprintf("%s:v%d", state.FlagKey, versionCounter),
 		FlagKey:    state.FlagKey,
 		Label:      state.Label,
@@ -410,13 +410,13 @@ func appendVersionLocked(state FlagState, operatorID uint) {
 			"strategy_version":   state.StrategyVersion,
 		},
 	}
-	versionRecords[state.FlagKey] = append([]VersionRecord{record}, versionRecords[state.FlagKey]...)
+	versionRecords[state.FlagKey] = append([]strategyVersionRecord{record}, versionRecords[state.FlagKey]...)
 	versionByID[record.VersionID] = record
 }
 
 func recordOperationLocked(operation, flagKey, fromStatus, toStatus string, fromRollout, toRollout int, reason string, operatorID uint) {
 	operationCounter++
-	operationRecords = append([]OperationRecord{
+	operationRecords = append([]strategyOperationRecord{
 		{
 			ID:                    fmt.Sprintf("op-%d", operationCounter),
 			OperatorID:            operatorID,
