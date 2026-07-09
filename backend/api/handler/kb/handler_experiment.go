@@ -13,7 +13,6 @@ import (
 	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -109,7 +108,7 @@ func SaveExperiment(ctx context.Context, c *app.RequestContext) {
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-experiment-" + record.ExperimentID,
-		Action:       governance.ActionExperimentUpdate,
+		Action:       govdomain.ActionExperimentUpdate,
 		ResourceType: "experiment",
 		ResourceID:   record.ExperimentID,
 		AfterData:    record.CandidateVersion,
@@ -141,7 +140,7 @@ func RollbackExperiment(ctx context.Context, c *app.RequestContext) {
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-experiment-rollback-" + record.ExperimentID,
-		Action:       governance.ActionExperimentRollback,
+		Action:       govdomain.ActionExperimentRollback,
 		ResourceType: "experiment",
 		ResourceID:   record.ExperimentID,
 		AfterData:    record.Status,

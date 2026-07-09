@@ -7,11 +7,11 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus/benchmark"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 	"interview-agents/internal/rag/indexlifecycle"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -54,7 +54,7 @@ func RegisterIndexFromConfig(ctx context.Context, c *app.RequestContext) {
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-index-register-" + record.IndexVersion,
-		Action:       governance.ActionCollectionRebuild,
+		Action:       govdomain.ActionCollectionRebuild,
 		ResourceType: "index_registry",
 		ResourceID:   record.IndexVersion,
 		AfterData:    record.CollectionName,
@@ -89,7 +89,7 @@ func BuildCandidateIndex(ctx context.Context, c *app.RequestContext) {
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-index-build-" + record.IndexVersion,
-		Action:       governance.ActionCollectionRebuild,
+		Action:       govdomain.ActionCollectionRebuild,
 		ResourceType: "index_registry",
 		ResourceID:   record.IndexVersion,
 		AfterData:    record.CollectionName,
@@ -132,7 +132,7 @@ func SwitchActiveIndex(ctx context.Context, c *app.RequestContext) {
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-index-switch-" + result.ActiveIndexVersion,
-		Action:       governance.ActionCollectionSwitch,
+		Action:       govdomain.ActionCollectionSwitch,
 		ResourceType: "index_registry",
 		ResourceID:   result.ActiveIndexVersion,
 		AfterData:    result.PreviousIndexVersion,
@@ -153,7 +153,7 @@ func RollbackActiveIndex(ctx context.Context, c *app.RequestContext) {
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-index-rollback-" + result.ActiveIndexVersion,
-		Action:       governance.ActionCollectionRollback,
+		Action:       govdomain.ActionCollectionRollback,
 		ResourceType: "index_registry",
 		ResourceID:   result.ActiveIndexVersion,
 		AfterData:    result.PreviousIndexVersion,

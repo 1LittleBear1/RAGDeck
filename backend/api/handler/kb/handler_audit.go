@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"gorm.io/gorm"
@@ -152,7 +152,7 @@ func ExportAuditEvents(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-export-" + time.Now().UTC().Format("20060102150405"),
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionReportExport,
+		Action:       govdomain.ActionReportExport,
 		ResourceType: "audit_event",
 		ResourceID:   "audit_export",
 		Reason:       strings.TrimSpace(req.Reason),

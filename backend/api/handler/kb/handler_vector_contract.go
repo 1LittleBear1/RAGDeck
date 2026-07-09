@@ -8,12 +8,12 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 	"interview-agents/internal/rag/indexlifecycle"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -253,7 +253,7 @@ func RebuildVectorCollection(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-vector-rebuild-" + targetVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionCollectionRebuild,
+		Action:       govdomain.ActionCollectionRebuild,
 		ResourceType: "collection",
 		ResourceID:   collectionName,
 		AfterData:    targetVersion,
@@ -305,7 +305,7 @@ func SwitchVectorCollection(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-vector-switch-" + record.IndexVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionCollectionSwitch,
+		Action:       govdomain.ActionCollectionSwitch,
 		ResourceType: "collection",
 		ResourceID:   record.CollectionName,
 		BeforeData:   switchResult.PreviousIndexVersion,
@@ -348,7 +348,7 @@ func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-vector-rollback-" + record.IndexVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionCollectionRollback,
+		Action:       govdomain.ActionCollectionRollback,
 		ResourceType: "collection",
 		ResourceID:   record.CollectionName,
 		BeforeData:   rollbackResult.PreviousIndexVersion,
