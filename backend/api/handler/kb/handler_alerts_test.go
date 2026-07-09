@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"interview-agents/internal/rag/governance"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 )
 
 func TestApplyAlertState(t *testing.T) {
@@ -36,8 +36,9 @@ func TestNewDerivedAlert(t *testing.T) {
 }
 
 func TestDerivedGovernanceAlertsIncludeCompensationTasks(t *testing.T) {
-	governance.ResetCompensationTasks()
-	governance.EnqueueCompensation("audit_event", "trace-1", "req-1", "persist_failed", nil)
+	q := governanceinfra.DefaultCompensationQueue()
+	q.Reset()
+	q.Enqueue("audit_event", "trace-1", "req-1", "persist_failed", nil)
 	alerts := deriveGovernanceAlerts()
 	found := false
 	for _, item := range alerts {
@@ -49,5 +50,6 @@ func TestDerivedGovernanceAlertsIncludeCompensationTasks(t *testing.T) {
 	if !found {
 		t.Fatalf("alerts = %#v, want compensation-derived alert", alerts)
 	}
-	governance.ResetCompensationTasks()
+	q.Reset()
 }
+

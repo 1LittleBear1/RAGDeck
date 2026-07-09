@@ -2,6 +2,8 @@ package governance
 
 import "testing"
 
+// TestFeatureFlagKeys 验证 re-export 的 phase4 功能开关常量与函数。
+// 补偿队列测试已迁移至 infrastructure/compensation_queue_test.go（Wave 2b）。
 func TestFeatureFlagKeys(t *testing.T) {
 	keys := FeatureFlagKeys()
 	if len(keys) != 5 {
@@ -23,25 +25,4 @@ func TestMetricKeys(t *testing.T) {
 	if keys[0] != MetricQualityScore {
 		t.Fatalf("MetricKeys[0] = %q, want %q", keys[0], MetricQualityScore)
 	}
-}
-
-func TestCompensationQueue(t *testing.T) {
-	ResetCompensationTasks()
-
-	task := EnqueueCompensation("audit", "trace-1", "req-1", "persist_failed", map[string]interface{}{
-		"request_id": "req-1",
-	})
-	if task.ID == "" {
-		t.Fatal("expected compensation task id")
-	}
-
-	items := SnapshotCompensationTasks()
-	if len(items) != 1 {
-		t.Fatalf("SnapshotCompensationTasks len = %d, want 1", len(items))
-	}
-	if items[0].TraceID != "trace-1" || items[0].RequestID != "req-1" {
-		t.Fatalf("unexpected compensation task: %+v", items[0])
-	}
-
-	ResetCompensationTasks()
 }

@@ -12,7 +12,6 @@ import (
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -176,7 +175,7 @@ func deriveGovernanceAlerts() []governanceAlertResponse {
 		}
 	}
 
-	for _, task := range governance.SnapshotCompensationTasks() {
+	for _, task := range governanceinfra.DefaultCompensationQueue().Snapshot() {
 		createdAt := task.CreatedAt
 		alerts = append(alerts, governanceAlertResponse{
 			ID:           task.ID,
