@@ -40,6 +40,9 @@ type ExecuteSearchParams struct {
 //
 // 旧路径 searchKnowledgeBaseTarget / mergeKnowledgeBaseSearchResults 保留在 handler 包中，
 // 作为回滚路径。当新路径稳定后可在后续波次中删除。
+//
+// 第三轮 Wave 6：返回类型从 retrieval.SearchResult 切换为 application.SearchResult，
+// handler 不再需要直接引用 internal/milvus/retrieval 的数据类型。
 type RetrieveExecutor struct {
 	manager   *milvus.MilvusManager
 	retriever *retrieval.RetrieverService
@@ -54,15 +57,15 @@ func NewRetrieveExecutor(manager *milvus.MilvusManager, retriever *retrieval.Ret
 // ExecuteSearch performs retrieval across one or more KB targets.
 // For a single target, it searches directly. For multiple targets, it searches
 // each target sequentially and merges the results by display score.
-func (e *RetrieveExecutor) ExecuteSearch(ctx context.Context, params ExecuteSearchParams) (*retrieval.SearchResult, error) {
+func (e *RetrieveExecutor) ExecuteSearch(ctx context.Context, params ExecuteSearchParams) (*SearchResult, error) {
 	if len(params.Targets) == 0 {
-		return &retrieval.SearchResult{Documents: []*schema.Document{}}, nil
+		return &SearchResult{Documents: []*schema.Document{}}, nil
 	}
 	if len(params.Targets) == 1 {
 		return e.searchTarget(ctx, params, params.Targets[0])
 	}
 
-	results := make([]*retrieval.SearchResult, 0, len(params.Targets))
+	results := make([]*SearchResult, 0, len(params.Targets))
 	for _, target := range params.Targets {
 		result, err := e.searchTarget(ctx, params, target)
 		if err != nil {
@@ -75,7 +78,7 @@ func (e *RetrieveExecutor) ExecuteSearch(ctx context.Context, params ExecuteSear
 
 // searchTarget executes a search against a single KB target, using the appropriate
 // retriever (hybrid or dense) based on the useHybrid flag.
-func (e *RetrieveExecutor) searchTarget(ctx context.Context, params ExecuteSearchParams, target RetrieveTargetSpec) (*retrieval.SearchResult, error) {
+func (e *RetrieveExecutor) searchTarget(ctx context.Context, params ExecuteSearchParams, target RetrieveTargetSpec) (*SearchResult, error) {
 	expr := buildKBFilterExpr(target.KBIDs)
 	activeKBID := uint64(0)
 	if len(target.KBIDs) == 1 {
@@ -83,7 +86,7 @@ func (e *RetrieveExecutor) searchTarget(ctx context.Context, params ExecuteSearc
 	}
 
 	if params.UseHybrid {
-		searchOpts := &retrieval.RetrieveOptions{
+		searchOpts := &RetrieveOptions{
 			TopK:             params.TopK,
 			Collection:       target.Collection,
 			Expr:             expr,
@@ -103,10 +106,14 @@ func (e *RetrieveExecutor) searchTarget(ctx context.Context, params ExecuteSearc
 			}
 		}
 		adapter := infrastructure.NewHybridRetrieverAdapter(e.manager.GetHybridRetriever())
-		return adapter.SearchRaw(ctx, params.Query, searchOpts)
+		result, err := adapter.SearchRaw(ctx, params.Query, RetrieveOptionsFromApp(searchOpts))
+		if err != nil {
+			return nil, err
+		}
+		return SearchResultToApp(result), nil
 	}
 
-	searchOpts := &retrieval.RetrieveOptions{
+	searchOpts := &RetrieveOptions{
 		TopK:             params.TopK,
 		Collection:       target.Collection,
 		Expr:             expr,
@@ -114,13 +121,17 @@ func (e *RetrieveExecutor) searchTarget(ctx context.Context, params ExecuteSearc
 		ActiveGlobalKBID: activeKBID,
 	}
 	adapter := infrastructure.NewDenseRetrieverAdapter(e.retriever)
-	return adapter.SearchRaw(ctx, params.Query, searchOpts)
+	result, err := adapter.SearchRaw(ctx, params.Query, RetrieveOptionsFromApp(searchOpts))
+	if err != nil {
+		return nil, err
+	}
+	return SearchResultToApp(result), nil
 }
 
 // mergeResults merges multiple SearchResult from different KB targets into one,
 // sorting by display score and truncating to topK.
-func (e *RetrieveExecutor) mergeResults(results []*retrieval.SearchResult, collectionLabel string, topK int, useHybrid bool) *retrieval.SearchResult {
-	merged := &retrieval.SearchResult{
+func (e *RetrieveExecutor) mergeResults(results []*SearchResult, collectionLabel string, topK int, useHybrid bool) *SearchResult {
+	merged := &SearchResult{
 		Documents: []*schema.Document{},
 	}
 	if len(results) == 0 {

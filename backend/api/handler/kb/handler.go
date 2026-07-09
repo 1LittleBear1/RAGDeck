@@ -32,7 +32,6 @@ import (
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
-	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
 	"interview-agents/internal/observability/metrics"
 	"interview-agents/internal/ragqueue"
@@ -958,7 +957,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	if hitErr != nil {
 		log.Printf("[Semantic Cache] request_id=%s reason=%s err=%v", requestID, semanticCacheTrace.Reason, hitErr)
 	} else if hit != nil {
-		searchMetrics := retrieval.SearchMetrics{
+		searchMetrics := retrievalapp.SearchMetrics{
 			OriginalQuery:                  req.Query,
 			FinalQuery:                     req.Query,
 			QueryType:                      queryType,
@@ -970,13 +969,13 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			StrategyVersion:                semanticCacheStrategyVersion,
 			ReleaseID:                      firstNonEmptyString(experimentDecision.ExperimentID),
 			CollectionVersion:              collection,
-			RetrieverVersion:               firstNonEmptyString(hit.RetrieverVersion, retrieval.DenseRetrieverVersion),
+			RetrieverVersion:               firstNonEmptyString(hit.RetrieverVersion, retrievalapp.DenseRetrieverVersion),
 			CandidateTopK:                  topK,
 			FinalTopK:                      len(hit.Response.Items),
 			TopKDecisionReason:             "semantic_cache_hit",
 			TopKPolicyVersion:              semanticCacheTopKPolicyVersion,
-			EmptyReason:                    retrieval.EmptyReasonNone,
-			EvidenceGateResult:             firstNonEmptyString(hit.Response.EvidenceGateResult, retrieval.EvidenceGateResultDisabled),
+			EmptyReason:                    retrievalapp.EmptyReasonNone,
+			EvidenceGateResult:             firstNonEmptyString(hit.Response.EvidenceGateResult, retrievalapp.EvidenceGateResultDisabled),
 			CitationSupported:              hit.Response.CitationCheck != nil && hit.Response.CitationCheck.Supported,
 			SemanticCacheEnabled:           semanticCacheEnabled,
 			SemanticCacheHit:               true,
@@ -1155,7 +1154,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	})
 	durationMs := time.Since(start).Milliseconds()
 	if searchResult == nil {
-		searchResult = &retrieval.SearchResult{}
+		searchResult = &retrievalapp.SearchResult{}
 	}
 	searchResult.Metrics.SemanticCacheEnabled = semanticCacheEnabled
 	searchResult.Metrics.SemanticCacheHit = semanticCacheTrace.Hit
@@ -1182,15 +1181,15 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	searchResult.Metrics.CollectionVersion = firstNonEmptyString(searchResult.Metrics.CollectionVersion, collection)
 	if searchResult.Metrics.RetrieverVersion == "" {
 		if useHybrid {
-			searchResult.Metrics.RetrieverVersion = retrieval.HybridRetrieverVersion
+			searchResult.Metrics.RetrieverVersion = retrievalapp.HybridRetrieverVersion
 		} else {
-			searchResult.Metrics.RetrieverVersion = retrieval.DenseRetrieverVersion
+			searchResult.Metrics.RetrieverVersion = retrievalapp.DenseRetrieverVersion
 		}
 	}
 	if searchErr != nil {
 		metricsStatus, metricsErrorCode = classifyRetrieveError(searchErr, retrieveCtx)
 		metrics.ObserveRetrieveStrategy(searchResult.Metrics.Strategy, searchResult.Metrics.ReleaseStage, releaseDecision.Reason, metricsStatus)
-		metrics.ObserveRetrieveEmptyReason(searchResult.Metrics.Strategy, searchResult.Metrics.ReleaseStage, firstNonEmptyString(searchResult.Metrics.EmptyReason, retrieval.EmptyReasonAfterRetrieve))
+		metrics.ObserveRetrieveEmptyReason(searchResult.Metrics.Strategy, searchResult.Metrics.ReleaseStage, firstNonEmptyString(searchResult.Metrics.EmptyReason, retrievalapp.EmptyReasonAfterRetrieve))
 		errorStatus := classifyRetrieveResultStatus(metricsStatus)
 		retrieveLog := &model.KBRetrieveLog{
 			RequestID:               requestID,
@@ -1225,7 +1224,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			Routes:                  resolveRetrieveRoutes(useHybrid),
 			Collection:              collection,
 			RetrieverVersion:        searchResult.Metrics.RetrieverVersion,
-			EmptyReason:             firstNonEmptyString(searchResult.Metrics.EmptyReason, retrieval.EmptyReasonAfterRetrieve),
+			EmptyReason:             firstNonEmptyString(searchResult.Metrics.EmptyReason, retrievalapp.EmptyReasonAfterRetrieve),
 			ParentChildEnabled:      searchResult.Metrics.ParentChildEnabled,
 			ParentFillStrategy:      searchResult.Metrics.ParentFillStrategy,
 			ParentFillCount:         searchResult.Metrics.ParentFillCount,
@@ -1377,17 +1376,17 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	if refusal != nil {
 		items = []retrieveItem{}
 		resultStatus = model.RetrieveResultStatusFilteredOut
-		emptyReason = retrieval.EmptyReasonEvidenceRefusal
+		emptyReason = retrievalapp.EmptyReasonEvidenceRefusal
 	} else if len(items) == 0 {
 		if searchMetrics.HitCount > 0 {
 			resultStatus = model.RetrieveResultStatusFilteredOut
-			emptyReason = firstNonEmptyString(emptyReason, retrieval.EmptyReasonAfterFilter)
+			emptyReason = firstNonEmptyString(emptyReason, retrievalapp.EmptyReasonAfterFilter)
 		} else {
 			resultStatus = model.RetrieveResultStatusNoResult
-			emptyReason = firstNonEmptyString(emptyReason, retrieval.EmptyReasonAfterRetrieve)
+			emptyReason = firstNonEmptyString(emptyReason, retrievalapp.EmptyReasonAfterRetrieve)
 		}
 	} else {
-		emptyReason = firstNonEmptyString(emptyReason, retrieval.EmptyReasonNone)
+		emptyReason = firstNonEmptyString(emptyReason, retrievalapp.EmptyReasonNone)
 	}
 	searchMetrics.EmptyReason = emptyReason
 
@@ -1660,7 +1659,7 @@ func getStringMetadataFromDocs(docs []*schema.Document, key string) string {
 	return ""
 }
 
-func classifyRewriteGainBucket(metrics retrieval.SearchMetrics, finalCount int, resultStatus model.RetrieveResultStatus) string {
+func classifyRewriteGainBucket(metrics retrievalapp.SearchMetrics, finalCount int, resultStatus model.RetrieveResultStatus) string {
 	if !metrics.RewriteApplied {
 		return "not_applied"
 	}
@@ -1668,7 +1667,7 @@ func classifyRewriteGainBucket(metrics retrieval.SearchMetrics, finalCount int, 
 	case model.RetrieveResultStatusError, model.RetrieveResultStatusTimeout:
 		return "error"
 	case model.RetrieveResultStatusFilteredOut:
-		if strings.EqualFold(metrics.EvidenceGateResult, retrieval.EvidenceGateResultRefused) {
+		if strings.EqualFold(metrics.EvidenceGateResult, retrievalapp.EvidenceGateResultRefused) {
 			return "risk_refusal"
 		}
 		return "risk_filtered"
@@ -1687,7 +1686,7 @@ func classifyRewriteGainBucket(metrics retrieval.SearchMetrics, finalCount int, 
 
 func buildRetrieveDebugTrace(
 	logEntry *model.KBRetrieveLog,
-	searchMetrics retrieval.SearchMetrics,
+	searchMetrics retrievalapp.SearchMetrics,
 	docs []*schema.Document,
 	items []retrieveItem,
 ) retrieveDebugTrace {
@@ -2399,7 +2398,7 @@ func getBoolMetadata(metadata map[string]interface{}, key string) bool {
 	}
 }
 
-func buildCitationCheckResponse(metrics retrieval.SearchMetrics) *citationCheckResponse {
+func buildCitationCheckResponse(metrics retrievalapp.SearchMetrics) *citationCheckResponse {
 	if metrics.CitationCheckVersion == "" && metrics.CitationCheckLatencyMs == 0 && metrics.CitationCheckError == "" && metrics.UnsupportedClaimCount == 0 {
 		return nil
 	}
@@ -2956,14 +2955,14 @@ func buildParentFillAppliedRateSeries(logs []*model.KBRetrieveLog, start time.Ti
 
 func buildEvidenceRefusalRateSeries(logs []*model.KBRetrieveLog, start time.Time, bucketSize time.Duration, bucketCount int) []metricsOverviewBucketRate {
 	return buildBucketRateSeries(logs, start, bucketSize, bucketCount, func(logEntry *model.KBRetrieveLog) bool {
-		return strings.EqualFold(logEntry.EvidenceGateResult, retrieval.EvidenceGateResultRefused)
+		return strings.EqualFold(logEntry.EvidenceGateResult, retrievalapp.EvidenceGateResultRefused)
 	})
 }
 
 func buildRouteSpecificRewriteGainRateSeries(logs []*model.KBRetrieveLog, start time.Time, bucketSize time.Duration, bucketCount int) []metricsOverviewBucketRate {
 	return buildBucketScopedRateSeries(logs, start, bucketSize, bucketCount,
 		func(logEntry *model.KBRetrieveLog) bool {
-			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrieval.RewriteStrategyRouteSpecific)
+			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrievalapp.RewriteStrategyRouteSpecific)
 		},
 		func(logEntry *model.KBRetrieveLog) bool {
 			bucket := strings.TrimSpace(strings.ToLower(logEntry.RewriteGainBucket))
@@ -2975,7 +2974,7 @@ func buildRouteSpecificRewriteGainRateSeries(logs []*model.KBRetrieveLog, start 
 func buildModelRewriteErrorRateSeries(logs []*model.KBRetrieveLog, start time.Time, bucketSize time.Duration, bucketCount int) []metricsOverviewBucketRate {
 	return buildBucketScopedRateSeries(logs, start, bucketSize, bucketCount,
 		func(logEntry *model.KBRetrieveLog) bool {
-			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrieval.RewriteStrategyModelAssistedShadow)
+			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrievalapp.RewriteStrategyModelAssistedShadow)
 		},
 		func(logEntry *model.KBRetrieveLog) bool {
 			bucket := strings.TrimSpace(strings.ToLower(logEntry.RewriteGainBucket))
@@ -3289,7 +3288,7 @@ func GetRetrieveDebugView(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if trace == nil {
-		fallback := buildRetrievalDebugTraceResponse(logEntry, retrieval.SearchMetrics{
+		fallback := buildRetrievalDebugTraceResponse(logEntry, retrievalapp.SearchMetrics{
 			OriginalQuery:          logEntry.Query,
 			RewriteQuery:           logEntry.Rewrite,
 			FinalQuery:             logEntry.FinalQuery,
@@ -3782,7 +3781,7 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 		summary.StrategyCounts[firstNonEmptyString(item.Strategy, "unknown")]++
 		summary.ReleaseStageCounts[firstNonEmptyString(item.ReleaseStage, "unknown")]++
 		summary.ResultStatusCounts[string(item.ResultStatus)]++
-		summary.EmptyReasonCounts[firstNonEmptyString(item.EmptyReason, retrieval.EmptyReasonNone)]++
+		summary.EmptyReasonCounts[firstNonEmptyString(item.EmptyReason, retrievalapp.EmptyReasonNone)]++
 		summary.RewriteGainBuckets[firstNonEmptyString(item.RewriteGainBucket, "unknown")]++
 		summary.RouteContribution["dense"] += item.DenseContribution
 		summary.RouteContribution["sparse"] += item.SparseContribution
@@ -3792,10 +3791,10 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 		if item.ParentFillCount > 0 {
 			parentFillRequests++
 		}
-		if strings.EqualFold(item.EvidenceGateResult, retrieval.EvidenceGateResultRefused) {
+		if strings.EqualFold(item.EvidenceGateResult, retrievalapp.EvidenceGateResultRefused) {
 			evidenceRefusals++
 		}
-		if strings.Contains(strings.ToLower(item.RewriteStrategy), retrieval.RewriteStrategyModelAssistedShadow) {
+		if strings.Contains(strings.ToLower(item.RewriteStrategy), retrievalapp.RewriteStrategyModelAssistedShadow) {
 			modelRewriteRequests++
 			if item.ResultStatus == model.RetrieveResultStatusError ||
 				item.ResultStatus == model.RetrieveResultStatusTimeout ||
@@ -3816,7 +3815,7 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 			if item.ResultStatus == model.RetrieveResultStatusError || item.ResultStatus == model.RetrieveResultStatusTimeout {
 				phase2Failures++
 			}
-			if item.EmptyReason == retrieval.EmptyReasonAfterFilter {
+			if item.EmptyReason == retrievalapp.EmptyReasonAfterFilter {
 				phase2EmptyAfterFilter++
 			}
 		}

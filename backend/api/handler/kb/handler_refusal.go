@@ -5,14 +5,14 @@ import (
 	"strings"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/milvus/retrieval"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 
 	"github.com/cloudwego/eino/schema"
 )
 
-func resolveEvidenceGateOutcome(query string, docs []*schema.Document, metrics retrieval.SearchMetrics) retrieval.EvidenceGateOutcome {
+func resolveEvidenceGateOutcome(query string, docs []*schema.Document, metrics retrievalapp.SearchMetrics) retrievalapp.EvidenceGateOutcome {
 	if strings.TrimSpace(metrics.EvidenceGateResult) != "" {
-		return retrieval.EvidenceGateOutcome{
+		return retrievalapp.EvidenceGateOutcome{
 			Result:               metrics.EvidenceGateResult,
 			RefusalReason:        metrics.RefusalReason,
 			CitationSupportScore: metrics.CitationSupportScore,
@@ -20,7 +20,7 @@ func resolveEvidenceGateOutcome(query string, docs []*schema.Document, metrics r
 		}
 	}
 
-	return retrieval.EvaluateEvidenceGate(query, docs, metrics, retrieval.EvidenceGateConfig{
+	return retrievalapp.EvaluateEvidenceGate(query, docs, metrics, retrievalapp.EvidenceGateConfig{
 		Enabled:             config.Global.RAG.FeatureFlags.EnableEvidenceRefusal,
 		MinRerankScore:      config.Global.RAG.Phase3.EvidenceMinRerankScore,
 		MinEvidenceDensity:  config.Global.RAG.Phase3.EvidenceMinDensity,
@@ -28,7 +28,7 @@ func resolveEvidenceGateOutcome(query string, docs []*schema.Document, metrics r
 	})
 }
 
-func buildStandardRefusalPayload(outcome retrieval.EvidenceGateOutcome) *refusalPayload {
+func buildStandardRefusalPayload(outcome retrievalapp.EvidenceGateOutcome) *refusalPayload {
 	if !outcome.Refused() {
 		return nil
 	}
@@ -44,15 +44,15 @@ func buildStandardRefusalPayload(outcome retrieval.EvidenceGateOutcome) *refusal
 
 func normalizeRefusalReason(reason string) string {
 	switch strings.TrimSpace(reason) {
-	case retrieval.RefusalReasonNoRetrievalHit:
+	case retrievalapp.RefusalReasonNoRetrievalHit:
 		return "未检索到可用证据"
-	case retrieval.RefusalReasonLowRerankConfidence:
+	case retrievalapp.RefusalReasonLowRerankConfidence:
 		return "候选证据置信度不足"
-	case retrieval.RefusalReasonInsufficientCitationCover:
+	case retrievalapp.RefusalReasonInsufficientCitationCover:
 		return "引用覆盖不足"
-	case retrieval.RefusalReasonContradictoryEvidence:
+	case retrievalapp.RefusalReasonContradictoryEvidence:
 		return "候选证据存在冲突"
-	case retrieval.RefusalReasonOutOfKBScope:
+	case retrievalapp.RefusalReasonOutOfKBScope:
 		return "问题超出知识库覆盖范围"
 	default:
 		if strings.TrimSpace(reason) == "" {
@@ -69,11 +69,11 @@ func refusalSuggestions(reason string) []string {
 	}
 
 	switch strings.TrimSpace(reason) {
-	case retrieval.RefusalReasonNoRetrievalHit, retrieval.RefusalReasonOutOfKBScope:
+	case retrievalapp.RefusalReasonNoRetrievalHit, retrievalapp.RefusalReasonOutOfKBScope:
 		return append(base, "确认问题是否属于当前知识库范围。")
-	case retrieval.RefusalReasonInsufficientCitationCover:
+	case retrievalapp.RefusalReasonInsufficientCitationCover:
 		return append(base, "优先上传包含明确章节、文件名或原始出处的材料。")
-	case retrieval.RefusalReasonContradictoryEvidence:
+	case retrievalapp.RefusalReasonContradictoryEvidence:
 		return append(base, "补充权威版本文档，或明确你希望采用的规范来源。")
 	default:
 		return base
