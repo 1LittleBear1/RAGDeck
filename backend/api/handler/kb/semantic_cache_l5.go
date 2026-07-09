@@ -8,8 +8,8 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/release"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -223,19 +223,20 @@ func computeSemanticCacheGate(now time.Time) semanticCacheGateResponse {
 }
 
 func semanticCacheCanaryPlan() []string {
-	stage := release.NormalizeStage(config.Global.RAG.Release.Stage)
+	releaseSvc := govapplication.NewReleaseGovernanceService(nil)
+	stage := releaseSvc.NormalizeStage(config.Global.RAG.Release.Stage)
 	plan := []string{
 		"内部环境先开启 enable_semantic_cache，验证命中短路、未命中回填和知识库变更失效",
 		"观察 semantic_cache_hit_rate、semantic_cache_lookup_p95_ms、saved_retrieval_cost、saved_rerank_cost",
 	}
 	switch stage {
-	case release.StageInternal:
+	case govapplication.ReleaseStageInternal:
 		plan = append(plan, "当前处于 internal 阶段，只允许内部角色观察命中收益和误命中样本")
-	case release.StageSmall:
+	case govapplication.ReleaseStageSmall:
 		plan = append(plan, fmt.Sprintf("当前处于 small_flow 阶段，按 %d%% 小流量继续放量", config.Global.RAG.Release.CanaryPercent))
-	case release.StageBatch:
+	case govapplication.ReleaseStageBatch:
 		plan = append(plan, fmt.Sprintf("当前处于 batch 阶段，按 %d%% 稳定桶继续扩大流量", config.Global.RAG.Release.BatchPercent))
-	case release.StageFull:
+	case govapplication.ReleaseStageFull:
 		plan = append(plan, "当前已进入 full 阶段，保持回滚入口和告警规则开启直到复盘完成")
 	default:
 		plan = append(plan, "当前未启用 release 灰度时，仅建议在内部或 allowlist 用户中开启语义缓存")
