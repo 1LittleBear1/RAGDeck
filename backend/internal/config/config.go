@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"interview-agents/internal/rag/governance"
 	govdomain "interview-agents/internal/contexts/governance/domain"
 
 	"gopkg.in/yaml.v3"
@@ -1046,42 +1045,42 @@ func (c *Config) applyRAGEnvOverrides() error {
 	} else if ok {
 		c.RAG.FeatureFlags.EnableModelAssistedRewrite = value
 	}
-	if value, ok, err := readEnvBoolAny(governance.FlagGovernanceAlerts, governance.FlagExperimentPlatform); err != nil {
+	if value, ok, err := readEnvBoolAny(govdomain.FlagGovernanceAlerts, govdomain.FlagExperimentPlatform); err != nil {
 		return err
 	} else if ok {
 		c.RAG.FeatureFlags.EnableExperimentPlatform = value
 		c.RAG.FeatureFlags.EnableGovernanceAlerts = value
 	}
-	if value, ok, err := readEnvBoolAny(governance.FlagVectorOps, governance.FlagIndexLifecycle); err != nil {
+	if value, ok, err := readEnvBoolAny(govdomain.FlagVectorOps, govdomain.FlagIndexLifecycle); err != nil {
 		return err
 	} else if ok {
 		c.RAG.FeatureFlags.EnableIndexLifecycle = value
 		c.RAG.FeatureFlags.EnableVectorOps = value
 	}
-	if value, ok, err := readEnvBoolAny(governance.FlagCostGovernance, governance.FlagCostDashboard); err != nil {
+	if value, ok, err := readEnvBoolAny(govdomain.FlagCostGovernance, govdomain.FlagCostDashboard); err != nil {
 		return err
 	} else if ok {
 		c.RAG.FeatureFlags.EnableCostDashboard = value
 		c.RAG.FeatureFlags.EnableCostGovernance = value
 	}
-	if value, ok, err := readEnvBoolAny(governance.FlagAuditCenter, governance.FlagComplianceAudit); err != nil {
+	if value, ok, err := readEnvBoolAny(govdomain.FlagAuditCenter, govdomain.FlagComplianceAudit); err != nil {
 		return err
 	} else if ok {
 		c.RAG.FeatureFlags.EnableComplianceAudit = value
 		c.RAG.FeatureFlags.EnableAuditCenter = value
 	}
-	if value, ok, err := readEnvBool(governance.FlagWeeklyReport); err != nil {
+	if value, ok, err := readEnvBool(govdomain.FlagWeeklyReport); err != nil {
 		return err
 	} else if ok {
 		c.RAG.FeatureFlags.EnableWeeklyReport = value
 	}
-	if value, ok, err := readEnvBoolAny(governance.FlagVectorOps, governance.FlagMilvusOpsTooling); err != nil {
+	if value, ok, err := readEnvBoolAny(govdomain.FlagVectorOps, govdomain.FlagMilvusOpsTooling); err != nil {
 		return err
 	} else if ok {
 		c.RAG.FeatureFlags.EnableMilvusOpsTooling = value
 		c.RAG.FeatureFlags.EnableVectorOps = value
 	}
-	if value, ok, err := readEnvBoolAny(governance.FlagVectorOps, governance.FlagCollectionSwitchGuard); err != nil {
+	if value, ok, err := readEnvBoolAny(govdomain.FlagVectorOps, govdomain.FlagCollectionSwitchGuard); err != nil {
 		return err
 	} else if ok {
 		c.RAG.FeatureFlags.EnableCollectionSwitchGuard = value
@@ -1550,7 +1549,7 @@ func (c *Config) LogRAGSnapshot() {
 		c.RAG.Release.CanaryPercent,
 		c.RAG.Release.BatchPercent,
 		len(c.RAG.Release.UserAllowlist),
-		strings.Join(governance.MetricKeys(), ","),
+		strings.Join(govdomain.MetricKeys(), ","),
 		maskAddress(c.Milvus.Address),
 		c.Milvus.DatabaseName,
 		c.Milvus.CollectionName,
@@ -1676,7 +1675,7 @@ func (c *Config) buildRAGStrategyDigest() string {
 			"audit_center":            c.RAG.FeatureFlags.EnableAuditCenter,
 			"vector_ops":              c.RAG.FeatureFlags.EnableVectorOps,
 			"governance_alerts":       c.RAG.FeatureFlags.EnableGovernanceAlerts,
-			"metric_keys":             governance.MetricKeys(),
+			"metric_keys":             govdomain.MetricKeys(),
 		},
 	}
 	data, err := json.Marshal(payload)
@@ -1853,8 +1852,8 @@ func (c *Config) writePhase3BaselineSnapshot(configPath string) error {
 			"release":       c.RAG.Release,
 		},
 		"phase4_governance": map[string]interface{}{
-			"feature_flags": governance.FeatureFlagKeys(),
-			"metric_keys":   governance.MetricKeys(),
+			"feature_flags": govdomain.FeatureFlagKeys(),
+			"metric_keys":   govdomain.MetricKeys(),
 			"trace_fields": []string{
 				"experiment_id",
 				"strategy_version",
