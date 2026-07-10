@@ -1,7 +1,7 @@
 ---
 paths:
   - internal/service/**/*.go
-  - internal/ragplatform/application/**/*.go
+  - internal/contexts/*/application/**/*.go
 ---
 
 # Service / Application 层开发规则
@@ -17,16 +17,17 @@ paths:
 - `internal/model`：数据模型
 - `internal/errors`：错误封装
 - `internal/cache`：缓存层
-- `internal/ragplatform/domain`：DDD 领域契约（仅 application 层）
+- `internal/contexts/*/domain`：DDD 领域契约（仅 application 层）
 - 标准库、第三方库（gorm、redis 等）
 
 ### 禁止依赖
-- `api/handler`：HTTP 层——Service 不得感知 HTTP
-- `api/response`：响应封装——Service 返回业务 error，不返回 HTTP 响应
-- `github.com/cloudwego/hertz`：HTTP 框架——Service 不得依赖 Web 框架
-- `internal/milvus`：核心检索领域——如需调用检索，通过接口抽象解耦
+- `api/handler`：HTTP 层--Service 不得感知 HTTP
+- `api/response`：响应封装--Service 返回业务 error，不返回 HTTP 响应
+- `github.com/cloudwego/hertz`：HTTP 框架--Service 不得依赖 Web 框架
+- `internal/milvus`：核心检索领域--如需调用检索，通过接口抽象解耦
 
-> 存量说明：`internal/ragplatform/application/` 目前为空壳占位阶段，按现状宽松约束，待 DDD 改造推进后再收紧。
+> 遗留说明：`internal/ragplatform/` 为 DDD 改造前的旧结构，已被 `internal/contexts/` 取代，
+> 新代码不得在 `internal/ragplatform/` 下新增文件，存量文件按迭代计划逐步迁移或删除。
 
 ## 代码规范
 

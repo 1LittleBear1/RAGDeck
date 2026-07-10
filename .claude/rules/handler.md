@@ -15,7 +15,7 @@ Handler 层只负责：解析 HTTP 请求 → 调用 Service/Application 层 →
 - `api/response`：统一响应封装
 - `api/router/middleware`：中间件
 - `internal/service`：传统业务服务层
-- `internal/ragplatform/application`：DDD 应用服务层
+- `internal/contexts/*/application`：DDD 应用服务层
 - `github.com/cloudwego/hertz/pkg/app`：HTTP 框架
 - 标准库（context、fmt、time 等）
 
