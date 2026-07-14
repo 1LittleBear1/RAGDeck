@@ -1,0 +1,61 @@
+{
+  "layers": {
+    "backend-cmd": ["backend/cmd/**"],
+    "backend-router": ["backend/api/router/**"],
+    "backend-ragrouter": ["backend/api/ragrouter/**"],
+    "backend-response": ["backend/api/response/**"],
+    "backend-handler": ["backend/api/handler/**"],
+    "backend-middleware": ["backend/internal/middleware/**"],
+    "backend-service": ["backend/internal/service/**", "backend/internal/ragplatform/application/**"],
+    "backend-repository": ["backend/internal/repository/**", "backend/internal/ragplatform/repository/**"],
+    "backend-domain": ["backend/internal/ragplatform/domain/**"],
+    "backend-model": ["backend/internal/model/**"],
+    "backend-milvus": ["backend/internal/milvus/**"],
+    "backend-rag": ["backend/internal/rag/**"],
+    "backend-auth": ["backend/internal/auth/**"],
+    "backend-mcp": ["backend/internal/mcp/**"],
+    "backend-cache": ["backend/internal/cache/**"],
+    "backend-config": ["backend/internal/config/**"],
+    "backend-errors": ["backend/internal/errors/**"],
+    "backend-observability": ["backend/internal/observability/**"],
+    "backend-documentparser": ["backend/internal/documentparser/**"],
+    "backend-parserprovider": ["backend/internal/parserprovider/**"],
+    "backend-quota": ["backend/internal/quota/**"],
+    "backend-ragqueue": ["backend/internal/ragqueue/**"],
+    "backend-mq": ["backend/internal/ragplatform/mq/**"],
+    "backend-alert": ["backend/internal/alert/**"],
+    "backend-storage": ["backend/internal/storage/**"],
+    "admin-page": ["admin/src/app/**"],
+    "admin-component": ["admin/src/components/**"],
+    "admin-service": ["admin/src/services/**"],
+    "admin-types": ["admin/src/types/**"],
+    "admin-config": ["admin/src/config/**"]
+  },
+  "allowed": {
+    "backend-handler": ["backend-service", "backend-domain", "backend-response", "backend-middleware", "backend-auth", "backend-errors"],
+    "backend-service": ["backend-repository", "backend-domain", "backend-model", "backend-cache", "backend-errors", "backend-config", "backend-observability", "backend-auth", "backend-quota", "backend-alert", "backend-storage", "backend-ragqueue", "backend-mq", "backend-rag", "backend-documentparser"],
+    "backend-repository": ["backend-model", "backend-errors", "backend-cache", "backend-config"],
+    "backend-domain": [],
+    "backend-model": [],
+    "backend-milvus": ["backend-config", "backend-errors", "backend-observability", "backend-cache"],
+    "backend-rag": ["backend-milvus", "backend-config", "backend-errors", "backend-observability", "backend-model"],
+    "admin-page": ["admin-component", "admin-service", "admin-types"],
+    "admin-component": ["admin-service", "admin-types", "admin-config"],
+    "admin-service": ["admin-types", "admin-config"],
+    "admin-types": [],
+    "admin-config": []
+  },
+  "forbidden_cross": {
+    "backend-handler": ["backend-repository", "backend-model", "backend-milvus"],
+    "backend-service": ["backend-handler", "backend-response", "backend-milvus"],
+    "backend-repository": ["backend-service", "backend-handler", "backend-milvus"],
+    "backend-milvus": ["backend-handler", "backend-service", "backend-repository", "backend-model"]
+  },
+  "ignore": [
+    "**/*_test.go",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/node_modules/**",
+    "**/vendor/**"
+  ]
+}
