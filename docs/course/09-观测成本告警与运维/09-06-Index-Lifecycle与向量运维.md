@@ -42,6 +42,32 @@ Index Lifecycle 的做法是：
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的索引运维边界
+
+旧的 `internal/rag/indexlifecycle/service.go` 仍负责索引构建、健康检查等 Index Ops 能力；DDD Governance 新增的是“是否允许切换、执行 active 切换、回滚”的应用编排。源码注释明确说明 `IndexSwitchGovernanceService` 不直接执行 Milvus reconfigure。
+
+| 责任 | 当前代码 |
+|---|---|
+| 构建/检查等 Index Ops | `backend/internal/rag/indexlifecycle/service.go` |
+| 切换治理应用服务 | `backend/internal/contexts/governance/application/index_switch_service.go` |
+| 切换领域端口/结果 | `backend/internal/contexts/governance/domain/ports.go`、`release_stage.go` |
+| 旧实现适配 | `backend/internal/contexts/governance/infrastructure/index_switch_adapter.go` |
+| 服务组装 | `backend/internal/contexts/governance/infrastructure/factory.go` |
+| 当前 HTTP 接线 | `backend/api/handler/kb/handler_vector_contract.go`、`handler_index_lifecycle.go` |
+
+```mermaid
+flowchart TD
+  A[Index Ops 构建候选索引] --> B[健康检查]
+  B --> C[Handler 发起切换]
+  C --> D[IndexSwitchGovernanceService]
+  D --> E[CanSwitch / reason 校验]
+  E --> F[IndexSwitchAdapter]
+  F --> G[现有 active 切换实现]
+  G --异常或回退--> H[RollbackActive]
+```
+
+阅读顺序：`handler_vector_contract.go` 的切换调用点 → `application/index_switch_service.go` → `domain/ports.go` → `infrastructure/index_switch_adapter.go` → `rag/indexlifecycle/service.go`。AI 修改时要验证 reason、operator、审计、可切换条件和回滚路径；不要声称 Governance 服务负责索引构建或 Milvus 参数重配。
+
 ### 4.1 架构图
 
 ```mermaid

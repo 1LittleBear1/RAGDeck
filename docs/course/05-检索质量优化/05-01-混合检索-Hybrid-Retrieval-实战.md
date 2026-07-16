@@ -1,5 +1,12 @@
 # 05-01 混合检索 Hybrid Retrieval 实战
 
+> **DDD 重构导航**：当前 HTTP 主链是 `backend/api/handler/kb/handler.go` → `backend/internal/contexts/retrieval/application/retrieve_executor.go` → `infrastructure/hybrid_retriever_adapter.go` → `backend/internal/milvus/retrieval/hybrid_search.go`。领域端口位于 `contexts/retrieval/domain/ports.go`；`RetrieveCoreService` 是端口化目标用例，尚未接管 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["HTTP"] --> B["RetrieveExecutor"] --> C["HybridRetrieverAdapter"] --> D["Dense/Sparse"] --> E["融合与后处理"]
+```
+
 这一节讲本项目 Phase 2 检索质量优化的主干：混合检索。它不是简单把“向量检索 + 关键词检索”堆在一起，而是让 Dense（语义向量召回）和 Sparse（关键词/BM25 召回）并行工作，再把两路候选交给融合、去重、重排和证据治理。
 
 ## 1. 学完这一节你应该能看懂什么

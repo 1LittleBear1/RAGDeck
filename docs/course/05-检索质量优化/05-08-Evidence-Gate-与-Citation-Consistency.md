@@ -1,5 +1,13 @@
 # 05-08 Evidence Gate 与 Citation Consistency
 
+> **DDD 重构导航**：线上实现仍在 `backend/internal/milvus/retrieval/evidence_gate.go`、`citation_consistency.go`，由 `RetrieveExecutor` 经 `HybridRetrieverAdapter` 间接调用；DDD 契约见 `backend/internal/contexts/retrieval/domain/policies.go`、`ports.go`。`RetrieveCoreService` 展示目标顺序，但当前不是 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["候选证据"] --> B["Citation Check"] --> C["Evidence Gate"] -->|"通过"| D["返回证据"]
+  C -->|"不足"| E["拒答/降级"]
+```
+
 这一节讲证据门禁和引用一致性。企业知识问答不是“有结果就回答”，而是要判断证据是否足够、引用是否能支撑问题里的主张。Evidence Gate 负责“能不能答”，Citation Consistency 负责“引用支不支持”。
 
 ## 1. 学完这一节你应该能看懂什么

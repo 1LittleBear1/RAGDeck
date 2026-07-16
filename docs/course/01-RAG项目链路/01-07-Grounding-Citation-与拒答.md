@@ -1,5 +1,13 @@
 # 01-07 Grounding、Citation 与拒答
 
+> **DDD 重构导航**：领域边界位于 `backend/internal/contexts/retrieval/domain/policies.go`、`ports.go`。但当前 HTTP 主链仍是 `handler.go` → `RetrieveExecutor` → `HybridRetrieverAdapter` → `backend/internal/milvus/retrieval/evidence_gate.go`、`citation_consistency.go`。
+
+```mermaid
+flowchart LR
+  A["HTTP 检索"] --> B["RetrieveExecutor"] --> C["HybridRetrieverAdapter"] --> D["引用一致性"] --> E["证据门禁/拒答"]
+  F["DDD EvidencePolicy/CitationCheckerPort"] -. "迁移边界" .-> D
+```
+
 ## 1. 学完这一节你应该能看懂什么
 
 | 能力 | 对应项目文件 |

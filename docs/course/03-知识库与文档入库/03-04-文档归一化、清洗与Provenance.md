@@ -87,6 +87,31 @@ Provenance 可以理解成“来源追踪”。对一个 chunk 来说，它不�
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的归一化边界
+
+Document 上下文负责“何时归一化、归一化结果交给谁”，`documentparser` 负责“如何解析、清洗并保留来源信息”。这是一层应用编排加一层基础设施实现，而不是两套重复链路。
+
+| 责任 | 当前代码 |
+|---|---|
+| 入库编排 | `backend/internal/contexts/document/application/ingest_service.go` |
+| 归一化领域端口 | `backend/internal/contexts/document/domain/ports.go` |
+| 适配现有解析器 | `backend/internal/contexts/document/infrastructure/normalizer_adapter.go` |
+| Canonical 规范化 | `backend/internal/documentparser/canonical/normalizer.go` |
+| Provenance 与 sidecar | `backend/internal/documentparser/provenance.go`、`sidecar.go` |
+| Consumer 生命周期 | `backend/internal/ragqueue/consumer.go` |
+
+```mermaid
+flowchart TD
+  A[Consumer 已认领任务] --> B[IngestDocumentService.Ingest]
+  B --> C[DocumentNormalizer.Normalize]
+  C --> D[NormalizerAdapter]
+  D --> E[documentparser 解析与 Canonical 清洗]
+  E --> F[正文 + Provenance + normalizedPath]
+  F --> G[应用层继续切块]
+```
+
+排障和 AI 代码审查必须同时检查两层：若 `normalizer_adapter.go` 的字段转换丢失，即使 `provenance.go` 正确，来源信息也可能无法进入后续切片；若 Canonical 清洗规则错误，DDD 应用层也无法补救。建议按 `consumer.go` → `ingest_service.go` → `normalizer_adapter.go` → `documentparser/canonical/normalizer.go` → `provenance.go` 阅读。
+
 ### 4.1 清洗与来源追踪架构图
 
 ```mermaid

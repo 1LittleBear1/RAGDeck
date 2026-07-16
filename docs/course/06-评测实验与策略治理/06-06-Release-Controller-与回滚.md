@@ -6,8 +6,10 @@
 
 | 能力 | 对应项目文件 |
 |---|---|
-| 看懂发布阶段决策 | `backend/internal/rag/release/controller.go` |
-| 看懂发布控制测试 | `backend/internal/rag/release/controller_test.go` |
+| 看懂发布阶段常量与归一化 | `backend/internal/contexts/governance/domain/release_stage.go` |
+| 看懂发布阶段决策与回滚编排 | `backend/internal/contexts/governance/application/release_service.go` |
+| 看懂运行时覆盖适配与存储 | `backend/internal/contexts/governance/infrastructure/release_override_adapter.go`、`release_store.go` |
+| 看懂发布控制测试 | `backend/internal/contexts/governance/application/release_service_test.go` |
 | 看懂检索主链路如何使用发布决策 | `backend/api/handler/kb/handler.go` |
 | 看懂发布状态和回滚 API | `backend/api/handler/kb/handler.go` |
 | 对照回滚演练文档 | `backend/docs/rag/phase0-rollback-playbook.md` |
@@ -37,7 +39,7 @@ Runtime Override，中文叫运行时覆盖。它让管理员在不改持久配�
 
 ```mermaid
 flowchart TD
-  A["RAG Release Config"] --> B["release.Decide"]
+  A["RAG Release Config"] --> B["ReleaseGovernanceService.Decide"]
   C["Runtime Override"] --> B
   D["userID/userRole"] --> B
   B --> E{"UsePhase2?"}
@@ -63,45 +65,53 @@ stateDiagram-v2
 
 ## 5. 本项目核心代码精读
 
-文件：`backend/internal/rag/release/controller.go`
+文件：`backend/internal/contexts/governance/application/release_service.go`
 
 ```go
 // Decide 是发布控制器的核心入口。
 // 它在每次检索请求时决定使用 phase1 还是 phase2。
 // 如果 Phase2 不可用或运行时覆盖要求回滚，必须优先保护线上稳定性。
-func Decide(ragCfg config.RAGConfig, phase2Available bool, userID uint, userRole string) Decision {
+func (s *ReleaseGovernanceService) Decide(ctx context.Context, ragCfg config.RAGConfig, phase2Available bool, userID uint, userRole string) ReleaseDecision {
 	if !phase2Available {
-		return Decision{
-			Strategy: StrategyPhase1,
-			Stage:    StagePhase1,
+		return ReleaseDecision{
+			Strategy: domain.StrategyPhase1,
+			Stage:    domain.StagePhase1,
 			Reason:   "phase2_unavailable",
 		}
 	}
 
-	override := GetRuntimeOverride()
+	override := s.GetRuntimeOverride(ctx)
 	if override.Active {
-		stage := NormalizeStage(override.Stage)
-		if stage == StagePhase1 {
-			return Decision{
-				Strategy: StrategyPhase1,
-				Stage:    StagePhase1,
+		stage := domain.NormalizeStage(override.Stage)
+		if stage == domain.StagePhase1 {
+			return ReleaseDecision{
+				Strategy: domain.StrategyPhase1,
+				Stage:    domain.StagePhase1,
 				Reason:   firstNonEmpty(strings.TrimSpace(override.Reason), "runtime_override_phase1"),
 			}
 		}
 		return evaluateStage(ragCfg.Release, stage, userID, userRole, firstNonEmpty(strings.TrimSpace(override.Reason), "runtime_override"))
 	}
+	if !ragCfg.Release.Enabled {
+		return ReleaseDecision{
+			Strategy:  domain.StrategyPhase2,
+			Stage:     domain.StageFull,
+			Reason:    "legacy_flags",
+			UsePhase2: true,
+		}
+	}
 
-	return evaluateStage(ragCfg.Release, NormalizeStage(ragCfg.Release.Stage), userID, userRole, "")
+	return evaluateStage(ragCfg.Release, domain.NormalizeStage(ragCfg.Release.Stage), userID, userRole, "")
 }
 ```
 
-文件：`backend/internal/rag/release/controller.go`
+文件：`backend/internal/contexts/governance/application/release_service.go`
 
 ```go
 // evaluateStage 把发布阶段翻译成单个请求的路由决策。
 // 内部角色和白名单可以优先走 Phase2；小流量和批量阶段通过稳定桶控制比例。
 // 如果这里使用随机数，每次请求可能走不同策略，日志和用户体验都会变得不可解释。
-func evaluateStage(releaseCfg config.RAGReleaseConfig, stage string, userID uint, userRole string, reasonPrefix string) Decision {
+func evaluateStage(releaseCfg config.RAGReleaseConfig, stage string, userID uint, userRole string, reasonPrefix string) ReleaseDecision {
 	if isAllowlisted(userID, releaseCfg.UserAllowlist) {
 		return phase2Decision(stage, firstNonEmpty(reasonPrefix, "allowlist"))
 	}
@@ -110,28 +120,28 @@ func evaluateStage(releaseCfg config.RAGReleaseConfig, stage string, userID uint
 	}
 
 	switch stage {
-	case StagePhase1:
-		return Decision{Strategy: StrategyPhase1, Stage: StagePhase1, Reason: firstNonEmpty(reasonPrefix, "release_stage_phase1")}
-	case StageSmall:
+	case domain.StagePhase1:
+		return ReleaseDecision{Strategy: domain.StrategyPhase1, Stage: domain.StagePhase1, Reason: firstNonEmpty(reasonPrefix, "release_stage_phase1")}
+	case domain.StageSmall:
 		if matchesStableBucket(userID, releaseCfg.CanaryPercent) {
 			return phase2Decision(stage, firstNonEmpty(reasonPrefix, "canary_bucket"))
 		}
-		return Decision{Strategy: StrategyPhase1, Stage: stage, Reason: firstNonEmpty(reasonPrefix, "outside_canary_bucket")}
-	case StageFull:
+		return ReleaseDecision{Strategy: domain.StrategyPhase1, Stage: stage, Reason: firstNonEmpty(reasonPrefix, "outside_canary_bucket")}
+	case domain.StageFull:
 		return phase2Decision(stage, firstNonEmpty(reasonPrefix, "full_release"))
 	default:
-		return Decision{Strategy: StrategyPhase1, Stage: StagePhase1, Reason: firstNonEmpty(reasonPrefix, "invalid_stage")}
+		return ReleaseDecision{Strategy: domain.StrategyPhase1, Stage: domain.StagePhase1, Reason: firstNonEmpty(reasonPrefix, "invalid_stage")}
 	}
 }
 ```
 
-文件：`backend/internal/rag/release/controller.go`
+文件：`backend/internal/contexts/governance/application/release_service.go`
 
 ```go
 // RollbackPlan 是回滚操作的标准步骤说明。
 // 它让运维和研发在紧急情况下按固定清单执行，而不是临时猜哪些开关要关。
 // 如果新增高风险策略，也应该把对应关闭动作加入类似回滚清单。
-func RollbackPlan() []string {
+func (s *ReleaseGovernanceService) RollbackPlan() []string {
 	return []string{
 		"Set runtime release stage to phase1 via /api/admin/kb/release/rollback",
 		"Disable RAG_ENABLE_HYBRID_RETRIEVAL in persistent config after emergency rollback",
@@ -163,8 +173,11 @@ func RollbackPlan() []string {
 
 ```text
 请阅读发布控制器实现：
-backend/internal/rag/release/controller.go
-backend/internal/rag/release/controller_test.go
+backend/internal/contexts/governance/domain/release_stage.go
+backend/internal/contexts/governance/application/release_service.go
+backend/internal/contexts/governance/application/release_service_test.go
+backend/internal/contexts/governance/infrastructure/release_override_adapter.go
+backend/internal/contexts/governance/infrastructure/release_store.go
 backend/api/handler/kb/handler.go
 backend/docs/rag/phase0-rollback-playbook.md
 
@@ -191,7 +204,7 @@ RuntimeOverride 的优先级；
 
 | 症状 | 可能原因 | 检查位置 | 修复结果 |
 |---|---|---|---|
-| 外部用户仍走 Phase1 | 当前 stage 是 internal 或未命中桶 | `release.Decide` reason | 调整阶段或灰度比例 |
+| 外部用户仍走 Phase1 | 当前 stage 是 internal 或未命中桶 | `ReleaseGovernanceService.Decide` 的 `Reason` | 调整阶段或灰度比例 |
 | 回滚后仍走 Phase2 | RuntimeOverride 未设置到 phase1 | `/release/status`、`GetRuntimeOverride` | 重新调用 rollback |
 | 小流量样本不稳定 | 使用了请求随机而非稳定桶 | `matchesStableBucket` | 同一用户稳定落桶 |
 | Phase2 不可用时报错 | 未检查 `phase2Available` | `Decide` 调用处 | 不可用时走 Phase1 |

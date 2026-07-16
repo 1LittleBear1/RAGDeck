@@ -91,6 +91,30 @@ type ProviderError struct {
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的解析链路
+
+解析实现仍位于 `documentparser` 与 `parserprovider`，DDD 重构没有把这些成熟基础设施复制进领域层，而是通过 Document 上下文的端口和适配器调用它们。
+
+| 层次 | 当前代码 | 作用 |
+|---|---|---|
+| 队列入口 | `backend/internal/ragqueue/consumer.go` | `HandleKnowledgeIngest` 认领任务并调用 `ingestKnowledgeDocumentViaService` |
+| Document 应用层 | `backend/internal/contexts/document/application/ingest_service.go` | `IngestDocumentService.Ingest` 编排加载、归一化、切块、向量写入 |
+| Document 领域端口 | `backend/internal/contexts/document/domain/ports.go` | 用 `DocumentNormalizer` 隔离具体解析器 |
+| Document 基础设施适配 | `backend/internal/contexts/document/infrastructure/normalizer_adapter.go` | 把领域端口桥接到现有解析能力 |
+| 解析基础设施 | `backend/internal/documentparser/*`、`backend/internal/parserprovider/*` | 本地解析、HTTP Provider、Docling sidecar 与规范化数据结构 |
+
+```mermaid
+flowchart LR
+  A[ragqueue Consumer] --> B[IngestDocumentService.Ingest]
+  B --> C[DocumentNormalizer 端口]
+  C --> D[NormalizerAdapter]
+  D --> E[documentparser]
+  E --> F[本地解析或 Docling Provider]
+  F --> G[规范化文档返回应用层]
+```
+
+阅读顺序应调整为：`ragqueue/consumer.go` 的 `ingestKnowledgeDocumentViaService` → `contexts/document/application/ingest_service.go` → `contexts/document/infrastructure/normalizer_adapter.go` → `documentparser/provider.go` → `parserprovider/docling.go`。AI 提示词中要强调：`documentparser` 是仍在使用的基础设施，不要仅因它不在 `contexts` 下就标记为遗留废弃代码。
+
 ### 4.1 入库解析总架构
 
 ```mermaid

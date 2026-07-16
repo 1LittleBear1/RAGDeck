@@ -1,5 +1,12 @@
 # 05-07 Parent-Child Retrieval
 
+> **DDD 重构导航**：检索侧线上回填仍在 `backend/internal/milvus/retrieval/parent_child.go`；DDD 端口在 `backend/internal/contexts/retrieval/domain/ports.go`，策略适配器在 `infrastructure/policy_adapters.go`。父子元数据的入库来源应同时阅读 `backend/internal/contexts/document/application/ingest_service.go` 及其切块适配器。HTTP 主链仍走 `RetrieveExecutor`。
+
+```mermaid
+flowchart LR
+  A["Document 切块元数据"] --> B["子块写入"] --> C["RetrieveExecutor 检索"] --> D["ParentChild 回填"] --> E["完整上下文"]
+```
+
 这一节讲父子块检索。小 chunk 更容易召回精确信号，但回答复杂问题时常常缺上下文；大 chunk 上下文完整，但召回不够精确。Parent-Child Retrieval 用 child 负责命中，用 parent 或 sibling window 负责补上下文。
 
 ## 1. 学完这一节你应该能看懂什么

@@ -46,6 +46,29 @@
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的观测与治理边界
+
+Prometheus 指标采集仍是平台级基础设施，真实实现位于 `internal/observability/metrics`；Governance 上下文不会替代计数器和直方图，而是把运行数据聚合为发布/验收门禁。阅读时要区分“观测信号”和“治理决策”。
+
+| 责任 | 当前代码 |
+|---|---|
+| RAG 指标定义与记录 | `backend/internal/observability/metrics/rag_metrics.go` |
+| Handler/Consumer 埋点 | `backend/api/handler/kb/handler.go`、`backend/internal/ragqueue/consumer.go` |
+| 治理门应用服务 | `backend/internal/contexts/governance/application/gate_service.go` |
+| 指标数据聚合适配 | `backend/internal/contexts/governance/infrastructure/gate_data_collector.go` |
+| 治理指标契约 | `backend/internal/contexts/governance/domain/metric.go`、`gate.go` |
+
+```mermaid
+flowchart LR
+  A[请求与入库埋点] --> B[Prometheus RAG Metrics]
+  A --> C[业务日志/DAO 数据]
+  C --> D[GateDataCollector]
+  D --> E[Governance GateService]
+  E --> F[门禁结果/派生告警]
+```
+
+建议先读 `rag_metrics.go` 理解实时指标，再读 `gate_data_collector.go` 理解治理门使用了哪些持久化数据，最后读 `gate_service.go`。AI 提示词必须要求它说明数据来源、时间窗和聚合口径，不能把 Prometheus 指标与 Governance 门禁字段当成同一份数据。
+
 ### 4.1 架构图
 
 ```mermaid

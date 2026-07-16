@@ -79,6 +79,32 @@ chunk 与 embedding 对齐的意思是：`docs[i]` 必须对应 `vectors[i]`，�
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的切块导航
+
+切块算法仍由 `internal/milvus/chunking` 提供；Document 上下文通过 `ChunkingPolicy` 端口和 `ChunkingAdapter` 使用它。领域层只保留稳定的文档片段与向量内容契约，不应复制 Markdown、表格、OCR 等策略实现。
+
+| 层次 | 当前代码 |
+|---|---|
+| 应用编排 | `backend/internal/contexts/document/application/ingest_service.go` |
+| 领域片段/端口 | `backend/internal/contexts/document/domain/chunk.go`、`ports.go` |
+| 上下文增强 | `backend/internal/contexts/document/domain/embedding.go` |
+| 切块适配器 | `backend/internal/contexts/document/infrastructure/chunking_adapter.go` |
+| 真实策略实现 | `backend/internal/milvus/chunking/router.go` 及各 `*_strategy.go` |
+| 向量写入适配 | `backend/internal/contexts/document/infrastructure/indexer_adapter.go` |
+
+```mermaid
+flowchart LR
+  A[IngestDocumentService] --> B[ChunkingPolicy]
+  B --> C[ChunkingAdapter]
+  C --> D[Milvus Chunking Router]
+  D --> E[Markdown / 表格 / OCR / 结构化策略]
+  E --> F[DocumentChunk]
+  F --> G[PrepareChunks 构建向量文本]
+  G --> H[IndexerAdapter]
+```
+
+这里最重要的不变量仍是“片段正文、元数据和向量文本一一对应”。阅读顺序：`ingest_service.go` → `domain/chunk.go` → `chunking_adapter.go` → `milvus/chunking/router.go` → 具体策略 → `domain/embedding.go`。让 AI 调整策略时，应要求它同时验证适配器转换、`SplitStrategy/SplitVersion` 元数据和 Milvus 写入前的片段数量，不能只改单个策略文件。
+
 ### 4.1 从异步入库到向量写入的主链路
 
 ```mermaid

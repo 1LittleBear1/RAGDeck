@@ -13,6 +13,15 @@
 
 这一节就围绕这些问题展开。读完以后，你应该能把本项目“从配置到运行时 Collection 解析，再到知识库绑定”的完整链路讲出来，并且知道如何排查“有数据但检索不到”的问题。
 
+> **DDD 重构导航**：Collection 解析的入库边界在 `backend/internal/contexts/document/application/ingest_service.go`，端口在 `domain/ports.go`，适配实现在 `infrastructure/*adapter.go`；检索侧由 `backend/internal/contexts/retrieval/application/retrieve_executor.go` 按 Collection 目标执行。`backend/internal/milvus/collection_resolver.go` 与 `storage/indexer.go` 仍是基础设施。
+
+```mermaid
+flowchart LR
+  A["知识库绑定"] --> B["CollectionResolverPort"] --> C["Milvus Collection 解析"]
+  C --> D["Document 入库"]
+  C --> E["RetrieveExecutor 检索"]
+```
+
 ## 1. 学完这一节你应该能看懂什么
 
 学完这一节，你应该能看懂以下项目内容：

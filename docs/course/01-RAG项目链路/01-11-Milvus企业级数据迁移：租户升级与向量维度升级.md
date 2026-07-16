@@ -1,5 +1,15 @@
 # 01-11 Milvus 企业级数据迁移：小租户升级大租户与向量维度升级
 
+> **项目代码导航（DDD 重构后）**：迁移期间的文档重建应沿 `backend/internal/contexts/document/application/ingest_service.go` → `infrastructure/indexer_adapter.go` → `backend/internal/milvus/storage/indexer.go` 理解；切读验证沿 `backend/internal/contexts/retrieval/application/retrieve_executor.go` → 检索适配器 → `backend/internal/milvus/retrieval/*`。这是迁移设计阅读图，不代表仓库已经实现完整的双写迁移控制器。
+
+```mermaid
+flowchart LR
+  A["旧 Collection"] --> B["回填/双写（ proposed design ）"] --> C["新 Collection"]
+  D["Document 入库适配器"] --> C
+  E["RetrieveExecutor 影子读验证"] --> C
+  E --> A
+```
+
 这一节讲两个企业级 RAG 平台里一定会遇到的问题：
 
 ```text

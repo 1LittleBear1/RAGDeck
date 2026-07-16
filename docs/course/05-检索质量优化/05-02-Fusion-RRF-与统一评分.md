@@ -1,5 +1,12 @@
 # 05-02 Fusion、RRF 与统一评分
 
+> **DDD 重构导航**：当前主链经 `RetrieveExecutor`、`HybridRetrieverAdapter` 调用 `backend/internal/milvus/retrieval/fusion.go`；DDD 策略契约和适配器分别在 `backend/internal/contexts/retrieval/domain/policies.go` 与 `infrastructure/policy_adapters.go`。`RetrieveCoreService` 当前不是 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["RetrieveExecutor"] --> B["HybridRetrieverAdapter"] --> C["Dense/Sparse 候选"] --> D["Fusion"] --> E["Dedupe"]
+```
+
 这一节讲混合检索里的“合并候选”问题。Dense 分数、Sparse 分数、Rerank 分数不是同一种东西，不能直接相加或直接排序。本项目用 `fusion.go` 把多路候选转换成统一主分，并保留每一路贡献，方便前端解释、策略对比和线上排障。
 
 ## 1. 学完这一节你应该能看懂什么

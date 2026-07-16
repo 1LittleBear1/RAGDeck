@@ -1,5 +1,14 @@
 # 01-02 Embedding、向量空间与相似度：项目功能精读
 
+> **DDD 重构后的阅读导航（2026-07）**：查询向量化的在线 HTTP 主链是 `backend/api/handler/kb/handler.go` → `backend/internal/contexts/retrieval/application/retrieve_executor.go` → `backend/internal/contexts/retrieval/infrastructure/*_retriever_adapter.go` → `backend/internal/milvus/retrieval/search.go`；文档向量化则从 `backend/internal/contexts/document/application/ingest_service.go` 经 `backend/internal/contexts/document/infrastructure/indexer_adapter.go` 委托 `backend/internal/milvus/storage/indexer.go`。两者必须处于同一向量模型空间。`RetrieveCoreService` 目前不是 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["查询文本"] --> B["RetrieveExecutor"] --> C["检索适配器"] --> D["查询向量与 Milvus 搜索"]
+  E["归一化文档"] --> F["IngestDocumentService"] --> G["IndexerAdapter"] --> H["文档向量与 Milvus 写入"]
+  D -. "同一模型与维度" .- H
+```
+
 这一节不急着让你从零实现一个向量检索系统。我们的目标更直接：**读懂当前项目里 Embedding、Milvus 向量检索、Semantic Cache 这几段代码为什么这样写**。
 
 很多同学第一次看这块代码会有一个感觉：每个单词好像都认识，但串起来就不知道系统到底在干什么。比如：
@@ -14,6 +23,17 @@
 这一节就围绕这些问题展开。读完以后，你应该不是只知道“Embedding 是把文本变成向量”，而是能把本项目中的真实链路讲出来。
 
 ## 1. 学完这一节你应该能看懂什么
+
+查询向量与文档向量虽然共用模型空间，但生命周期不同：查询侧允许命中短期进程内缓存，文档侧必须让每个 chunk 与自己的向量一一对齐后再写入 Collection。
+
+```mermaid
+flowchart TD
+  A["查询文本"] --> B{"查询向量缓存命中？"}
+  B -->|"是"| C["复用 query embedding"]
+  B -->|"否"| D["调用 embedding 模型"] --> E["写查询向量缓存"] --> C
+  C --> F["Milvus 相似度搜索"]
+  G["文档 chunk"] --> H["逐块生成 document embedding"] --> I["校验向量维度"] --> J["chunk 与向量对齐写入"]
+```
 
 学完这一节，你应该能看懂以下项目内容：
 

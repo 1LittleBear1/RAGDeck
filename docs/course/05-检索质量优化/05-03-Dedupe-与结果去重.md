@@ -1,5 +1,12 @@
 # 05-03 Dedupe 与结果去重
 
+> **DDD 重构导航**：线上去重仍在 `backend/internal/milvus/retrieval/dedupe.go`，由 `RetrieveExecutor` 经 `HybridRetrieverAdapter` 间接触发；领域候选结构见 `backend/internal/contexts/retrieval/domain/candidate.go`，目标用例中的去重位置见 `application/retrieve_core_service.go`，但它不是当前 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["多路候选"] --> B["Fusion"] --> C["Dedupe"] --> D["唯一候选"] --> E["Rerank"]
+```
+
 这一节讲检索质量里很容易被低估的一步：去重。混合检索会让同一个证据被 Dense、Sparse、表格块、父子块等多种路径命中。如果不去重，用户会看到重复证据；如果去重过度，又可能把真正有差异的上下文删掉。
 
 ## 1. 学完这一节你应该能看懂什么

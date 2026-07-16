@@ -42,6 +42,31 @@ Benchmark 不等于“跑得越快越好”。如果低延迟来自牺牲召回�
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的 Benchmark 与治理关系
+
+Benchmark 仍是 Milvus 运维工具，不属于 Governance 领域实现。它产出容量和性能证据；Governance 的 `GateDataCollector` 与 `GateService` 则基于线上时间窗数据做发布/验收门禁。离线压测结果可以支持决策，但当前代码不能被描述为“Benchmark Runner 直接调用 GateService”。
+
+| 责任 | 当前代码 |
+|---|---|
+| 压测模型与执行器 | `backend/internal/milvus/benchmark/types.go`、`runner.go` |
+| 压测档位 | `backend/internal/milvus/benchmark/profiles.go` |
+| 命令入口 | `backend/cmd/retrieval-benchmark/main.go` |
+| 治理门计算 | `backend/internal/contexts/governance/application/gate_service.go` |
+| 线上数据聚合 | `backend/internal/contexts/governance/infrastructure/gate_data_collector.go` |
+| 治理领域指标 | `backend/internal/contexts/governance/domain/metric.go`、`gate.go` |
+
+```mermaid
+flowchart LR
+  A[Benchmark Profile] --> B[Runner]
+  B --> C[吞吐/延迟/资源报告]
+  C -.人工或流水线证据.-> D[容量规划与发布评审]
+  E[线上业务数据] --> F[GateDataCollector]
+  F --> G[GateService]
+  G --> D
+```
+
+建议阅读顺序：`profiles.go` → `types.go` → `runner.go` → 命令入口；再单独阅读 `gate_data_collector.go` 和 `gate_service.go`，对比离线压测与线上门禁口径。AI 提示词应明确要求标注数据来源，除非源码新增了显式调用，否则不能画出 Benchmark 自动触发 Governance 门禁的实线调用关系。
+
 ### 4.1 架构图
 
 ```mermaid

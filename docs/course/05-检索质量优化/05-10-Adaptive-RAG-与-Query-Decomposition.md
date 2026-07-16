@@ -6,8 +6,9 @@
 
 | 能力 | 对应项目文件 |
 |---|---|
-| 看懂 Phase3 管理的高级检索开关 | `backend/internal/rag/phase3/contract.go` |
-| 看懂策略状态、版本和回滚记录 | `backend/internal/rag/phase3admin/state.go` |
+| 看懂治理上下文管理的高级检索开关 | `backend/internal/contexts/governance/domain/flag_state.go` |
+| 看懂策略状态、版本和回滚编排 | `backend/internal/contexts/governance/application/strategy_service.go` |
+| 看懂配置持久化与热更新适配 | `backend/internal/contexts/governance/infrastructure/strategy_flag_store.go` |
 | 看懂 Query Decomposition 教学任务 | `docs/docs_teach/TASK-010-query-decomposition.md` |
 | 看懂 Adaptive RAG 教学任务 | `docs/docs_teach/TASK-011-adaptive-rag.md` |
 | 看懂当前检索请求里的 query type 和 strategy version | `backend/internal/milvus/retrieval/options.go` |
@@ -64,10 +65,10 @@ flowchart TD
 
 ## 5. 本项目核心代码精读
 
-文件：`backend/internal/rag/phase3/contract.go`
+文件：`backend/internal/contexts/governance/domain/flag_state.go`
 
 ```go
-// managedFeatureFlags 是 Phase3 高级策略的受管开关清单。
+// managedFeatureFlags 是治理上下文的受管开关清单。
 // Admin、回滚、状态列表和配置热更新都以它为准；
 // 如果新增策略但没加入这里，前端和回滚链路可能看不到它。
 var managedFeatureFlags = []string{
@@ -93,23 +94,23 @@ var rollbackOrder = []string{
 }
 ```
 
-文件：`backend/internal/rag/phase3admin/state.go`
+文件：`backend/internal/contexts/governance/infrastructure/strategy_flag_store.go`。它调用 `domain/flag_state.go` 的受管开关与状态规则；Handler 则通过 `application/strategy_service.go` 和适配器进入这里。
 
 ```go
 // UpdateFlag 是策略中心更新高级检索开关的入口。
 // 它不是简单改 bool，而是校验状态、记录操作、保存版本，并触发检索管理器重配置。
-func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled bool, status string, rolloutPercentage int, reason string, operatorID uint) (FlagState, error) {
-	if !phase3.IsManagedFeatureFlag(flagKey) {
-		return FlagState{}, fmt.Errorf("unsupported flag_key: %s", flagKey)
+func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled bool, status string, rolloutPercentage int, reason string, operatorID uint) (strategyFlagState, error) {
+	if !govdomain.IsManagedFeatureFlag(flagKey) {
+		return strategyFlagState{}, fmt.Errorf("unsupported flag_key: %s", flagKey)
 	}
 	if strings.TrimSpace(reason) == "" {
-		return FlagState{}, fmt.Errorf("reason is required")
+		return strategyFlagState{}, fmt.Errorf("reason is required")
 	}
 	if rolloutPercentage < 0 || rolloutPercentage > 100 {
-		return FlagState{}, fmt.Errorf("rollout_percentage must be between 0 and 100")
+		return strategyFlagState{}, fmt.Errorf("rollout_percentage must be between 0 and 100")
 	}
-	if !phase3.IsStrategyStatus(status) {
-		return FlagState{}, fmt.Errorf("unsupported status: %s", status)
+	if !govdomain.IsStrategyStatus(status) {
+		return strategyFlagState{}, fmt.Errorf("unsupported status: %s", status)
 	}
 
 	// 高风险策略不能从关闭直接全量启用。
@@ -117,18 +118,18 @@ func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled
 	current := flagStates[flagKey]
 	fromStatus := current.Status
 	fromRollout := current.RolloutPercentage
-	if isHighRiskFlag(flagKey) && !current.Enabled && enabled && status != phase3.StatusShadow && status != phase3.StatusCanary {
-		return FlagState{}, fmt.Errorf("high-risk flag %s must be enabled through shadow or canary first", flagKey)
+	if isHighRiskFlag(flagKey) && !current.Enabled && enabled && status != govdomain.FlagStatusShadow && status != govdomain.FlagStatusCanary {
+		return strategyFlagState{}, fmt.Errorf("high-risk flag %s must be enabled through shadow or canary first", flagKey)
 	}
 
 	snapshot := *cfg
 	if !cfg.RAG.FeatureFlags.SetPhase3StrategyFlag(flagKey, enabled) {
-		return FlagState{}, fmt.Errorf("failed to apply flag_key: %s", flagKey)
+		return strategyFlagState{}, fmt.Errorf("failed to apply flag_key: %s", flagKey)
 	}
 	applyRolloutSideEffects(cfg, flagKey, status, rolloutPercentage)
 	if err := reconfigureManager(ctx, cfg); err != nil {
 		*cfg = snapshot
-		return FlagState{}, err
+		return strategyFlagState{}, err
 	}
 
 	current.Enabled = enabled
@@ -148,10 +149,10 @@ func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled
 |---|---|---|
 | `query_type` | 问题类型 | 检索选项、语义缓存 scope |
 | `strategy_version` | 策略版本 | 检索选项、缓存、日志 |
-| `Feature Flag` | 功能开关 | `phase3.ManagedFeatureFlags()` |
+| `Feature Flag` | 功能开关 | `domain.ManagedFeatureFlags()` |
 | `shadow` | 影子模式，只观察不直接影响 | 高风险策略上线前 |
 | `canary` | 小流量灰度 | 策略中心状态 |
-| `rollback_order` | 回滚顺序 | `phase3.RollbackOrder()` |
+| `rollback_order` | 回滚顺序 | `domain.RollbackOrder()` |
 | Query Decomposition | 复杂问题拆分 | `TASK-010` 设计资料 |
 
 Adaptive RAG 和 Semantic Cache 有强关系：如果同一个 query 在不同策略下可能返回不同结果，缓存 scope 就必须包含 `strategy_version` 和 `query_type`。
@@ -165,7 +166,7 @@ Adaptive RAG 和 Semantic Cache 有强关系：如果同一个 query 在不同�
 ## 8. 如何让 AI 在本项目里复现或扩展这个功能
 
 ```text
-请阅读 `backend/internal/rag/phase3/contract.go`、`phase3admin/state.go`、
+请阅读 `backend/internal/contexts/governance/domain/flag_state.go`、`backend/internal/contexts/governance/application/strategy_service.go`、`backend/internal/contexts/governance/infrastructure/strategy_flag_adapter.go`，
 `docs/docs_teach/TASK-010-query-decomposition.md` 和 `TASK-011-adaptive-rag.md`。
 我要把 Query Decomposition 作为一个新的高级检索策略接入。
 请先输出：

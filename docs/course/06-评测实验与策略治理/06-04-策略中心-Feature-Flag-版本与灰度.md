@@ -10,7 +10,9 @@
 | 看懂策略影响和 Gate 摘要 API | `backend/api/handler/kb/handler_strategy_insights.go` |
 | 看懂策略中心页面 | `admin/src/components/admin/strategy-center-page.tsx` |
 | 看懂策略中心使用说明 | `docs/admin页面功能详解/07-策略中心使用说明.md` |
-| 看懂策略治理底层模块 | `backend/internal/rag/phase3admin`、`backend/internal/rag/phase3` |
+| 看懂策略治理领域规则 | `backend/internal/contexts/governance/domain/flag_state.go` |
+| 看懂策略治理应用编排 | `backend/internal/contexts/governance/application/strategy_service.go` |
+| 看懂配置、版本记录的基础设施适配 | `backend/internal/contexts/governance/infrastructure/strategy_flag_adapter.go`、`strategy_flag_store.go` |
 
 ## 2. 先用业务场景讲清楚它为什么存在
 
@@ -45,7 +47,9 @@ Impact，中文叫策略影响。它结合在线检索日志和离线报告，�
 flowchart TD
   A["StrategyCenterPage"] --> B["策略开关 API"]
   A --> C["策略洞察 API"]
-  B --> D["phase3admin"]
+  B --> D["Governance 应用层 StrategyGovernanceService"]
+  D --> E["领域层开关规则"]
+  D --> F["基础设施层配置与版本存储"]
   D --> E["Feature Flag 状态与版本"]
   C --> F["评测报告 Report"]
   C --> G["在线检索日志 KBRetrieveLog"]
@@ -72,7 +76,7 @@ flowchart TD
 
 ```go
 // UpdateStrategyFlag 是策略中心修改开关和灰度比例的入口。
-// 它不直接改检索代码，而是把用户操作交给 phase3admin 统一校验、记录版本和维护状态。
+// 它不直接改检索代码，而是把用户操作交给 Governance 应用服务统一编排；领域层校验规则，基础设施层记录版本并更新配置。
 // 下游检索链路会按这些 Feature Flag 决定是否启用具体策略能力。
 func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 	flagKey := strings.TrimSpace(c.Param("flag_key"))
@@ -89,16 +93,15 @@ func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 
 	// UpdateFlag 会处理 enabled、status、rollout_percentage 和 reason。
 	// 如果绕过这个入口直接改全局配置，会丢失版本、操作记录和审计事件。
-	state, err := phase3admin.UpdateFlag(
-		ctx,
-		&config.Global,
-		flagKey,
-		req.Enabled,
-		strings.TrimSpace(req.Status),
-		req.RolloutPercentage,
-		strings.TrimSpace(req.Reason),
-		middleware.GetUserID(c),
-	)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	state, err := svc.UpdateFlag(ctx, govdomain.UpdateFlagRequest{
+		FlagKey:           flagKey,
+		Enabled:           req.Enabled,
+		Status:            strings.TrimSpace(req.Status),
+		RolloutPercentage: req.RolloutPercentage,
+		Reason:            strings.TrimSpace(req.Reason),
+		OperatorID:        middleware.GetUserID(c),
+	})
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -122,17 +125,16 @@ func RollbackStrategy(ctx context.Context, c *app.RequestContext) {
 
 	targetVersion := strings.TrimSpace(req.TargetVersion)
 	if targetVersion == "" {
-		targetVersion = phase3.StrategyTargetPhase2Baseline
+		targetVersion = govdomain.StrategyTargetPhase2Baseline
 	}
 
-	result, err := phase3admin.Rollback(
-		ctx,
-		&config.Global,
-		targetVersion,
-		req.FlagKeys,
-		strings.TrimSpace(req.Reason),
-		middleware.GetUserID(c),
-	)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	result, err := svc.Rollback(ctx, govdomain.RollbackRequest{
+		TargetVersion: targetVersion,
+		FlagKeys:      req.FlagKeys,
+		Reason:        strings.TrimSpace(req.Reason),
+		OperatorID:    middleware.GetUserID(c),
+	})
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -208,7 +210,7 @@ docs/admin页面功能详解/07-策略中心使用说明.md
 请输出：
 Feature Flag 列表、更新、版本、回滚、Impact、Gate 的 API 链路；
 每个策略状态和 rollout_percentage 的含义；
-如果新增一个策略开关 RAG_ENABLE_X，需要修改哪些 phase3、phase3admin、handler、前端类型和测试；
+如果新增一个策略开关 RAG_ENABLE_X，需要修改哪些 Governance 领域规则、应用服务、基础设施适配、handler、前端类型和测试；
 上线、灰度、回滚的验收清单。
 ```
 
@@ -227,7 +229,7 @@ Feature Flag 列表、更新、版本、回滚、Impact、Gate 的 API 链路；
 
 | 症状 | 可能原因 | 检查位置 | 修复结果 |
 |---|---|---|---|
-| 策略开关无法修改 | `flag_key` 不受支持或状态非法 | `phase3.IsManagedFeatureFlag`、`UpdateFlag` | 使用受管开关 |
+| 策略开关无法修改 | `flag_key` 不受支持或状态非法 | `govdomain.IsManagedFeatureFlag`、`StrategyGovernanceService.UpdateFlag` | 使用受管开关 |
 | Gate 显示 missing report | 没有成功评测报告 | `findLatestRelevantEvalContext` | 先跑相关评测 |
 | Impact 样本不足 | baseline 或 candidate 日志少于阈值 | `strategySampleTooSmall` | 延长观察窗口或增加流量 |
 | 回滚后仍有异常 | 只回滚了部分开关 | `RollbackStrategy` 请求体 | 执行全量回滚到 baseline |

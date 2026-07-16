@@ -67,6 +67,30 @@
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的排障地图
+
+重构后排障不能只盯 Handler 或 Consumer。一次上传跨越 KB 命令边界、队列生命周期、Document 应用服务和底层解析/Milvus；不过当前 HTTP 上传入口仍是 `handler.UploadDocument`，不要误写成已经完全走 `DocumentCommandService.Upload`。
+
+| 症状阶段 | 首查代码 |
+|---|---|
+| HTTP 未受理、校验或落盘失败 | `backend/api/handler/kb/handler.go` 的 `UploadDocument` |
+| doc/job 创建或发布失败 | `handler.go`、`backend/internal/ragqueue/queue.go`；同时对照 `contexts/kb/application/document_command_service.go` 的目标补偿契约 |
+| 消息未消费、重复消费、重试异常 | `backend/internal/ragqueue/consumer.go`、`redis_stream.go` |
+| 解析、切块、写 Milvus 失败 | `backend/internal/contexts/document/application/ingest_service.go` 与 `infrastructure/*_adapter.go` |
+| 实际解析或索引底座错误 | `backend/internal/documentparser/*`、`backend/internal/milvus/*` |
+| 管理端任务状态 | `backend/internal/contexts/kb/application/job_service.go` 与现有 `model` DAO |
+
+```mermaid
+flowchart LR
+  A[UploadDocument 日志] --> B[doc/job 与 publish]
+  B --> C[ragqueue claim/retry 日志]
+  C --> D[IngestDocumentService 错误类型]
+  D --> E[documentparser 或 Milvus 根因]
+  E --> F[Consumer 更新最终状态与指标]
+```
+
+推荐给 AI 的排障提示词：先沿 `job_id/document_id/kb_id` 搜索日志，再核对 `HandleKnowledgeIngest` 是否调用 `ingestKnowledgeDocumentViaService`，按 `parse_error`、`embedding_error`、`milvus_write_error` 分流到 Document 适配器和真实基础设施；同时检查 Consumer 的 claim、重试和终态保护，不要把应用层 `Ingest` 当作任务状态机。
+
 ### 4.1 Admin 入库日志架构图
 
 ```mermaid

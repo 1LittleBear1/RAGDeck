@@ -1,5 +1,12 @@
 # 05-06 Dynamic TopK 与 Token Budget
 
+> **DDD 重构导航**：线上规则实现仍在 `backend/internal/milvus/retrieval/topk_policy.go` 并由混合检索链触发；DDD 策略契约在 `backend/internal/contexts/retrieval/domain/policies.go`，适配器在 `infrastructure/policy_adapters.go`。HTTP 主链仍走 `RetrieveExecutor`，不是 `RetrieveCoreService`。
+
+```mermaid
+flowchart LR
+  A["请求 TopK"] --> B["混合检索候选"] --> C["动态 TopK"] --> D["Token Budget"] --> E["最终证据"]
+```
+
 这一节讲 TopK 和上下文预算。TopK 不是越大越好：太小会漏证据，太大会增加延迟、token 成本和幻觉风险。本项目用规则版 Dynamic TopK、策略版 Strategic TopK、Token Budget Guard 和 Score Cliff Guard 共同控制返回证据数量。
 
 ## 1. 学完这一节你应该能看懂什么

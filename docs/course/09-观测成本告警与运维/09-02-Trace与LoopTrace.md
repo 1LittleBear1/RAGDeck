@@ -38,6 +38,27 @@
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的 Trace 定位
+
+`LoopTrace` 客户端仍属于观测基础设施，检索调试 Trace 仍由 Handler 链路生产；Governance 领域中的 `trace.go` 描述治理动作需要的追踪契约。三者用途相连，但不是同一个 Trace 存储实现。
+
+| 类型 | 当前代码 | 用途 |
+|---|---|---|
+| 外部 LoopTrace 上报 | `backend/internal/observability/looptrace/client.go` | 将链路事件发送到观测后端 |
+| 检索调试视图 | `backend/api/handler/kb/retrieval_debug_trace_v2.go` | 展示路由、召回、重排、证据门等调试信息 |
+| 治理追踪契约 | `backend/internal/contexts/governance/domain/trace.go` | 让发布、实验和补偿动作共享 trace/request 标识语义 |
+| 治理接口转换 | `backend/internal/contexts/governance/interfaces/converter.go` | 在领域对象和 HTTP DTO 之间转换 |
+
+```mermaid
+flowchart TD
+  A[一次检索 request_id] --> B[检索调试 Trace]
+  A --> C[LoopTrace 观测事件]
+  A --> D[Governance 治理动作 trace_id]
+  D --> E[实验/发布/补偿审计链]
+```
+
+阅读顺序：`retrieval_debug_trace_v2.go` → `looptrace/client.go` → `contexts/governance/domain/trace.go` → 涉及的 Governance 应用服务。让 AI 扩展 Trace 时，要求它先区分实时调试、外部观测、治理审计三类数据，再决定字段放置位置，避免把供应商客户端引入领域层。
+
 ### 4.1 架构图
 
 ```mermaid

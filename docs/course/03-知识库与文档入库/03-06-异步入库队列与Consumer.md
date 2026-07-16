@@ -81,6 +81,33 @@ Consumer 是消费队列消息的后台处理器。它不是页面请求处理�
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的真实消费链
+
+本节是最容易被旧教程误读的一处：队列、任务认领、重试、终态保护仍由 `ragqueue.Consumer` 管理；真正的“解析 → 切块 → 写索引”已经由 Consumer 通过 `ingestKnowledgeDocumentViaService` 委托给 Document 应用层。
+
+```mermaid
+flowchart TD
+  A[ragqueue 收到 knowledge_ingest] --> B[HandleKnowledgeIngest]
+  B --> C[校验 payload 与终态]
+  C --> D[ClaimForProcessing]
+  D --> E[ingestKnowledgeDocumentViaService]
+  E --> F[NewIngestServiceFromGlobals]
+  F --> G[IngestDocumentService.Ingest]
+  G --> H[归一化 → 切块 → Milvus 写入]
+  H --> I[Consumer 更新 job/document 完成状态]
+  G -- 失败 --> J[Consumer 重试、退避或 dead]
+```
+
+| 边界 | 当前负责人 | 代码位置 |
+|---|---|---|
+| 消息传输 | `ragqueue` / Redis Stream | `backend/internal/ragqueue/queue.go`、`redis_stream.go` |
+| Claim、幂等、重试、ACK 前状态 | Consumer | `backend/internal/ragqueue/consumer.go` |
+| 入库业务编排 | `IngestDocumentService` | `backend/internal/contexts/document/application/ingest_service.go` |
+| 组装适配器 | Document infrastructure | `backend/internal/contexts/document/infrastructure/factory.go` |
+| 解析/切块/索引底座 | documentparser、milvus | 对应原有基础设施目录，仍然有效 |
+
+旧函数 `ingestKnowledgeDocument` 仍保留为兼容实现，但 `HandleKnowledgeIngest` 当前调用的是 `ingestKnowledgeDocumentViaService`。AI 阅读提示词应要求它以调用点为准，而不是因为看见两个函数就猜测流量分配；还要明确 `IngestDocumentService` 不负责 claim/retry/ack，错误分类会返回 Consumer，由 Consumer 决定重试和状态迁移。
+
 ### 4.1 异步入库架构图
 
 ```mermaid

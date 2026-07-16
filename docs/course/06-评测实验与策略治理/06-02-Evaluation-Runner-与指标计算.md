@@ -7,10 +7,11 @@
 | 能力 | 对应项目文件 |
 |---|---|
 | 看懂评测运行如何创建和异步执行 | `backend/api/handler/kb/handler_eval_run.go` |
-| 看懂 Runner 如何执行多策略评测 | `backend/internal/milvus/evaluation/runner.go` |
-| 看懂指标计算方式 | `backend/internal/milvus/evaluation/metrics.go` |
-| 看懂 Gate 阈值如何阻止低质量策略 | `backend/internal/milvus/evaluation/gate.go` |
-| 看懂真实检索器如何接入评测框架 | `backend/internal/service/kb/eval_execution.go` |
+| 看懂 Runner 如何执行多策略评测 | `backend/internal/contexts/evaluation/domain/runner.go` |
+| 看懂指标计算方式 | `backend/internal/contexts/evaluation/domain/metrics.go` |
+| 看懂 Gate 阈值如何阻止低质量策略 | `backend/internal/contexts/evaluation/domain/gate.go` |
+| 看懂应用服务如何编排运行生命周期 | `backend/internal/contexts/evaluation/application/eval_run_service.go` |
+| 看懂真实检索器如何接入评测框架 | `backend/internal/contexts/evaluation/infrastructure/searcher_adapter.go` |
 | 看懂评测脚本入口 | `backend/scripts/evaluation/evaluate.py`、`backend/scripts/evaluation/evaluate_trulens.py` |
 
 ## 2. 先用业务场景讲清楚它为什么存在
@@ -27,7 +28,7 @@ Runner 的作用就是把这些问题变成可计算的报告，而不是靠人�
 
 ## 3. 先补齐必须懂的基础概念
 
-Evaluation Runner，就是离线评测执行器。它接收一批 `DatasetCase` 和多套 `StrategyProfile`，对每条样本调用真实检索器，最后生成 `evaluation.Report`。
+Evaluation Runner，就是离线评测执行器。它接收一批 `domain.DatasetCase` 和多套 `domain.StrategyProfile`，对每条样本调用真实检索器，最后生成 `domain.Report`。DDD 重构后，纯计算在领域层，运行状态编排在应用层，Milvus 检索适配在基础设施层。
 
 策略配置，项目字段是 `StrategyProfile`。它描述本次评测打开哪些检索能力，例如 `EnableQueryRewrite`、`EnableDynamicTopK`、`EnableAdvancedRerank`、`EnableEvidenceRefusal`、`FusionStrategy`。
 
@@ -47,9 +48,9 @@ Gate，中文可以叫质量门禁。它用阈值检查候选策略是否满足�
 flowchart TD
   A["Admin 创建评测运行"] --> B["CreateEvalRun"]
   B --> C["KBEvalRun 状态 pending"]
-  C --> D["executeEvalRun 异步任务"]
+  C --> D["EvalRunService.ExecuteRun 异步任务"]
   D --> E["EvalRunExecutor"]
-  E --> F["evaluation.Runner"]
+  E --> F["Evaluation 领域层 domain.Runner"]
   F --> G["真实 Retriever / HybridRetriever"]
   F --> H["Report JSON"]
 ```
@@ -69,7 +70,7 @@ flowchart TD
   I --> J["保存 runtime/eval-reports/{run_id}.json"]
 ```
 
-`CreateEvalRun` 只负责创建运行记录并启动 goroutine。真正的评测在 `executeEvalRun` 里完成：加载样本、转成 `DatasetCase`、调用 `evalRunExecutor.Execute`、保存报告、更新状态。
+`CreateEvalRun` 只负责解析 HTTP 请求并调用 `EvalRunService.CreateAndExecuteRun`。应用服务校验数据集、创建运行记录并启动 goroutine；真正的评测在 `EvalRunService.ExecuteRun` 中完成：加载样本、转成 `domain.DatasetCase`、调用 `EvalRunExecutor.Execute`、保存报告并更新状态。
 
 ## 5. 本项目核心代码精读
 
@@ -80,66 +81,60 @@ flowchart TD
 // 它不在 HTTP 请求里同步跑完整评测，否则一次大数据集会阻塞接口甚至超时。
 // 它只校验数据集、解析策略和 Gate，然后创建 pending 记录并异步执行。
 func CreateEvalRun(ctx context.Context, c *app.RequestContext) {
-	dataset, err := mustEvalDatasetExist(req.DatasetID)
+	var req createEvalRunRequest
+	if err := c.BindAndValidate(&req); err != nil {
+		response.BadRequest(ctx, c, "invalid request: "+err.Error())
+		return
+	}
+
+	// Handler 只把 DTO 转成应用层请求；数据集 ready 校验、运行记录创建和 goroutine 生命周期
+	// 都由 EvalRunService 统一编排，避免 HTTP 层绕过领域状态约束。
+	service := newEvalRunService()
+	run, err := service.CreateAndExecuteRun(ctx, application.CreateRunRequest{
+		DatasetID:        req.DatasetID,
+		BaselineProfile:  req.BaselineProfile,
+		CandidateProfile: req.CandidateProfile,
+		Profiles:         req.Profiles,
+		GateThresholds:   req.GateThresholds,
+		CreatedBy:        middleware.GetUserID(c),
+	})
 	if err != nil {
 		response.ErrorFromErr(ctx, c, err)
 		return
 	}
-	if dataset.Status != model.KBEvalDatasetStatusReady {
-		response.BadRequest(ctx, c, "only ready datasets can start evaluation runs")
-		return
-	}
-
-	// profiles 为空时使用默认策略，这让页面可以快速发起一轮标准回归。
-	// baseline/candidate 的名字必须能从 profiles 里解析出来，否则报告无法构建对比。
-	profiles := req.Profiles
-	if len(profiles) == 0 {
-		profiles = evaluation.DefaultProfiles()
-	}
-
-	run := &model.KBEvalRun{
-		RunID:   uuid.NewString(),
-		Status:  model.KBEvalRunStatusPending,
-		Progress: 0,
-	}
-	_ = model.KBEvalRunDao.Create(run)
-
-	// 异步执行把 HTTP 响应和长耗时评测解耦。
-	// 前端 EvaluationRunsPage 会轮询 pending/running 状态，直到报告可查看。
-	go executeEvalRun(run.RunID)
 	response.Success(ctx, c, run)
 }
 ```
 
-文件：`backend/internal/service/kb/eval_execution.go`
+文件：`backend/internal/contexts/evaluation/infrastructure/searcher_adapter.go`
 
 ```go
 // DefaultEvalRunExecutor 把“评测框架”连接到“真实检索服务”。
 // Runner 只认识 Searcher 接口，不关心底层是普通向量检索还是混合检索。
 // 这样后续增加新策略时，只要在 buildSearcher 中翻译 StrategyProfile 即可。
-func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, run *model.KBEvalRun, dataset []evaluation.DatasetCase) (*evaluation.Report, error) {
+func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExecutionSpec, dataset []domain.DatasetCase) (*domain.Report, error) {
 	manager, err := milvus.GetMilvusManager()
 	if err != nil {
 		return nil, err
 	}
 
-	runner := &evaluation.Runner{
-		Factory: func(profile evaluation.StrategyProfile) (evaluation.Searcher, error) {
+	runner := &domain.Runner{
+		Factory: func(profile domain.StrategyProfile) (domain.Searcher, error) {
 			return buildSearcher(&config.Global, manager, profile, config.Global.Milvus.CollectionName)
 		},
 	}
 	return runner.Run(
 		ctx,
 		dataset,
-		[]evaluation.StrategyProfile(run.Profiles),
-		evaluation.GateThresholds(run.GateThresholds),
-		run.BaselineProfile,
-		run.CandidateProfile,
+		spec.Profiles,
+		spec.GateThresholds,
+		spec.BaselineProfile,
+		spec.CandidateProfile,
 	)
 }
 ```
 
-文件：`backend/internal/milvus/evaluation/runner.go`
+文件：`backend/internal/contexts/evaluation/domain/runner.go`
 
 ```go
 // Run 是离线评测核心循环。
@@ -184,7 +179,7 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 
 上面是教学摘录，省略了完整字段赋值。真实代码会把每条样本计算成 `QueryMetrics`，包括 `RecallAtK`、`MRR`、`NDCG`、`CitationAccuracy`、`RefusalFalsePositive`、`DenseContribution`、`SparseContribution` 等。
 
-文件：`backend/internal/milvus/evaluation/gate.go`
+文件：`backend/internal/contexts/evaluation/domain/gate.go`
 
 ```go
 // EvaluateGate 是策略上线前的质量门禁。
@@ -237,10 +232,11 @@ Runner 采用 `Searcher` 接口是为了隔离评测框架和检索实现。评�
 ```text
 请阅读本项目离线评测执行链路：
 backend/api/handler/kb/handler_eval_run.go
-backend/internal/service/kb/eval_execution.go
-backend/internal/milvus/evaluation/runner.go
-backend/internal/milvus/evaluation/metrics.go
-backend/internal/milvus/evaluation/gate.go
+backend/internal/contexts/evaluation/application/eval_run_service.go
+backend/internal/contexts/evaluation/infrastructure/searcher_adapter.go
+backend/internal/contexts/evaluation/domain/runner.go
+backend/internal/contexts/evaluation/domain/metrics.go
+backend/internal/contexts/evaluation/domain/gate.go
 
 请先不要改代码，输出：
 1. CreateEvalRun 到 Report 保存的完整调用链；
@@ -264,7 +260,7 @@ backend/internal/milvus/evaluation/gate.go
 
 | 症状 | 可能原因 | 检查位置 | 修复结果 |
 |---|---|---|---|
-| 评测运行一直 pending | goroutine 未执行或执行异常 | `executeEvalRun`、后台日志 | 状态进入 running/succeeded/failed |
+| 评测运行一直 pending | goroutine 未执行或执行异常 | `EvalRunService.ExecuteRun`、后台日志 | 状态进入 running/succeeded/failed |
 | 运行失败提示 dataset empty | 数据集没有样本或转换失败 | `KBEvalCaseDao.ListAllByDatasetID` | 样本数量正常 |
 | 报告没有 Gate | `thresholds` 或 comparison 构建失败 | `Runner.Run`、`EvaluateGate` | 报告包含 `gate.checks` |
 | P95 延迟异常高 | 候选策略重排或改写慢 | `P95LatencyMS`、检索日志 | 调整超时或灰度范围 |

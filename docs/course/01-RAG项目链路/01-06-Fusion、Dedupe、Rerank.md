@@ -13,6 +13,14 @@
 
 这一节就围绕这些问题展开。读完以后，你应该能画出标准检索流水线的完整流程，并且知道排序问题应该在哪一层处理。
 
+> **DDD 重构导航**：HTTP 链路由 `RetrieveExecutor` 经 `HybridRetrieverAdapter` 进入 `backend/internal/milvus/retrieval/hybrid_search.go`；运行实现仍在 `fusion.go`、`dedupe.go`、`reranker.go`。DDD 契约见 `backend/internal/contexts/retrieval/domain/policies.go`、`ports.go`。`RetrieveCoreService` 不是当前 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["RetrieveExecutor"] --> B["HybridRetrieverAdapter"] --> C["召回"] --> D["Fusion"] --> E["Dedupe"] --> F["Rerank"]
+  G["DDD 策略与端口"] -. "约束/适配" .-> D
+```
+
 ## 1. 学完这一节你应该能看懂什么
 
 学完这一节，你应该能看懂以下项目内容：

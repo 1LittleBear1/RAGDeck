@@ -1,5 +1,14 @@
 # 01-10 Milvus 四层结构：Database、Collection、Partition 与 Partition Key
 
+> **项目代码导航（DDD 重构后）**：概念落地时，入库 Collection 由 `backend/internal/contexts/document/application/ingest_service.go` 通过领域端口解析，检索 Collection 目标由 `backend/internal/contexts/retrieval/application/retrieve_executor.go` 执行；实际 Milvus 结构与过滤仍由 `backend/internal/milvus/*` 承担。
+
+```mermaid
+flowchart LR
+  A["Database"] --> B["Collection"] --> C["Partition/Partition Key"] --> D["带 tenant_id、kb_id 的实体"]
+  E["Document 入库"] --> B
+  F["RetrieveExecutor"] --> B
+```
+
 这一节不讲项目代码，只讲概念。
 
 你现在的疑问非常典型：

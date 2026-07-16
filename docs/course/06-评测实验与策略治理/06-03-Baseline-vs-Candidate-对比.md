@@ -6,8 +6,8 @@
 
 | 能力 | 对应项目文件 |
 |---|---|
-| 看懂 baseline/candidate 如何从评测运行里解析 | `backend/internal/milvus/evaluation/runner.go` |
-| 看懂报告如何呈现对比和贡献 | `backend/internal/milvus/evaluation/types.go` |
+| 看懂 baseline/candidate 如何从评测运行里解析 | `backend/internal/contexts/evaluation/domain/runner.go` |
+| 看懂报告如何呈现对比和贡献 | `backend/internal/contexts/evaluation/domain/types.go` |
 | 看懂失败样本如何分类 | `backend/api/handler/kb/handler_eval_report.go` |
 | 看懂评测报告页面如何展示差异 | `admin/src/components/admin/evaluation-report-page.tsx` |
 | 对照已有回归报告模板 | `backend/docs/rag/kb-l7-retrieval-regression-report-template.md` |
@@ -69,7 +69,7 @@ flowchart TD
 
 ## 5. 本项目核心代码精读
 
-文件：`backend/internal/milvus/evaluation/runner.go`
+文件：`backend/internal/contexts/evaluation/domain/runner.go`
 
 ```go
 // resolveStrategyResult 决定哪个结果是 baseline 或 candidate。
@@ -101,7 +101,7 @@ func resolveStrategyResult(results []StrategyResult, explicitName string, prefer
 }
 ```
 
-文件：`backend/internal/milvus/evaluation/runner.go`
+文件：`backend/internal/contexts/evaluation/domain/runner.go`
 
 ```go
 // buildComparison 把候选策略指标减去基线指标。
@@ -123,13 +123,13 @@ func buildComparison(baseline, candidate StrategyResult) ComparisonSummary {
 }
 ```
 
-文件：`backend/api/handler/kb/handler_eval_report.go`
+文件：`backend/internal/contexts/evaluation/application/eval_report_service.go`。Handler 只负责返回应用服务生成的失败样本 DTO，归因规则不再放在 HTTP 层。
 
 ```go
 // classifyFailureReason 把一条失败样本归因成页面可读的原因。
 // 它让回归报告不只展示“candidate 变差”，还能提示是召回、引用、拒答还是延迟问题。
 // 如果没有这个分类，研发只能逐条打开原始指标猜原因。
-func classifyFailureReason(report *evaluation.Report, baseline evaluation.QueryMetrics, candidate evaluation.QueryMetrics) string {
+func classifyFailureReason(report *domain.Report, baseline domain.QueryMetrics, candidate domain.QueryMetrics) string {
 	switch {
 	case candidate.RecallAtK < baseline.RecallAtK:
 		return "recall_regression"
@@ -164,8 +164,8 @@ func classifyFailureReason(report *evaluation.Report, baseline evaluation.QueryM
 
 ```text
 请阅读本项目 baseline/candidate 对比实现：
-backend/internal/milvus/evaluation/runner.go
-backend/internal/milvus/evaluation/types.go
+backend/internal/contexts/evaluation/domain/runner.go
+backend/internal/contexts/evaluation/domain/types.go
 backend/api/handler/kb/handler_eval_report.go
 admin/src/components/admin/evaluation-report-page.tsx
 

@@ -81,6 +81,33 @@ Collection 绑定就是在知识库记录上保存 `vector_collection`。这样�
 
 ## 4. 本项目真实功能链路总览
 
+### 4.0 DDD 重构后的 Collection 与写入边界
+
+当前 Collection 规则横跨 KB 上下文和 Document 上下文：KB 上下文负责分配/解析知识库绑定，Document 上下文负责把已经解析出的 Collection 交给索引端口，Milvus 目录继续负责真实 Collection 与向量存储。
+
+| 责任 | 当前代码 |
+|---|---|
+| KB Collection 应用规则 | `backend/internal/contexts/kb/application/collection_binding_service.go` |
+| KB 领域策略 | `backend/internal/contexts/kb/domain/collection_binding.go` |
+| KB Milvus 适配器 | `backend/internal/contexts/kb/infrastructure/milvus_adapter.go` |
+| Document 入库编排 | `backend/internal/contexts/document/application/ingest_service.go` |
+| Document Collection/Indexer 适配 | `backend/internal/contexts/document/infrastructure/state_adapters.go`、`indexer_adapter.go` |
+| Milvus 真实实现 | `backend/internal/milvus/kb_collection_binding.go`、`collection_resolver.go`、`storage/indexer.go` |
+
+```mermaid
+flowchart TD
+  A[KB 创建/上传] --> B[CollectionBindingService]
+  B --> C[KB 领域分配策略]
+  C --> D[Milvus 绑定适配器]
+  E[Consumer] --> F[IngestDocumentService]
+  F --> G[CollectionResolverPort]
+  G --> H[现有 Collection Resolver]
+  F --> I[IndexerPort]
+  I --> J[Milvus storage.Indexer]
+```
+
+建议阅读顺序：先看 `collection_binding_service.go` 理解“绑定如何产生”，再看 `ingest_service.go` 理解“消费端如何选择 Collection”，最后看 `indexer_adapter.go` 与 `milvus/storage/indexer.go` 理解“向量如何真正写入”。AI 修改时必须验证向量维度、Collection 字段、文档/片段元数据和绑定名称一致；DDD 适配层不是新的向量数据库实现。
+
 ### 4.1 Collection 写入与检索一致性链路
 
 这张图只看一件事：`vector_collection` 如何从知识库记录一路传到 Milvus 写入，再被检索链路按同一个值读回来。

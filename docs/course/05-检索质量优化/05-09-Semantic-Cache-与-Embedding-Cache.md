@@ -1,5 +1,14 @@
 # 05-09 Semantic Cache 与 Embedding Cache
 
+> **DDD 重构导航**：当前 HTTP 语义缓存短路仍在 `backend/api/handler/kb/semantic_cache_l2.go`，未迁入 `RetrieveCoreService`；未命中后才进入 `backend/internal/contexts/retrieval/application/retrieve_executor.go`。DDD 已定义 `domain.CachePort` 和 `application/cache_decorator.go` 作为目标边界，但不能把它写成当前线上调用链。查询向量缓存仍由 `backend/internal/milvus/storage/embedding_cache.go` 承担。
+
+```mermaid
+flowchart LR
+  A["HTTP 请求"] --> B["Handler 语义缓存"]
+  B -->|"命中"| C["直接返回"]
+  B -->|"未命中"| D["RetrieveExecutor"] --> E["检索适配器/Milvus"] --> F["回填缓存"]
+```
+
 这一节讲两种缓存：Semantic Cache（语义缓存）和 Embedding Cache（向量化缓存）。它们都能降低成本和延迟，但缓存对象完全不同。Semantic Cache 缓的是一次检索结果快照；Embedding Cache 缓的是 query 的向量化结果。
 
 ## 1. 学完这一节你应该能看懂什么

@@ -1,5 +1,12 @@
 # 05-05 Query Rewrite 与术语扩展
 
+> **DDD 重构导航**：线上查询改写仍由 `backend/internal/milvus/retrieval/rewrite.go` 在混合检索链内执行，HTTP 入口经 `RetrieveExecutor` 和 `HybridRetrieverAdapter` 到达；DDD 契约在 `backend/internal/contexts/retrieval/domain/ports.go`，策略适配在 `infrastructure/policy_adapters.go`。`RetrieveCoreService.applyRewrite` 当前不是 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["原问题"] --> B["RetrieveExecutor"] --> C["HybridRetrieverAdapter"] --> D["Query Rewrite"] --> E["Dense/Sparse 查询"]
+```
+
 这一节讲查询改写。Query Rewrite 不是把用户问题“美化一下”，而是在不丢失原问题的前提下，补齐缩写、别名、错拼和领域术语，让 Dense 和 Sparse 两路召回更容易命中正确证据。
 
 ## 1. 学完这一节你应该能看懂什么

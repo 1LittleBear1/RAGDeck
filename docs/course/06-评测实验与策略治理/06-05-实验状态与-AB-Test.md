@@ -6,7 +6,9 @@
 
 | 能力 | 对应项目文件 |
 |---|---|
-| 看懂实验配置、状态和决策 | `backend/internal/rag/experiment/state.go` |
+| 看懂实验配置与端口契约 | `backend/internal/contexts/governance/domain/ports.go` |
+| 看懂实验用例编排 | `backend/internal/contexts/governance/application/experiment_service.go` |
+| 看懂分流决策与内存态存储适配 | `backend/internal/contexts/governance/infrastructure/experiment_store.go`、`experiment_adapter.go` |
 | 看懂实验 Admin API | `backend/api/handler/kb/handler_experiment.go` |
 | 看懂实验如何进入检索主链路 | `backend/api/handler/kb/handler.go` |
 | 看懂实验对知识库绑定和缓存策略的影响 | `backend/api/handler/kb/knowledge_base_binding.go`、`backend/api/handler/kb/semantic_cache_l2.go` |
@@ -38,13 +40,13 @@ Shadow Mode，中文叫影子模式。它让 candidate 在后台观察或标记�
 
 ```mermaid
 flowchart TD
-  A["实验配置 API"] --> B["experiment.Save"]
+  A["实验配置 API"] --> B["ExperimentGovernanceService.SaveExperiment"]
   B --> C["内存实验状态"]
-  D["检索请求"] --> E["experiment.Decide"]
+  D["检索请求"] --> E["ExperimentAdapter.Decide"]
   E --> F["baseline/candidate/shadow 决策"]
   F --> G["RetrieveOptions 覆盖"]
   G --> H["检索日志记录 experiment_id/group"]
-  H --> I["experiment.BuildSummary"]
+  H --> I["ExperimentGovernanceService.BuildSummary"]
 ```
 
 ### 4.2 实验决策流程
@@ -66,13 +68,13 @@ flowchart TD
 
 ## 5. 本项目核心代码精读
 
-文件：`backend/internal/rag/experiment/state.go`
+文件：`backend/internal/contexts/governance/infrastructure/experiment_store.go`（当前存储模型）；跨层契约见 `backend/internal/contexts/governance/domain/ports.go` 的 `ExperimentRecord`
 
 ```go
-// ConfigRecord 是实验配置的核心契约。
+// experimentConfigRecord 是基础设施层当前的实验配置存储模型。
 // 它描述实验比较什么策略、影响哪些知识库/问题类型/环境、流量比例是多少。
 // 如果缺少这些边界，实验就会变成不可控的线上配置变更。
-type ConfigRecord struct {
+type experimentConfigRecord struct {
 	ExperimentID      string    `json:"experiment_id"`
 	ExperimentName    string    `json:"experiment_name"`
 	StrategyType      string    `json:"strategy_type"`
@@ -87,46 +89,46 @@ type ConfigRecord struct {
 }
 ```
 
-文件：`backend/internal/rag/experiment/state.go`
+文件：`backend/internal/contexts/governance/infrastructure/experiment_store.go`。检索应用层通过 `experiment_adapter.go` 的 `ExperimentAdapter.Decide` 调用它，而不是直接依赖存储细节。
 
 ```go
 // decideOne 是一次检索请求是否进入实验的判断核心。
 // 它先检查平台、状态、时间窗、环境、知识库和问题类型，再做 shadow 或 A/B 分桶。
 // 顺序不能随意调换：范围过滤必须早于分桶，否则无关流量会被错误计入实验。
-func decideOne(cfg *config.Config, record ConfigRecord, scope requestScope) Decision {
+func decideOne(cfg *config.Config, record experimentConfigRecord, scope requestScope) experimentDecision {
 	if !cfg.RAG.FeatureFlags.EnableExperimentPlatform {
-		return Decision{Reason: "experiment_platform_disabled"}
+		return experimentDecision{Reason: "experiment_platform_disabled"}
 	}
 	if record.Status != StatusRunning {
-		return Decision{Reason: "experiment_not_running"}
+		return experimentDecision{Reason: "experiment_not_running"}
 	}
 	if !matchesEnvironment(scope.userRole, record.TargetEnvironment) {
-		return Decision{Reason: "environment_mismatch"}
+		return experimentDecision{Reason: "environment_mismatch"}
 	}
 	if len(record.TargetKBIDs) > 0 && !matchesAnyKB(scope.kbIDs, record.TargetKBIDs) {
-		return Decision{Reason: "kb_mismatch"}
+		return experimentDecision{Reason: "kb_mismatch"}
 	}
 	if len(record.TargetQueryTypes) > 0 && !containsFold(record.TargetQueryTypes, scope.queryType) {
-		return Decision{Reason: "query_type_mismatch"}
+		return experimentDecision{Reason: "query_type_mismatch"}
 	}
 	if record.ShadowMode {
-		return Decision{Matched: true, Group: GroupShadow, Reason: "shadow_mode", Override: buildOverride(record, scope)}
+		return experimentDecision{Matched: true, Group: GroupShadow, Reason: "shadow_mode", Override: buildOverride(record, scope)}
 	}
 	if !matchesBucket(scope.userID, scope.requestID, record.TrafficRatio) {
-		return Decision{Matched: true, Group: GroupBaseline, Reason: "baseline_bucket"}
+		return experimentDecision{Matched: true, Group: GroupBaseline, Reason: "baseline_bucket"}
 	}
-	return Decision{Matched: true, Group: GroupCandidate, Reason: "candidate_bucket", Override: buildOverride(record, scope)}
+	return experimentDecision{Matched: true, Group: GroupCandidate, Reason: "candidate_bucket", Override: buildOverride(record, scope)}
 }
 ```
 
-文件：`backend/internal/rag/experiment/state.go`
+文件：`backend/internal/contexts/governance/infrastructure/experiment_store.go`；`ExperimentAdapter` 会把这里的结果转换为 Retrieval 应用层 DTO。
 
 ```go
 // buildOverride 把实验候选版本翻译成检索链路能理解的覆盖参数。
 // 例如 candidate_topk 实验会改变 CandidateTopK，rewrite 实验可以强制关闭改写。
 // 如果这里和检索链路字段不一致，日志会显示进入 candidate，但实际策略没有变化。
-func buildOverride(record ConfigRecord, scope requestScope) Override {
-	override := Override{QueryType: scope.queryType}
+func buildOverride(record experimentConfigRecord, scope requestScope) experimentOverride {
+	override := experimentOverride{QueryType: scope.queryType}
 	switch record.StrategyType {
 	case StrategyTypeCandidateTopK:
 		if value, err := parseCandidateTopK(record.CandidateVersion); err == nil {
@@ -157,13 +159,15 @@ func buildOverride(record ConfigRecord, scope requestScope) Override {
 
 ## 7. 当时 AI 为什么可能会这样设计
 
-实验状态放在 `internal/rag/experiment`，而不是写进某个 handler，是为了让检索主链路、Admin API、周报和缓存策略都能共享同一套实验决策。`Decision` 里同时带 `Group`、`Reason` 和 `Override`，可以让日志、排障和后续策略分析都知道“为什么这个请求进入了哪一组”。
+实验治理现在放在 `internal/contexts/governance`，而不是写进某个 handler：领域层定义端口和记录，应用层编排保存、决策、回滚与汇总，基础设施层实现当前的配置存储和稳定分桶。这样检索主链路、Admin API、周报和缓存策略可以共享同一套实验决策。`Decision` 同时带 `Group`、`Reason` 和 `Override`，让日志、排障和策略分析知道“为什么这个请求进入了哪一组”。
 
 ## 8. 如何让 AI 在本项目里复现或扩展这个功能
 
 ```text
 请阅读实验平台相关代码：
-backend/internal/rag/experiment/state.go
+backend/internal/contexts/governance/domain/ports.go
+backend/internal/contexts/governance/application/experiment_service.go
+backend/internal/contexts/governance/infrastructure/experiment_store.go
 backend/api/handler/kb/handler_experiment.go
 backend/api/handler/kb/handler.go
 backend/api/handler/kb/knowledge_base_binding.go

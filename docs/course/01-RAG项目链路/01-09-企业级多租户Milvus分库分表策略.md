@@ -1,5 +1,12 @@
 # 01-09 企业级多租户 Milvus 分库分表策略：Database、Collection、Partition 怎么选
 
+> **DDD 重构导航**：HTTP 权限与知识库目标解析仍在 `backend/api/handler/kb/handler.go`，随后由 `backend/internal/contexts/retrieval/application/retrieve_executor.go` 为每个目标构造 `kb_id` 过滤并经适配器检索。`backend/internal/milvus/kb_collection_binding.go`、`retrieval/filter.go` 仍是实际基础设施；`RetrieveCoreService` 当前不是 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["租户与知识库权限"] --> B["Collection 目标分组"] --> C["RetrieveExecutor"] --> D["KB Filter"] --> E["Milvus 检索"]
+```
+
 这一节专门回答一个面试里很容易被追问的问题：
 
 ```text

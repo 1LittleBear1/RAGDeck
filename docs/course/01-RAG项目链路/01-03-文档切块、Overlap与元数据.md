@@ -12,6 +12,14 @@
 
 这一节就围绕这些问题展开。读完以后，你应该能把本项目“从一份归一化文档到一批带完整元数据的 chunk”的真实链路讲出来。
 
+> **DDD 重构导航**：先读 `backend/internal/contexts/document/application/ingest_service.go`，再读 `backend/internal/contexts/document/domain/chunk.go`、`metadata.go`，最后沿 `backend/internal/contexts/document/infrastructure/chunking_adapter.go` 与 `indexer_adapter.go` 下钻到仍真实执行的 `backend/internal/milvus/chunking/*`、`chunkmeta/*` 和 `storage/indexer.go`。
+
+```mermaid
+flowchart LR
+  A["消费命令"] --> B["IngestDocumentService"] --> C["Document 领域契约"] --> D["ChunkingAdapter"] --> E["milvus/chunking"]
+  B --> F["IndexerAdapter"] --> G["milvus/storage/indexer"]
+```
+
 ## 1. 学完这一节你应该能看懂什么
 
 学完这一节，你应该能看懂以下项目内容：

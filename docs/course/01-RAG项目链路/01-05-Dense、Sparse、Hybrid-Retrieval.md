@@ -13,6 +13,15 @@
 
 这一节就围绕这些问题展开。读完以后，你应该能把本项目"从 query 进入到 dense + sparse 并发召回、融合、去重、重排"的完整链路讲出来，并且能判断哪些 query 适合关键词增强。
 
+> **DDD 重构导航**：HTTP 请求由 `backend/internal/contexts/retrieval/application/retrieve_executor.go` 的 `RetrieveExecutor.ExecuteSearch` 承接，根据 `UseHybrid` 选择 `infrastructure/HybridRetrieverAdapter.SearchRaw` 或 `DenseRetrieverAdapter.SearchRaw`，再委托 `backend/internal/milvus/retrieval/*`。`RetrieveCoreService` 目前不是 HTTP 主链。
+
+```mermaid
+flowchart LR
+  A["kb.Retrieve"] --> B["RetrieveExecutor"]
+  B -->|"混合"| C["HybridRetrieverAdapter"] --> E["Milvus 混合检索"]
+  B -->|"Dense"| D["DenseRetrieverAdapter"] --> F["Milvus Dense 检索"]
+```
+
 ## 1. 学完这一节你应该能看懂什么
 
 学完这一节，你应该能看懂以下项目内容：

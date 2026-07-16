@@ -1,5 +1,12 @@
 # 05-04 Rerank：从 Jaccard 到 Cross-Encoder
 
+> **DDD 重构导航**：当前 HTTP 主链由 `RetrieveExecutor` 经 `HybridRetrieverAdapter` 进入 `backend/internal/milvus/retrieval/reranker.go`；DDD 端口与适配器在 `backend/internal/contexts/retrieval/domain/ports.go`、`infrastructure/reranker_adapter.go`。`RetrieveCoreService.rerank` 是目标编排，不代表已接管 HTTP。
+
+```mermaid
+flowchart LR
+  A["召回候选"] --> B["RerankerPort 边界"] --> C["RerankerAdapter"] --> D["Milvus Reranker"] --> E["重排结果"]
+```
+
 这一节讲 Rerank（重排）。召回和融合解决“候选有没有进来”，Rerank 解决“进来的候选顺序准不准”。本项目当前实现是轻量的 `JaccardReranker`，同时通过 `ConfigurableReranker` 预留了未来接入 Cross-Encoder 的主/备降级接口。
 
 ## 1. 学完这一节你应该能看懂什么
