@@ -1,5 +1,6 @@
-import { DashboardPage } from '@/components/admin/dashboard-page';
+import { DashboardModePage } from '@/components/workspace/dashboard-mode-page';
+import { WorkspaceHomeContainer } from '@/components/workspace/workspace-home-container';
 
 export default function DashboardRoute() {
-  return <DashboardPage />;
+  return <DashboardModePage workspaceContent={<WorkspaceHomeContainer />} />;
 }

@@ -13,9 +13,11 @@ import (
 	"syscall"
 	"time"
 
+	kbhandler "interview-agents/api/handler/kb"
 	"interview-agents/api/ragrouter"
 	"interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	answerinfra "interview-agents/internal/contexts/answer/infrastructure"
 	appMiddleware "interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
 	ragmq "interview-agents/internal/ragplatform/mq"
@@ -26,6 +28,11 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/joho/godotenv"
+)
+
+const (
+	ragServerReadTimeout  = 3 * time.Second
+	ragServerWriteTimeout = 120 * time.Second
 )
 
 func main() {
@@ -120,12 +127,27 @@ func main() {
 	// 初始化 Auth Handler 依赖
 	ragrouter.InitAuthHandler(repository.GetDB(), cfg)
 	ragrouter.SetJWTManager(jwtMgr)
+	// 生产适配器只在组合根创建，Handler 仅持有应用服务接口。
+	kbhandler.InitAnswerHandler(answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{
+		RAGEnabled:                  cfg.RAG.Enabled,
+		AllowDevBypass:              cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled,
+		UserQPSLimit:                cfg.RAG.Thresholds.UserQPSLimit,
+		EnableHybridRetrieval:       cfg.RAG.FeatureFlags.EnableHybridRetrieval,
+		EnableEvidenceRefusal:       cfg.RAG.FeatureFlags.EnableEvidenceRefusal,
+		EvidenceMinRerankScore:      cfg.RAG.Phase3.EvidenceMinRerankScore,
+		EvidenceMinDensity:          cfg.RAG.Phase3.EvidenceMinDensity,
+		EvidenceMinCitationCoverage: cfg.RAG.Phase3.EvidenceMinCitationCoverage,
+		KnowledgeCollection:         cfg.Milvus.GetCollection("knowledge"),
+		DefaultCollection:           cfg.Milvus.CollectionName,
+		LLM:                         cfg.LLM,
+		MilvusManager:               milvusManager,
+	}), cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled)
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	h := server.Default(
 		server.WithHostPorts(addr),
-		server.WithReadTimeout(3*time.Second),
-		server.WithWriteTimeout(3*time.Second),
+		server.WithReadTimeout(ragServerReadTimeout),
+		server.WithWriteTimeout(ragServerWriteTimeout),
 	)
 
 	// 全局中间件：优先解析真实 JWT，注入统一身份上下文
@@ -184,7 +206,13 @@ func main() {
 		}
 
 		// dev bypass
+		ctx = auth.WithIdentity(ctx, &auth.Identity{
+			AuthType: auth.AuthTypeDevAdminBypass,
+			UserID:   1,
+			Role:     "admin",
+		})
 		c.Set("user_id", uint64(1))
+		c.Set("tenant_id", uint64(0))
 		c.Set("role", "admin")
 		c.Set("username", "admin")
 		c.Set("auth_type", "dev_admin_bypass")

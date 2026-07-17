@@ -2,8 +2,12 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { message } from 'antd';
-import apiClient from '@/services/api/client';
-import { KB_ADMIN_API } from '@/config/api';
+import { classifyActionableError } from '@/services/workspace/workspace.helpers';
+import {
+  useCreateKnowledgeBaseMutation,
+  useDeleteKnowledgeBaseMutation,
+  useKnowledgeBasesQuery,
+} from '@/services/knowledge-bases';
 import type { KnowledgeBase } from '@/types/kb';
 
 type CreateKnowledgeBasePayload = {
@@ -28,47 +32,24 @@ const STORAGE_KEY = 'admin.selectedKnowledgeBaseId';
 
 const KnowledgeBaseContext = createContext<KnowledgeBaseContextValue | null>(null);
 
-function isPermissionError(error: unknown): boolean {
-  if (error && typeof error === 'object') {
-    // Axios HTTP 403
-    if (
-      'response' in error &&
-      error.response &&
-      typeof error.response === 'object' &&
-      'status' in error.response &&
-      error.response.status === 403
-    ) {
-      return true;
-    }
-    // Business code 403
-    if ('code' in error && error.code === 403) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function normalizeError(error: unknown, fallback: string): string {
-  if (
-    error &&
-    typeof error === 'object' &&
-    'message' in error &&
-    typeof error.message === 'string'
-  ) {
-    return error.message;
-  }
-
-  return fallback;
-}
-
 export function KnowledgeBaseProvider({ children }: { children: React.ReactNode }) {
-  const [bases, setBases] = useState<KnowledgeBase[]>([]);
   const [selectedBaseId, setSelectedBaseIdState] = useState<number | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [isPermissionDenied, setIsPermissionDenied] = useState(false);
+  const basesQuery = useKnowledgeBasesQuery({ page: 1, pageSize: 100 });
+  const createBaseMutation = useCreateKnowledgeBaseMutation();
+  const deleteBaseMutation = useDeleteKnowledgeBaseMutation();
+  const { refetch: refetchBases } = basesQuery;
+  const { mutateAsync: createBaseRequest } = createBaseMutation;
+  const { mutateAsync: deleteBaseRequest } = deleteBaseMutation;
+  const bases = useMemo<KnowledgeBase[]>(
+    () => basesQuery.data?.items ?? [],
+    [basesQuery.data?.items]
+  );
+  const actionableError = useMemo(
+    () => (basesQuery.error ? classifyActionableError(basesQuery.error) : null),
+    [basesQuery.error]
+  );
 
-  const setSelectedBaseId = (id?: number | null) => {
+  const setSelectedBaseId = useCallback((id?: number | null) => {
     const normalized = typeof id === 'number' ? id : null;
     setSelectedBaseIdState(normalized);
 
@@ -79,87 +60,63 @@ export function KnowledgeBaseProvider({ children }: { children: React.ReactNode 
         window.localStorage.setItem(STORAGE_KEY, String(normalized));
       }
     }
-  };
+  }, []);
 
   const refreshBases = useCallback(async (): Promise<KnowledgeBase[]> => {
-    try {
-      setIsLoading(true);
-      setError(null);
-      setIsPermissionDenied(false);
-      const data = (await apiClient.get(KB_ADMIN_API.LIST_BASES)) as { items?: KnowledgeBase[] };
-      const items = data?.items ?? [];
-      setBases(items);
-
-      setSelectedBaseIdState((previous) => {
-        const existingSelected = items.find((item) => item.id === previous);
-        if (existingSelected) {
-          return existingSelected.id;
-        }
-
-        if (typeof window !== 'undefined') {
-          const storedValue = window.localStorage.getItem(STORAGE_KEY);
-          if (storedValue) {
-            const parsed = Number(storedValue);
-            if (items.some((item) => item.id === parsed)) {
-              return parsed;
-            }
-          }
-        }
-
-        return items[0]?.id ?? null;
-      });
-
-      return items;
-    } catch (error) {
-      const nextError = normalizeError(error, '加载知识库列表失败');
-      setError(nextError);
-      setIsPermissionDenied(isPermissionError(error));
-      message.error(nextError);
-      setBases([]);
-      return [];
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+    const result = await refetchBases();
+    return result.data?.items ?? [];
+  }, [refetchBases]);
 
   const createBase = useCallback(
     async (payload: CreateKnowledgeBasePayload): Promise<KnowledgeBase> => {
-      const created = (await apiClient.post(KB_ADMIN_API.CREATE_BASE, payload)) as KnowledgeBase;
+      const created = await createBaseRequest(payload);
       message.success(`知识库"${created.name}"已创建`);
-      const items = await refreshBases();
-      const latest = items.find((item) => item.id === created.id) ?? created;
-      setSelectedBaseId(latest.id);
-      return latest;
+      setSelectedBaseId(created.id);
+      return created;
     },
-    [refreshBases]
+    [createBaseRequest, setSelectedBaseId]
   );
 
   const deleteBase = useCallback(
     async (id: number): Promise<void> => {
-      await apiClient.delete(KB_ADMIN_API.DELETE_BASE(id));
+      await deleteBaseRequest({ kbId: id });
       message.success('知识库已删除');
-      const items = await refreshBases();
-      setSelectedBaseIdState((previous) => {
-        if (previous !== id) {
-          return previous;
-        }
-        const next = items[0]?.id ?? null;
-        if (typeof window !== 'undefined') {
-          if (next === null) {
-            window.localStorage.removeItem(STORAGE_KEY);
-          } else {
-            window.localStorage.setItem(STORAGE_KEY, String(next));
-          }
-        }
-        return next;
-      });
+      if (selectedBaseId === id) {
+        setSelectedBaseId(null);
+      }
     },
-    [refreshBases]
+    [deleteBaseRequest, selectedBaseId, setSelectedBaseId]
   );
 
   useEffect(() => {
-    void refreshBases();
-  }, [refreshBases]);
+    if (bases.length === 0) {
+      if (!basesQuery.isLoading) {
+        setSelectedBaseId(null);
+      }
+      return;
+    }
+
+    if (selectedBaseId && bases.some((item) => item.id === selectedBaseId)) {
+      return;
+    }
+
+    if (typeof window !== 'undefined') {
+      const storedValue = window.localStorage.getItem(STORAGE_KEY);
+      const storedId = storedValue ? Number(storedValue) : Number.NaN;
+      if (Number.isFinite(storedId) && bases.some((item) => item.id === storedId)) {
+        setSelectedBaseId(storedId);
+        return;
+      }
+    }
+
+    setSelectedBaseId(bases[0].id);
+  }, [bases, basesQuery.isLoading, selectedBaseId, setSelectedBaseId]);
+
+  useEffect(() => {
+    if (actionableError) {
+      message.error(actionableError.message);
+    }
+  }, [actionableError]);
 
   const selectedBase = useMemo(
     () => bases.find((item) => item.id === selectedBaseId) ?? null,
@@ -170,15 +127,24 @@ export function KnowledgeBaseProvider({ children }: { children: React.ReactNode 
     () => ({
       bases,
       selectedBase,
-      isLoading,
-      error,
-      isPermissionDenied,
+      isLoading: basesQuery.isLoading,
+      error: actionableError?.message ?? null,
+      isPermissionDenied: actionableError?.category === 'forbidden',
       refreshBases,
       createBase,
       deleteBase,
       setSelectedBaseId,
     }),
-    [bases, selectedBase, isLoading, error, isPermissionDenied, refreshBases, createBase, deleteBase]
+    [
+      bases,
+      selectedBase,
+      basesQuery.isLoading,
+      actionableError,
+      refreshBases,
+      createBase,
+      deleteBase,
+      setSelectedBaseId,
+    ]
   );
 
   return <KnowledgeBaseContext.Provider value={value}>{children}</KnowledgeBaseContext.Provider>;
