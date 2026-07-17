@@ -49,6 +49,7 @@ type RetrieveKnowledgeInput struct {
 type RetrieveKnowledgeOutput struct {
 	RequestID          string                   `json:"request_id"`
 	Items              []ragclient.RetrieveItem `json:"items"`
+	AccessibleKBIDs    []uint64                 `json:"accessible_kb_ids"`
 	StrategyVersion    string                   `json:"strategy_version,omitempty"`
 	RequestCost        interface{}              `json:"request_cost,omitempty"`
 	CitationCheck      interface{}              `json:"citation_check,omitempty"`
@@ -91,6 +92,7 @@ func (h *RetrieveHandler) Handle(
 	output := RetrieveKnowledgeOutput{
 		RequestID:          response.RequestID,
 		Items:              response.Items,
+		AccessibleKBIDs:    append([]uint64(nil), normalized.KBIDs...),
 		StrategyVersion:    response.StrategyVersion,
 		RequestCost:        response.RequestCost,
 		CitationCheck:      response.CitationCheck,

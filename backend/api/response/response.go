@@ -112,6 +112,8 @@ func getHTTPStatusCode(code int) int {
 		return consts.StatusBadGateway
 	case 503:
 		return consts.StatusServiceUnavailable
+	case 504:
+		return consts.StatusGatewayTimeout
 	default:
 		return consts.StatusInternalServerError
 	}

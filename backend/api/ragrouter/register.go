@@ -126,6 +126,7 @@ func registerKBGroup(group *route.RouterGroup, adminOnly bool) {
 	group.POST("/ingest/resume", kb.ResumeIngest)
 	group.GET("/ingest/status", kb.GetIngestStatus)
 	if adminOnly {
+		group.POST("/answers/stream", kb.AnswerStream)
 		group.GET("/eval/datasets", kb.ListEvalDatasets)
 		group.POST("/eval/datasets", kb.CreateEvalDataset)
 		group.GET("/eval/datasets/:dataset_id/items", kb.ListEvalCases)
