@@ -115,6 +115,7 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
       </div>
 
       <Alert
+        className="workspace-chat-notice"
         showIcon
         type="info"
         message="历史仅保留在当前页面会话"
@@ -123,7 +124,7 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
 
       {isPermissionDenied ? <Alert showIcon type="error" message="没有权限读取知识库" /> : null}
 
-      <Card>
+      <Card className="workspace-chat-selector">
         <Space direction="vertical" size={8} className="w-full">
           <Text strong>选择知识库</Text>
           <Select<number[]>
@@ -141,7 +142,11 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
         </Space>
       </Card>
 
-      <Card className="min-h-[360px]">
+      <Card
+        className={`workspace-chat-stage ${
+          activeAnswerStream.messages.length === 0 ? 'workspace-chat-stage--empty' : ''
+        }`}
+      >
         {activeAnswerStream.messages.length > 0 ? (
           <Space direction="vertical" size={20} className="w-full">
             {activeAnswerStream.messages.map((message) => (
@@ -186,7 +191,7 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
         ) : null}
       </Card>
 
-      <Card>
+      <Card className="workspace-chat-composer">
         <Space direction="vertical" size={12} className="w-full">
           <TextArea
             aria-label="问题"

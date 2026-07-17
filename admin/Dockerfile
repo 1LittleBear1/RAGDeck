@@ -42,7 +42,7 @@ WORKDIR /app
 COPY --from=builder --chown=appuser:appuser /app/.next ./.next
 COPY --from=builder --chown=appuser:appuser /app/node_modules ./node_modules
 COPY --from=builder --chown=appuser:appuser /app/package*.json ./
-# COPY --from=builder /app/public ./public/ 2>/dev/null || true
+COPY --from=builder --chown=appuser:appuser /app/public ./public
 
 # 切换到非root用户
 USER appuser

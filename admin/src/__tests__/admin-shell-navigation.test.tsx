@@ -62,7 +62,26 @@ describe('AdminShell 双模式导航', () => {
     expect(screen.getByRole('link', { name: '知识问答' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Agent 接入' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '检索调优' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('桌面侧栏')).toHaveClass('workspace-shell-sider');
+    expect(screen.getByRole('banner')).toHaveClass('workspace-shell-header');
+    expect(screen.getByRole('main')).toHaveClass('workspace-shell-content');
     await waitFor(() => expect(screen.getByText('enterprise')).toBeInTheDocument());
+  });
+
+  it.each([
+    ['/dashboard', 'dashboard', '/theme/workspace-dashboard.webp'],
+    ['/knowledge-bases/12', 'knowledge-bases', '/theme/workspace-knowledge-bases.webp'],
+    ['/chat', 'chat', '/theme/workspace-chat.webp'],
+    ['/integrations', 'integrations', '/theme/workspace-integrations.webp'],
+  ])('为知识空间路由 %s 使用独立照片', (pathname, pageKey, imageUrl) => {
+    navigation.pathname = pathname;
+
+    render(<AdminShell>页面内容</AdminShell>);
+
+    expect(screen.getByTestId(`workspace-photo-background-${pageKey}`)).toHaveAttribute(
+      'data-image-url',
+      imageUrl
+    );
   });
 
   it('提供跳转主要内容和桌面侧栏语义', () => {
@@ -132,6 +151,7 @@ describe('AdminShell 双模式导航', () => {
     render(<AdminShell>页面内容</AdminShell>);
 
     expect(screen.getByRole('radio', { name: '高级控制台' })).toBeChecked();
+    expect(screen.queryByTestId(/workspace-photo-background/)).not.toBeInTheDocument();
     expect(
       screen
         .getAllByRole('link', { name: '向量库运维' })

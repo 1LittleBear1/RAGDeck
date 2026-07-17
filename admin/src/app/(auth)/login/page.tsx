@@ -43,7 +43,11 @@ export default function LoginPage() {
   };
 
   return (
-    <AuthShell title="登录 RAGDeck" description="进入你的知识资产工作台与 RetrievalOps 控制台。">
+    <AuthShell
+      backgroundImageUrl="/theme/login-anime.webp"
+      title="登录 RAGDeck"
+      description="进入你的知识资产工作台与 RetrievalOps 控制台。"
+    >
       <Space direction="vertical" size={20} className="w-full">
         {noticeMessage ? <Alert type="success" showIcon message={noticeMessage} /> : null}
         {error ? <Alert type="error" showIcon message={error} /> : null}

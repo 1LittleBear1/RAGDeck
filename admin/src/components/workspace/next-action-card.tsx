@@ -28,14 +28,16 @@ export function NextActionCard({
   const resolvedHref = href ?? (onClick ? undefined : presentation.href);
 
   return (
-    <Card className="border-0 bg-gradient-to-br from-blue-600 to-indigo-700 shadow-sm">
+    <Card className="workspace-glass workspace-glass--accent border-0 shadow-sm">
       <div className="flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
         <div>
-          <Text className="text-sm font-medium text-blue-100">建议下一步</Text>
-          <Title className="mb-2 mt-1 text-white" level={3}>
+          <Text className="text-sm font-medium text-violet-700">建议下一步</Text>
+          <Title className="mb-2 mt-1 text-slate-950" level={3}>
             {presentation.title}
           </Title>
-          <Paragraph className="mb-0 max-w-2xl text-blue-50">{presentation.description}</Paragraph>
+          <Paragraph className="mb-0 max-w-2xl text-slate-700">
+            {presentation.description}
+          </Paragraph>
         </div>
         <Button
           aria-label={`主要行动：${presentation.label}`}

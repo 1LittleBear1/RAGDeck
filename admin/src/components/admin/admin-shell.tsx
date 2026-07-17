@@ -28,6 +28,7 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import { ProductModeSwitcher } from '@/components/workspace/product-mode-switcher';
+import { PhotoPageBackground } from '@/components/ui/photo-page-background';
 import {
   getBreadcrumbItems,
   getNavigationItems,
@@ -36,6 +37,7 @@ import {
   isAdvancedPath,
   type NavItem,
 } from '@/config/navigation';
+import { getWorkspacePhotoTheme } from '@/config/workspace-theme';
 import { TENANT_API } from '@/config/api';
 import apiClient from '@/services/api/client';
 import { useAuth } from '@/services/auth/store';
@@ -134,6 +136,10 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
     () => getNavigationItems(mode, user?.role).map(toMenuItem),
     [mode, user?.role]
   );
+  const workspacePhotoTheme = useMemo(
+    () => getWorkspacePhotoTheme(pathname, mode),
+    [mode, pathname]
+  );
 
   const breadcrumbItems = useMemo(
     () =>
@@ -215,8 +221,8 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
     />
   );
 
-  return (
-    <Layout className="min-h-screen">
+  const shell = (
+    <Layout className={`min-h-screen ${workspacePhotoTheme ? 'workspace-photo-shell' : ''}`}>
       <a
         href="#main-content"
         className="fixed left-3 top-3 z-[1100] -translate-y-20 rounded-md bg-blue-600 px-4 py-2 text-white transition-transform focus:translate-y-0"
@@ -227,7 +233,9 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
       <Sider
         width={256}
         theme="light"
-        className="hidden border-r border-slate-200 lg:block"
+        className={`hidden border-r border-slate-200 lg:block ${
+          workspacePhotoTheme ? 'workspace-shell-sider' : ''
+        }`}
         aria-label="桌面侧栏"
       >
         <div className="flex h-full flex-col">
@@ -248,8 +256,12 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
         </div>
       </Sider>
 
-      <Layout className="min-w-0">
-        <Header className="h-auto min-h-16 border-b border-slate-200 bg-white px-3 py-2 md:px-4 lg:px-6">
+      <Layout className={`min-w-0 ${workspacePhotoTheme ? 'workspace-shell-main' : ''}`}>
+        <Header
+          className={`h-auto min-h-16 border-b border-slate-200 px-3 py-2 md:px-4 lg:px-6 ${
+            workspacePhotoTheme ? 'workspace-shell-header' : 'bg-white'
+          }`}
+        >
           <div className="flex min-h-12 flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between lg:flex-nowrap">
             <div className="flex min-w-0 items-center gap-2 md:gap-4">
               <Button
@@ -292,7 +304,13 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
           </div>
         </Header>
 
-        <Content id="main-content" tabIndex={-1} className="bg-slate-50 p-3 md:p-4 lg:p-6">
+        <Content
+          id="main-content"
+          tabIndex={-1}
+          className={`relative isolate overflow-hidden p-3 md:p-4 lg:p-6 ${
+            workspacePhotoTheme ? 'workspace-shell-content' : 'bg-slate-50'
+          }`}
+        >
           <div data-testid="shell-content-container" className="mx-auto w-full max-w-[1440px]">
             {children}
           </div>
@@ -380,6 +398,22 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
         </Form>
       </Modal>
     </Layout>
+  );
+
+  if (!workspacePhotoTheme) {
+    return shell;
+  }
+
+  return (
+    <PhotoPageBackground
+      cardOpacity={workspacePhotoTheme.cardOpacity}
+      imageUrl={workspacePhotoTheme.imageUrl}
+      testId={`workspace-photo-background-${workspacePhotoTheme.pageKey}`}
+      variant="workspace-shell"
+      veilOpacity={workspacePhotoTheme.veilOpacity}
+    >
+      {shell}
+    </PhotoPageBackground>
   );
 }
 

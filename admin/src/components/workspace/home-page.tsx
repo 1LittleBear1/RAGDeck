@@ -77,17 +77,11 @@ export function HomePage({
   const recentKnowledgeBaseId = recentKnowledgeBases[0]?.id;
 
   const content = (
-    <div className="space-y-6">
-      <NextActionCard
-        action={nextAction}
-        chatAvailable={chatAvailable}
-        href={primaryActionHref}
-        knowledgeBaseId={recentKnowledgeBaseId}
-        onClick={onPrimaryAction}
-      />
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(260px,0.72fr)_minmax(0,1fr)]">
+      <div className="space-y-6">
+        <OnboardingSteps chatAvailable={chatAvailable} progress={progress} />
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <Card className="h-full" title="最近更新的知识库">
+        <Card className="workspace-glass workspace-glass--standard h-full" title="最近更新的知识库">
           {recentKnowledgeBases.length > 0 ? (
             <List
               dataSource={recentKnowledgeBases}
@@ -130,8 +124,24 @@ export function HomePage({
             />
           )}
         </Card>
+      </div>
 
-        <Card className="h-full" title="待处理事项">
+      <div
+        aria-hidden="true"
+        className="workspace-home-subject-safe"
+        data-testid="workspace-home-subject-safe"
+      />
+
+      <div className="space-y-6">
+        <NextActionCard
+          action={nextAction}
+          chatAvailable={chatAvailable}
+          href={primaryActionHref}
+          knowledgeBaseId={recentKnowledgeBaseId}
+          onClick={onPrimaryAction}
+        />
+
+        <Card className="workspace-glass workspace-glass--standard h-full" title="待处理事项">
           {actionableTasks.length > 0 ? (
             <List
               dataSource={actionableTasks}
@@ -189,7 +199,7 @@ export function HomePage({
 
   return (
     <main className="mx-auto w-full max-w-7xl space-y-6">
-      <header>
+      <header className="workspace-glass workspace-glass--light rounded-2xl px-5 py-4 w-[400px]">
         <Title className="mb-1" level={2}>
           开始
         </Title>
@@ -197,8 +207,6 @@ export function HomePage({
           从下一项真实任务开始，逐步把资料变成可检索、可接入的知识能力。
         </Paragraph>
       </header>
-
-      <OnboardingSteps chatAvailable={chatAvailable} progress={progress} />
 
       <PageState
         error={error}

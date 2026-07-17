@@ -19,7 +19,7 @@ export function OnboardingSteps({ progress, chatAvailable }: OnboardingStepsProp
   return (
     <section
       aria-labelledby="onboarding-title"
-      className="rounded-2xl border border-slate-200 bg-white p-5"
+      className="workspace-glass workspace-glass--strong rounded-2xl p-5"
     >
       <div className="mb-5">
         <Title className="mb-1" id="onboarding-title" level={4}>
@@ -28,6 +28,7 @@ export function OnboardingSteps({ progress, chatAvailable }: OnboardingStepsProp
         <Text type="secondary">按四步完成知识库准备；当前只标记真实完成状态。</Text>
       </div>
       <Steps
+        direction="vertical"
         items={steps.map(({ key, title, description, status }) => ({
           key,
           title,

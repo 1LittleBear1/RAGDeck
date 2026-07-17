@@ -39,4 +39,23 @@ describe('AuthShell 品牌表达', () => {
     );
     expect(main).toContainElement(screen.getByRole('region', { name: '创建账号' }));
   });
+
+  it('按需启用登录页动漫背景且不改变表单语义', () => {
+    render(
+      <AuthShell
+        backgroundImageUrl="/theme/login-anime.webp"
+        title="登录 RAGDeck"
+        description="进入工作台"
+      >
+        <button type="button">登录</button>
+      </AuthShell>
+    );
+
+    expect(screen.getByTestId('login-photo-background')).toHaveAttribute(
+      'data-image-url',
+      '/theme/login-anime.webp'
+    );
+    expect(screen.getByRole('region', { name: '登录 RAGDeck' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument();
+  });
 });

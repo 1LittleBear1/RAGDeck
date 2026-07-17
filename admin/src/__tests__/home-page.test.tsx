@@ -39,6 +39,21 @@ function renderHome(overrides: Partial<HomePageProps> = {}) {
 }
 
 describe('HomePage', () => {
+  it('为桌面端保留人物安全区并使用分级玻璃卡片', () => {
+    renderHome();
+
+    expect(screen.getByTestId('workspace-home-subject-safe')).toBeInTheDocument();
+    expect(screen.getByText('从资料到应用').closest('section')).toHaveClass(
+      'workspace-glass--strong'
+    );
+    expect(screen.getByText('建议下一步').closest('.ant-card')).toHaveClass(
+      'workspace-glass--accent'
+    );
+    expect(screen.getByText('最近更新的知识库').closest('.ant-card')).toHaveClass(
+      'workspace-glass--standard'
+    );
+  });
+
   it('无知识库时引导创建知识库，不展示全零指标', () => {
     renderHome({
       status: 'empty',
