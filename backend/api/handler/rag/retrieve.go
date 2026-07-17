@@ -70,9 +70,14 @@ const (
 )
 
 var (
-	kbTenantRepo  *repository.KBTenantRepository
-	kbPermService *service.KBPermissionService
+	kbTenantRepo             *repository.KBTenantRepository
+	kbPermService            *service.KBPermissionService
+	consumeDailyAPICallQuota = service.ConsumeDailyAPICallQuota
 )
+
+func writeRAGError(ctx context.Context, c *app.RequestContext, status int, code string, message string) {
+	response.ErrorWithData(ctx, c, status, message, map[string]interface{}{"error_code": code})
+}
 
 func getAPIKeyRepo() *repository.RAGAPIKeyRepository {
 	db := repository.GetDB()
@@ -134,7 +139,7 @@ func resolveRequestedKBIDs(req RAGRetrieveRequest) []uint64 {
 	return ids
 }
 
-func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID uint64, req RAGRetrieveRequest) bool {
+func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID uint64, req RAGRetrieveRequest, requireTenantPermission bool) bool {
 	if tenantID == 0 {
 		response.Error(ctx, c, 401, "Authentication required")
 		return false
@@ -160,14 +165,16 @@ func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID
 			return false
 		}
 
-		allowed, err := kbPermService.CheckPermission(tenantID, kbID, "read")
-		if err != nil {
-			response.Error(ctx, c, 500, "Failed to validate knowledge base permission")
-			return false
-		}
-		if !allowed {
-			response.Error(ctx, c, 403, "Permission denied")
-			return false
+		if requireTenantPermission {
+			allowed, err := kbPermService.CheckPermission(tenantID, kbID, "read")
+			if err != nil {
+				response.Error(ctx, c, 500, "Failed to validate knowledge base permission")
+				return false
+			}
+			if !allowed {
+				response.Error(ctx, c, 403, "Permission denied")
+				return false
+			}
 		}
 	}
 
@@ -207,35 +214,44 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		authHeader := string(c.GetHeader("Authorization"))
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			token := strings.TrimPrefix(authHeader, "Bearer ")
-			if auth.ValidateAPIKeyFormat(token) {
-				apiKeyRepo := getAPIKeyRepo()
-				if apiKeyRepo != nil {
-					keyHash := auth.HashAPIKey(token)
-					apiKey, err := apiKeyRepo.GetByKeyHash(keyHash)
-					if err == nil {
-						if apiKey.Status == "revoked" {
-							response.Error(ctx, c, 401, "API key is revoked")
-							return
-						}
-						if auth.IsAPIKeyExpired(apiKey.ExpiresAt) {
-							response.Error(ctx, c, 401, "API key is expired")
-							return
-						}
-
-						identity = &auth.Identity{
-							AuthType:    auth.AuthTypeAPIKey,
-							TenantID:    apiKey.TenantID,
-							UserID:      uint(apiKey.UserID),
-							Role:        "member",
-							AppID:       apiKey.AppID,
-							APIKeyID:    apiKey.ID,
-							Permissions: auth.ParsePermissions(apiKey.Permissions),
-						}
-						ctx = setIdentityContext(ctx, c, identity)
-						apiKeyRepo.UpdateLastUsed(apiKey.ID)
-					}
-				}
+			if !auth.ValidateAPIKeyFormat(token) {
+				writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
+				return
 			}
+			apiKeyRepo := getAPIKeyRepo()
+			if apiKeyRepo == nil {
+				writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "API key service is unavailable")
+				return
+			}
+			keyHash := auth.HashAPIKey(token)
+			apiKey, err := apiKeyRepo.GetByKeyHash(keyHash)
+			if err != nil {
+				writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
+				return
+			}
+			if apiKey.Status == "revoked" {
+				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyRevoked, "API key is revoked")
+				return
+			}
+			if apiKey.Status != "active" {
+				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyInactive, "API key is inactive")
+				return
+			}
+			if auth.IsAPIKeyExpired(apiKey.ExpiresAt) {
+				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyExpired, "API key is expired")
+				return
+			}
+
+			identity = &auth.Identity{
+				AuthType:    auth.AuthTypeAPIKey,
+				TenantID:    apiKey.TenantID,
+				UserID:      uint(apiKey.UserID),
+				Role:        "member",
+				AppID:       apiKey.AppID,
+				APIKeyID:    apiKey.ID,
+				Permissions: auth.ParsePermissions(apiKey.Permissions),
+			}
+			ctx = setIdentityContext(ctx, c, identity)
 		}
 	}
 
@@ -243,8 +259,27 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	case auth.AuthTypeAPIKey:
 		req.AppID = identity.AppID
 		ctx = setIdentityContext(ctx, c, identity)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req) {
+		requestedKBIDs := resolveRequestedKBIDs(req)
+		if !auth.HasAPIKeyPermission(identity.Permissions, "retrieve") {
+			writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "API key does not allow retrieve")
 			return
+		}
+		for _, kbID := range requestedKBIDs {
+			if !auth.HasAPIKeyKBReadScope(identity.Permissions, kbID) {
+				writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "API key does not allow this knowledge base")
+				return
+			}
+		}
+		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, false) {
+			return
+		}
+		apiKeyRepo := getAPIKeyRepo()
+		if apiKeyRepo == nil {
+			writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "API key service is unavailable")
+			return
+		}
+		if err := apiKeyRepo.UpdateLastUsed(identity.APIKeyID); err != nil {
+			log.Printf("[Auth] update API key last_used_at failed: id=%d err=%v", identity.APIKeyID, err)
 		}
 
 	case auth.AuthTypeJWT:
@@ -252,7 +287,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			req.AppID = identity.AppID
 		}
 		ctx = setIdentityContext(ctx, c, identity)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req) {
+		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
 			return
 		}
 
@@ -276,12 +311,17 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		}
 		ctx = setIdentityContext(ctx, c, identity)
 		log.Printf("[Auth] Legacy app_id=%s, deprecated after Phase 2", req.AppID)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req) {
+		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
 			return
 		}
 
 	default:
 		response.Error(ctx, c, 401, "Authentication required")
+		return
+	}
+
+	if err := consumeDailyAPICallQuota(identity.TenantID); err != nil {
+		writeRAGError(ctx, c, 429, auth.ErrCodeQuotaExceeded, "API call quota exceeded")
 		return
 	}
 

@@ -1005,7 +1005,7 @@ export function EvaluationDatasetsPage() {
       <Modal
         title="新建评测集"
         open={createDatasetOpen}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={createDatasetSubmitting}
         onCancel={() => {
           setCreateDatasetOpen(false);
@@ -1034,7 +1034,7 @@ export function EvaluationDatasetsPage() {
         title={selectedDataset ? `新增样本 · ${selectedDataset.name}` : '新增样本'}
         open={createCaseOpen}
         width={760}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={createCaseSubmitting}
         onCancel={() => {
           setCreateCaseOpen(false);
@@ -1095,7 +1095,7 @@ export function EvaluationDatasetsPage() {
       <Modal
         title={selectedDataset ? `导入样本 · ${selectedDataset.name}` : '导入样本'}
         open={importOpen}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={importSubmitting}
         onCancel={() => {
           setImportOpen(false);

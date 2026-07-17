@@ -10,9 +10,12 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ARG NEXT_PUBLIC_API_BASE_URL
+ARG NEXT_PUBLIC_RAG_PUBLIC_BASE_URL
+ARG NEXT_PUBLIC_MCP_PUBLIC_URL
 ARG API_PROXY_TARGET
-ENV NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8899/api}
 ENV NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL:-/api}
+ENV NEXT_PUBLIC_RAG_PUBLIC_BASE_URL=${NEXT_PUBLIC_RAG_PUBLIC_BASE_URL}
+ENV NEXT_PUBLIC_MCP_PUBLIC_URL=${NEXT_PUBLIC_MCP_PUBLIC_URL}
 ENV API_PROXY_TARGET=${API_PROXY_TARGET:-http://localhost:8899}
 RUN apk add --no-cache libc6-compat && \
     npm cache clean --force && \
@@ -39,7 +42,7 @@ WORKDIR /app
 COPY --from=builder --chown=appuser:appuser /app/.next ./.next
 COPY --from=builder --chown=appuser:appuser /app/node_modules ./node_modules
 COPY --from=builder --chown=appuser:appuser /app/package*.json ./
-# COPY --from=builder /app/public ./public/ 2>/dev/null || true
+COPY --from=builder --chown=appuser:appuser /app/public ./public
 
 # 切换到非root用户
 USER appuser

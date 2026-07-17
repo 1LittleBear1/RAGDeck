@@ -626,7 +626,7 @@ export function EvaluationRunsPage() {
         title="新建评测运行"
         open={createOpen}
         width={780}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={createSubmitting}
         onCancel={() => {
           setCreateOpen(false);

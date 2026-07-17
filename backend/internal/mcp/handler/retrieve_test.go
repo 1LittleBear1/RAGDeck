@@ -112,6 +112,9 @@ func TestRetrieveHandlerReturnsReadableTextAndStructuredOutput(t *testing.T) {
 	if output.RequestID != "req-1" || len(output.Items) != 1 {
 		t.Fatalf("unexpected output: %+v", output)
 	}
+	if got, want := output.AccessibleKBIDs, []uint64{1}; !equalUint64s(got, want) {
+		t.Fatalf("AccessibleKBIDs = %v, want %v", got, want)
+	}
 	if len(result.Content) != 1 {
 		t.Fatalf("Content length = %d, want 1", len(result.Content))
 	}

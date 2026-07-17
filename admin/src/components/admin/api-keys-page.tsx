@@ -30,6 +30,7 @@ import apiClient from '@/services/api/client';
 import { getErrorMessage } from '@/services/api/errors';
 import { canManageAPIKey } from '@/services/auth/permissions';
 import { useAuth } from '@/services/auth/store';
+import { useKnowledgeBaseContext } from '@/components/admin/knowledge-base-provider';
 import type {
   APIKeyRecord,
   CreateAPIKeyPayload,
@@ -40,11 +41,7 @@ import { ForbiddenState } from './forbidden-state';
 
 const { Paragraph, Text, Title } = Typography;
 
-const permissionOptions = [
-  { label: 'retrieve', value: 'retrieve' },
-  { label: 'kb:read', value: 'kb:read' },
-  { label: 'log:read', value: 'log:read' },
-];
+const permissionOptions = [{ label: 'retrieve', value: 'retrieve' }];
 
 function getStatusColor(status: string): string {
   if (status === 'active') {
@@ -56,14 +53,20 @@ function getStatusColor(status: string): string {
   return 'processing';
 }
 
-function buildRetrieveCurlCommand(key: string): string {
+function validateRetrievePermission(_: unknown, value?: string[]): Promise<void> {
+  return value?.includes('retrieve')
+    ? Promise.resolve()
+    : Promise.reject(new Error('API Key 权限必须包含 retrieve'));
+}
+
+export function buildRetrieveCurlCommand(key: string, kbIds: number[]): string {
   return [
     "curl -X POST '$RAG_BASE_URL/v1/retrieve' \\",
     "  -H 'Content-Type: application/json' \\",
     `  -H 'Authorization: Bearer ${key}' \\`,
     "  -d '{",
     '    "query": "知识库里关于 Go 并发的内容是什么？",',
-    '    "kb_ids": [1],',
+    `    "kb_ids": ${JSON.stringify(kbIds)},`,
     '    "top_k": 5',
     "  }'",
   ].join('\n');
@@ -71,6 +74,7 @@ function buildRetrieveCurlCommand(key: string): string {
 
 export function APIKeysPage() {
   const { user } = useAuth();
+  const { bases } = useKnowledgeBaseContext();
   const canManage = canManageAPIKey(user?.role);
   const [items, setItems] = useState<APIKeyRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -79,13 +83,13 @@ export function APIKeysPage() {
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [editingItem, setEditingItem] = useState<APIKeyRecord | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
-  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const [revealedKey, setRevealedKey] = useState<{ value: string; kbIds: number[] } | null>(null);
   const [rotateEnabled, setRotateEnabled] = useState(true);
   const [rotatingId, setRotatingId] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [appFilter, setAppFilter] = useState('');
   const [createForm] = Form.useForm<CreateAPIKeyPayload>();
-  const [editForm] = Form.useForm<Pick<CreateAPIKeyPayload, 'name' | 'permissions'>>();
+  const [editForm] = Form.useForm<Pick<CreateAPIKeyPayload, 'name' | 'permissions' | 'kb_ids'>>();
 
   const loadKeys = async () => {
     try {
@@ -120,7 +124,7 @@ export function APIKeysPage() {
       const result = (await apiClient.post(API_KEY_API.CREATE, values)) as CreateAPIKeyResponse;
       setCreateOpen(false);
       createForm.resetFields();
-      setRevealedKey(result.key);
+      setRevealedKey({ value: result.key, kbIds: result.kb_ids });
       message.success('API Key 创建成功');
       await loadKeys();
     } catch (createError) {
@@ -166,8 +170,11 @@ export function APIKeysPage() {
   const handleRotate = async (item: APIKeyRecord) => {
     try {
       setRotatingId(item.id);
-      const result = (await apiClient.post(API_KEY_API.ROTATE(item.id), {})) as RotateAPIKeyResponse;
-      setRevealedKey(result.key);
+      const result = (await apiClient.post(
+        API_KEY_API.ROTATE(item.id),
+        {}
+      )) as RotateAPIKeyResponse;
+      setRevealedKey({ value: result.key, kbIds: result.kb_ids });
       setRotateEnabled(true);
       message.success('API Key 已轮换，请立即复制新 Key');
       await loadKeys();
@@ -284,6 +291,20 @@ export function APIKeysPage() {
                 ),
             },
             {
+              title: '知识库范围',
+              dataIndex: 'kb_ids',
+              key: 'kb_ids',
+              render: (kbIds: number[]) => (
+                <Space wrap>
+                  {kbIds.map((kbId) => (
+                    <Tag key={kbId} color="blue">
+                      {bases.find((base) => base.id === kbId)?.name ?? `KB #${kbId}`}
+                    </Tag>
+                  ))}
+                </Space>
+              ),
+            },
+            {
               title: '状态',
               dataIndex: 'status',
               key: 'status',
@@ -313,6 +334,7 @@ export function APIKeysPage() {
                       editForm.setFieldsValue({
                         name: item.name,
                         permissions: item.permissions,
+                        kb_ids: item.kb_ids,
                       });
                     }}
                     disabled={item.status === 'revoked'}
@@ -336,7 +358,12 @@ export function APIKeysPage() {
                     okButtonProps={{ danger: true }}
                     onConfirm={() => void handleRevoke(item)}
                   >
-                    <Button size="small" danger icon={<StopOutlined />} disabled={item.status === 'revoked'}>
+                    <Button
+                      size="small"
+                      danger
+                      icon={<StopOutlined />}
+                      disabled={item.status === 'revoked'}
+                    >
                       吊销
                     </Button>
                   </Popconfirm>
@@ -364,18 +391,43 @@ export function APIKeysPage() {
         <Form<CreateAPIKeyPayload>
           form={createForm}
           layout="vertical"
-          initialValues={{ permissions: ['retrieve'], expires_in: 0 }}
+          initialValues={{ permissions: ['retrieve'], kb_ids: [], expires_in: 0 }}
         >
-          <Form.Item label="名称" name="name" rules={[{ required: true, message: '请输入 Key 名称' }]}>
+          <Form.Item
+            label="名称"
+            name="name"
+            rules={[{ required: true, message: '请输入 Key 名称' }]}
+          >
             <Input placeholder="例如：production-agent" />
           </Form.Item>
 
-          <Form.Item label="应用 ID" name="app_id" rules={[{ required: true, message: '请输入 app_id' }]}>
+          <Form.Item
+            label="应用 ID"
+            name="app_id"
+            rules={[{ required: true, message: '请输入 app_id' }]}
+          >
             <Input placeholder="例如：support-bot" />
           </Form.Item>
 
-          <Form.Item label="权限" name="permissions">
+          <Form.Item
+            label="权限"
+            name="permissions"
+            rules={[{ validator: validateRetrievePermission }]}
+          >
             <Select mode="multiple" options={permissionOptions} placeholder="选择权限范围" />
+          </Form.Item>
+
+          <Form.Item
+            label="可访问知识库"
+            name="kb_ids"
+            rules={[{ required: true, type: 'array', min: 1, message: '请至少选择一个知识库' }]}
+          >
+            <Select
+              mode="multiple"
+              maxCount={10}
+              options={bases.map((base) => ({ label: base.name, value: base.id }))}
+              placeholder="选择 1 至 10 个知识库"
+            />
           </Form.Item>
 
           <Form.Item
@@ -390,7 +442,7 @@ export function APIKeysPage() {
 
       <Modal
         title="一次性查看完整 API Key"
-        open={Boolean(revealedKey)}
+        open={revealedKey !== null}
         okText="我已复制并妥善保存"
         cancelText="关闭"
         onOk={() => setRevealedKey(null)}
@@ -407,8 +459,8 @@ export function APIKeysPage() {
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
             <Space direction="vertical" size={8} className="w-full">
               <Text strong>完整 Key</Text>
-              <Text code copyable={{ text: revealedKey || '' }}>
-                {revealedKey}
+              <Text code copyable={{ text: revealedKey?.value ?? '' }}>
+                {revealedKey?.value}
               </Text>
             </Space>
           </div>
@@ -420,7 +472,7 @@ export function APIKeysPage() {
                 <Text className="text-slate-200">可直接复制的 cURL 示例</Text>
               </Space>
               <pre className="overflow-x-auto whitespace-pre-wrap text-xs leading-6 text-slate-100">
-                {buildRetrieveCurlCommand(revealedKey || '')}
+                {buildRetrieveCurlCommand(revealedKey?.value ?? '', revealedKey?.kbIds ?? [])}
               </pre>
             </Space>
           </div>
@@ -449,11 +501,30 @@ export function APIKeysPage() {
         }}
       >
         <Form form={editForm} layout="vertical">
-          <Form.Item label="名称" name="name" rules={[{ required: true, message: '请输入 Key 名称' }]}>
+          <Form.Item
+            label="名称"
+            name="name"
+            rules={[{ required: true, message: '请输入 Key 名称' }]}
+          >
             <Input />
           </Form.Item>
-          <Form.Item label="权限" name="permissions">
+          <Form.Item
+            label="权限"
+            name="permissions"
+            rules={[{ validator: validateRetrievePermission }]}
+          >
             <Select mode="multiple" options={permissionOptions} />
+          </Form.Item>
+          <Form.Item
+            label="可访问知识库"
+            name="kb_ids"
+            rules={[{ required: true, type: 'array', min: 1, message: '请至少选择一个知识库' }]}
+          >
+            <Select
+              mode="multiple"
+              maxCount={10}
+              options={bases.map((base) => ({ label: base.name, value: base.id }))}
+            />
           </Form.Item>
           {editingItem ? (
             <Alert
