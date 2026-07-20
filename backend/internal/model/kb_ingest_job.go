@@ -1,3 +1,5 @@
+// kb_ingest_job.go 定义文档摄入任务的 GORM 模型、状态枚举、状态机转换规则与 DAO，
+// 记录任务的生命周期、重试与清洗报告，是文档入库流程的核心数据结构。
 package model
 
 import (
@@ -10,8 +12,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// KBIngestJobStatus 摄入任务状态类型。
 type KBIngestJobStatus string
 
+// 摄入任务状态常量：pending（待处理）、processing（处理中）、completed（已完成）、failed（失败）、retrying（重试中）、dead（死信）、canceled（已取消）。
 const (
 	KBIngestJobStatusPending    KBIngestJobStatus = "pending"
 	KBIngestJobStatusProcessing KBIngestJobStatus = "processing"
@@ -22,9 +26,13 @@ const (
 	KBIngestJobStatusCanceled   KBIngestJobStatus = "canceled"
 )
 
+// KBIngestJobDao 摄入任务的全局 DAO 实例。
 var KBIngestJobDao _KBIngestJob
+
+// ErrInvalidKBIngestJobTransition 摄入任务状态机非法转换错误。
 var ErrInvalidKBIngestJobTransition = errors.New("invalid kb ingest job status transition")
 
+// KBIngestJobListFilter 摄入任务列表过滤条件，支持按用户、知识库、状态、错误码与时间区间筛选并分页。
 type KBIngestJobListFilter struct {
 	UserID    *uint
 	KBID      *uint64
@@ -65,7 +73,9 @@ var kbIngestJobTransitions = map[KBIngestJobStatus]map[KBIngestJobStatus]struct{
 }
 
 type (
+	// _KBIngestJob 摄入任务的 DAO 类型，封装 kb_ingest_job 表的读写。
 	_KBIngestJob struct{}
+	// KBIngestJob 摄入任务模型，记录任务状态、重试信息、清洗报告与质量评级。
 	KBIngestJob  struct {
 		ID              uint64            `json:"id" gorm:"primaryKey;autoIncrement"`
 		TenantID        uint64            `json:"tenant_id" gorm:"index"`
@@ -91,10 +101,12 @@ type (
 	}
 )
 
+// TableName 指定 KBIngestJob 对应的数据库表名。
 func (KBIngestJob) TableName() string {
 	return "kb_ingest_job"
 }
 
+// Create 写入一条摄入任务记录。
 func (d *_KBIngestJob) Create(job *KBIngestJob) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -102,6 +114,7 @@ func (d *_KBIngestJob) Create(job *KBIngestJob) error {
 	return getDB().Create(job).Error
 }
 
+// GetByID 按主键 ID 查询摄入任务。
 func (d *_KBIngestJob) GetByID(id uint64) (*KBIngestJob, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -114,6 +127,7 @@ func (d *_KBIngestJob) GetByID(id uint64) (*KBIngestJob, error) {
 	return &job, nil
 }
 
+// GetLatestByDocumentID 按文档 ID 查询最新一条摄入任务（创建时间倒序取首条）。
 func (d *_KBIngestJob) GetLatestByDocumentID(documentID uint64) (*KBIngestJob, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -128,6 +142,7 @@ func (d *_KBIngestJob) GetLatestByDocumentID(documentID uint64) (*KBIngestJob, e
 	return &job, nil
 }
 
+// ListByKbID 按知识库 ID 分页查询摄入任务，可选按状态过滤，返回列表与总数。
 func (d *_KBIngestJob) ListByKbID(kbID uint64, status *KBIngestJobStatus, page, pageSize int) ([]*KBIngestJob, int64, error) {
 	return d.ListWithFilter(KBIngestJobListFilter{
 		KBID:     &kbID,
@@ -137,6 +152,7 @@ func (d *_KBIngestJob) ListByKbID(kbID uint64, status *KBIngestJobStatus, page, 
 	})
 }
 
+// ListWithFilter 按过滤条件分页查询摄入任务，返回列表与总数。
 func (d *_KBIngestJob) ListWithFilter(filter KBIngestJobListFilter) ([]*KBIngestJob, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -166,6 +182,7 @@ func (d *_KBIngestJob) ListWithFilter(filter KBIngestJobListFilter) ([]*KBIngest
 	return list, total, nil
 }
 
+// ListByUserID 按用户 ID 分页查询摄入任务，可选按状态过滤，返回列表与总数。
 func (d *_KBIngestJob) ListByUserID(userID uint, status *KBIngestJobStatus, page, pageSize int) ([]*KBIngestJob, int64, error) {
 	return d.ListWithFilter(KBIngestJobListFilter{
 		UserID:   &userID,
@@ -175,6 +192,7 @@ func (d *_KBIngestJob) ListByUserID(userID uint, status *KBIngestJobStatus, page
 	})
 }
 
+// List 全局分页查询摄入任务，可选按状态过滤，返回列表与总数。
 func (d *_KBIngestJob) List(status *KBIngestJobStatus, page, pageSize int) ([]*KBIngestJob, int64, error) {
 	return d.ListWithFilter(KBIngestJobListFilter{
 		Status:   status,
@@ -183,6 +201,7 @@ func (d *_KBIngestJob) List(status *KBIngestJobStatus, page, pageSize int) ([]*K
 	})
 }
 
+// ListByCreatedAt 按创建时间区间查询摄入任务，可选按知识库 ID 过滤，按创建时间正序返回（不分页）。
 func (d *_KBIngestJob) ListByCreatedAt(startTime, endTime time.Time, kbID *uint64) ([]*KBIngestJob, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -202,6 +221,7 @@ func (d *_KBIngestJob) ListByCreatedAt(startTime, endTime time.Time, kbID *uint6
 	return list, nil
 }
 
+// ListPendingJobs 查询待处理任务，按创建时间正序返回，limit 为返回条数上限。
 func (d *_KBIngestJob) ListPendingJobs(limit int) ([]*KBIngestJob, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -217,6 +237,7 @@ func (d *_KBIngestJob) ListPendingJobs(limit int) ([]*KBIngestJob, error) {
 	return list, nil
 }
 
+// UpdateStatus 更新摄入任务状态，按状态机规则校验来源状态，可选附带错误信息。
 func (d *_KBIngestJob) UpdateStatus(id uint64, status KBIngestJobStatus, errorMsg string) error {
 	_, err := d.updateStatusWithGuard(id, status, errorMsg, nil)
 	return err
@@ -282,10 +303,12 @@ func (d *_KBIngestJob) GetCompletedSimHashesByKB(kbID uint64, excludeJobID uint6
 	return simhashes, exactHashes, nil
 }
 
+// UpdateStatusFrom 在指定来源状态下更新任务状态，仅当当前状态属于 fromStatuses 时才更新，返回是否实际更新。
 func (d *_KBIngestJob) UpdateStatusFrom(id uint64, status KBIngestJobStatus, errorMsg string, fromStatuses ...KBIngestJobStatus) (bool, error) {
 	return d.updateStatusWithGuard(id, status, errorMsg, fromStatuses)
 }
 
+// MarkRetrying 将处于 failed/dead 状态的任务标记为 retrying，清空错误信息并记录操作者与原因。
 func (d *_KBIngestJob) MarkRetrying(id uint64, operatorID uint, reason string) (bool, error) {
 	now := time.Now()
 	updates := map[string]interface{}{
@@ -309,6 +332,7 @@ func (d *_KBIngestJob) MarkRetrying(id uint64, operatorID uint, reason string) (
 	)
 }
 
+// MarkCanceled 将任务标记为已取消，默认允许从 pending/retrying/processing/failed 转入，可自定义来源状态。
 func (d *_KBIngestJob) MarkCanceled(id uint64, operatorID uint, reason string, fromStatuses ...KBIngestJobStatus) (bool, error) {
 	now := time.Now()
 	updates := map[string]interface{}{
@@ -334,6 +358,7 @@ func (d *_KBIngestJob) MarkCanceled(id uint64, operatorID uint, reason string, f
 	return d.updateWithCustomFields(id, fromStatuses, KBIngestJobStatusCanceled, updates)
 }
 
+// ClaimForProcessing 将任务从 pending/retrying 抢占为 processing，返回是否抢占成功。
 func (d *_KBIngestJob) ClaimForProcessing(id uint64) (bool, error) {
 	return d.UpdateStatusFrom(id, KBIngestJobStatusProcessing, "", KBIngestJobStatusPending, KBIngestJobStatusRetrying)
 }
@@ -373,6 +398,7 @@ func (d *_KBIngestJob) updateStatusWithGuard(id uint64, status KBIngestJobStatus
 	return d.updateWithCustomFields(id, fromStatuses, status, updates)
 }
 
+// IncrementRetry 将指定任务的重试次数自增 1。
 func (d *_KBIngestJob) IncrementRetry(id uint64) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -381,6 +407,7 @@ func (d *_KBIngestJob) IncrementRetry(id uint64) error {
 		Update("retry_count", gorm.Expr("retry_count + 1")).Error
 }
 
+// UpdateFailureState 更新任务的失败状态（failed/dead/retrying）及错误信息，可选自增重试次数。
 func (d *_KBIngestJob) UpdateFailureState(id uint64, status KBIngestJobStatus, errorMsg, errorCode, errorDetail string, nextRetryAt *time.Time, incrementRetry bool) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -410,6 +437,7 @@ func (d *_KBIngestJob) UpdateFailureState(id uint64, status KBIngestJobStatus, e
 	return err
 }
 
+// ListRetryDueJobs 查询已到重试时间（next_retry_at <= now）的 retrying 任务，按重试时间正序返回。
 func (d *_KBIngestJob) ListRetryDueJobs(limit int, now time.Time) ([]*KBIngestJob, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -430,6 +458,7 @@ func (d *_KBIngestJob) ListRetryDueJobs(limit int, now time.Time) ([]*KBIngestJo
 	return list, nil
 }
 
+// MarkPendingForRetry 将到期的 retrying 任务重置为可重新消费（仍保持 retrying 状态但清空 next_retry_at），返回是否实际更新。
 func (d *_KBIngestJob) MarkPendingForRetry(id uint64, now time.Time) (bool, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -517,11 +546,13 @@ func isKnownKBIngestJobStatus(status KBIngestJobStatus) bool {
 	}
 }
 
+// ParseKBIngestJobStatus 解析原始字符串为摄入任务状态，非法取值返回 ok=false。
 func ParseKBIngestJobStatus(raw string) (KBIngestJobStatus, bool) {
 	status := KBIngestJobStatus(raw)
 	return status, isKnownKBIngestJobStatus(status)
 }
 
+// CountByStatuses 按状态列表统计摄入任务总数。
 func (d *_KBIngestJob) CountByStatuses(statuses []KBIngestJobStatus) (int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")

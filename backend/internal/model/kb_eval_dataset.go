@@ -1,3 +1,5 @@
+// kb_eval_dataset.go 定义评估数据集的 GORM 模型、状态枚举与 DAO，
+// 是检索评测的数据集管理核心数据结构，承载用例集合与状态流转。
 package model
 
 import (
@@ -7,8 +9,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// KBEvalDatasetStatus 评估数据集状态类型。
 type KBEvalDatasetStatus string
 
+// 评估数据集状态常量：draft（草稿）、ready（就绪）、invalid（无效）、archived（已归档）。
 const (
 	KBEvalDatasetStatusDraft    KBEvalDatasetStatus = "draft"
 	KBEvalDatasetStatusReady    KBEvalDatasetStatus = "ready"
@@ -16,8 +20,10 @@ const (
 	KBEvalDatasetStatusArchived KBEvalDatasetStatus = "archived"
 )
 
+// KBEvalDatasetDao 评估数据集的全局 DAO 实例。
 var KBEvalDatasetDao _KBEvalDataset
 
+// KBEvalDatasetListFilter 评估数据集列表过滤条件，支持按知识库、状态与关键词筛选并分页。
 type KBEvalDatasetListFilter struct {
 	KBID     *uint64
 	Status   *KBEvalDatasetStatus
@@ -27,7 +33,9 @@ type KBEvalDatasetListFilter struct {
 }
 
 type (
+	// _KBEvalDataset 评估数据集的 DAO 类型，封装 kb_eval_dataset 表的读写。
 	_KBEvalDataset struct{}
+	// KBEvalDataset 评估数据集模型，记录名称、关联知识库、用例数量与状态。
 	KBEvalDataset  struct {
 		ID          uint64              `json:"id" gorm:"primaryKey;autoIncrement"`
 		Name        string              `json:"name" gorm:"size:255;not null;index"`
@@ -41,10 +49,12 @@ type (
 	}
 )
 
+// TableName 指定 KBEvalDataset 对应的数据库表名。
 func (KBEvalDataset) TableName() string {
 	return "kb_eval_dataset"
 }
 
+// ParseKBEvalDatasetStatus 解析原始字符串为评估数据集状态，非法取值返回 ok=false。
 func ParseKBEvalDatasetStatus(raw string) (KBEvalDatasetStatus, bool) {
 	status := KBEvalDatasetStatus(strings.TrimSpace(raw))
 	switch status {
@@ -58,6 +68,7 @@ func ParseKBEvalDatasetStatus(raw string) (KBEvalDatasetStatus, bool) {
 	}
 }
 
+// Create 写入一条评估数据集记录。
 func (d *_KBEvalDataset) Create(dataset *KBEvalDataset) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -65,6 +76,7 @@ func (d *_KBEvalDataset) Create(dataset *KBEvalDataset) error {
 	return getDB().Create(dataset).Error
 }
 
+// GetByID 按主键 ID 查询评估数据集。
 func (d *_KBEvalDataset) GetByID(id uint64) (*KBEvalDataset, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -76,6 +88,7 @@ func (d *_KBEvalDataset) GetByID(id uint64) (*KBEvalDataset, error) {
 	return &dataset, nil
 }
 
+// ListWithFilter 按过滤条件分页查询评估数据集，返回列表与总数。
 func (d *_KBEvalDataset) ListWithFilter(filter KBEvalDatasetListFilter) ([]*KBEvalDataset, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -104,6 +117,7 @@ func (d *_KBEvalDataset) ListWithFilter(filter KBEvalDatasetListFilter) ([]*KBEv
 	return list, total, nil
 }
 
+// UpdateByID 按主键 ID 更新评估数据集的指定字段，updates 为空时不执行更新。
 func (d *_KBEvalDataset) UpdateByID(id uint64, updates map[string]interface{}) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -114,10 +128,12 @@ func (d *_KBEvalDataset) UpdateByID(id uint64, updates map[string]interface{}) e
 	return getDB().Model(&KBEvalDataset{}).Where("id = ?", id).Updates(updates).Error
 }
 
+// UpdateCaseCount 更新指定评估数据集的用例数量。
 func (d *_KBEvalDataset) UpdateCaseCount(id uint64, caseCount int) error {
 	return d.UpdateByID(id, map[string]interface{}{"case_count": caseCount})
 }
 
+// UpdateStatus 更新评估数据集的状态。
 func (d *_KBEvalDataset) UpdateStatus(id uint64, status KBEvalDatasetStatus) error {
 	return d.UpdateByID(id, map[string]interface{}{"status": status})
 }

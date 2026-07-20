@@ -7,6 +7,7 @@ import (
 	"os"
 )
 
+// ErrorSidecar 解析错误 sidecar，记录解析失败时的错误码、消息、阶段、页码与质量信息。
 type ErrorSidecar struct {
 	ErrorCode string       `json:"error_code"`
 	Message   string       `json:"message"`
@@ -15,6 +16,7 @@ type ErrorSidecar struct {
 	Quality   ParseQuality `json:"quality,omitempty"`
 }
 
+// SaveNormalizedSidecar 将归一化文档校验后写入 sourcePath 同名的 .normalized.json sidecar 文件，返回写入路径。
 func SaveNormalizedSidecar(ctx context.Context, sourcePath string, doc *NormalizedDocument) (string, error) {
 	_ = ctx
 	if err := doc.Validate(); err != nil {
@@ -27,6 +29,7 @@ func SaveNormalizedSidecar(ctx context.Context, sourcePath string, doc *Normaliz
 	return path, nil
 }
 
+// SaveErrorSidecar 将解析错误 sidecar 写入 sourcePath 同名的 .normalized.error.json 文件，返回写入路径。
 func SaveErrorSidecar(ctx context.Context, sourcePath string, sidecar ErrorSidecar) (string, error) {
 	_ = ctx
 	path := sourcePath + ".normalized.error.json"

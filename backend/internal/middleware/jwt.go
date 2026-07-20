@@ -1,3 +1,10 @@
+// Package middleware 提供 HTTP 请求处理中间件。
+//
+// 主要能力：
+//   - JWT 认证中间件：解析 Bearer Token，校验签名与过期时间
+//   - IP 限流中间件：基于令牌桶算法的请求频率限制
+//
+// 典型使用场景：Hertz 路由注册时挂载认证和限流中间件。
 package middleware
 
 import (

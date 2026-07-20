@@ -1,21 +1,24 @@
 package retrieval
 
+// DocumentLanguage 文档语言标识，用于按语言维度过滤检索范围。
 type DocumentLanguage string
 
 const (
-	LanguageGolang     DocumentLanguage = "golang"
-	LanguageJava       DocumentLanguage = "java"
-	LanguageMiddleware DocumentLanguage = "middleware"
+	LanguageGolang     DocumentLanguage = "golang"     // Go 语言相关文档
+	LanguageJava       DocumentLanguage = "java"       // Java 语言相关文档
+	LanguageMiddleware DocumentLanguage = "middleware"  // 中间件相关文档
 )
 
+// DocumentCategory 文档类别标识，用于按知识类别过滤检索范围。
 type DocumentCategory string
 
 const (
-	CategorySpecialized   DocumentCategory = "专项"
-	CategoryComprehensive DocumentCategory = "综合"
-	CategoryBasic         DocumentCategory = "基础"
+	CategorySpecialized   DocumentCategory = "专项"  // 专项知识文档
+	CategoryComprehensive DocumentCategory = "综合"  // 综合知识文档
+	CategoryBasic         DocumentCategory = "基础"  // 基础知识文档
 )
 
+// RetrieveOptions 检索选项，包含过滤条件、TopK、知识库范围、查询改写等参数。
 type RetrieveOptions struct {
 	Language         DocumentLanguage
 	Category         DocumentCategory

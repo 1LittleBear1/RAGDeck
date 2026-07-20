@@ -1,3 +1,5 @@
+// Package infrastructure 提供评估层检索适配器，将 domain.Searcher 接口
+// 桥接到 Milvus retrieval 检索服务。
 package infrastructure
 
 import (
@@ -39,6 +41,8 @@ func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExe
 	return runner.Run(ctx, dataset, spec.Profiles, spec.GateThresholds, spec.BaselineProfile, spec.CandidateProfile)
 }
 
+// retrievalSearcher 检索搜索器适配器，实现 domain.Searcher 接口。
+// 根据策略配置选择 dense 或 hybrid 模式执行检索。
 type retrievalSearcher struct {
 	profile    domain.StrategyProfile
 	retriever  *retrieval.RetrieverService
@@ -47,6 +51,8 @@ type retrievalSearcher struct {
 	timeout    time.Duration
 }
 
+// buildSearcher 根据策略配置构建检索搜索器。
+// hybrid 模式下配置 DenseWeight/SparseWeight/DynamicTopK/Reranker/QueryRewriter 等参数。
 func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string) (domain.Searcher, error) {
 	searcher := &retrievalSearcher{
 		profile:    profile,
@@ -125,6 +131,8 @@ func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile do
 	return searcher, nil
 }
 
+// Search 执行检索搜索，根据配置选择 hybrid 或 dense 模式。
+// 返回 domain.SearchOutcome，包含检索结果、引用信息和路由统计。
 func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase) (domain.SearchOutcome, error) {
 	queryCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
@@ -196,6 +204,7 @@ func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase)
 	return outcome, nil
 }
 
+// normalizeResultID 标准化检索结果 ID，优先使用 doc.ID，回退到 chunk_id 或 document_id。
 func normalizeResultID(doc *schema.Document) string {
 	if doc == nil {
 		return ""
@@ -212,6 +221,7 @@ func normalizeResultID(doc *schema.Document) string {
 	return ""
 }
 
+// buildKBFilterExpr 根据 KB ID 列表构建 Milvus 过滤表达式。
 func buildKBFilterExpr(kbIDs []uint64) string {
 	if len(kbIDs) == 0 {
 		return ""
@@ -231,6 +241,7 @@ func buildKBFilterExpr(kbIDs []uint64) string {
 	return "(" + strings.Join(conditions, " || ") + ")"
 }
 
+// firstKBID 返回切片中第一个非零 KB ID。
 func firstKBID(ids []uint64) uint64 {
 	for _, id := range ids {
 		if id > 0 {
@@ -240,6 +251,7 @@ func firstKBID(ids []uint64) uint64 {
 	return 0
 }
 
+// fallbackInt 当 primary > 0 时返回 primary，否则返回 fallback。
 func fallbackInt(primary, fallback int) int {
 	if primary > 0 {
 		return primary
@@ -254,6 +266,7 @@ func max(a, b int) int {
 	return b
 }
 
+// firstNonEmpty 返回参数列表中第一个非空字符串。
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
@@ -263,6 +276,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// readFloat 从元数据 map 中读取浮点数值，兼容多种数值类型。
 func readFloat(metadata map[string]interface{}, key string) float64 {
 	if metadata == nil {
 		return 0
@@ -280,6 +294,7 @@ func readFloat(metadata map[string]interface{}, key string) float64 {
 	return 0
 }
 
+// readInt 从元数据 map 中读取整数值，兼容多种数值类型。
 func readInt(metadata map[string]interface{}, key string) int {
 	if metadata == nil {
 		return 0
@@ -305,6 +320,7 @@ func readInt(metadata map[string]interface{}, key string) int {
 	return 0
 }
 
+// readString 从元数据 map 中读取字符串值，自动去除首尾空白。
 func readString(metadata map[string]interface{}, key string) string {
 	if metadata == nil {
 		return ""
@@ -315,6 +331,7 @@ func readString(metadata map[string]interface{}, key string) string {
 	return ""
 }
 
+// readUint64 从元数据 map 中读取 uint64 值，兼容多种数值类型。
 func readUint64(metadata map[string]interface{}, key string) uint64 {
 	if metadata == nil {
 		return 0
@@ -340,6 +357,7 @@ func readUint64(metadata map[string]interface{}, key string) uint64 {
 	return 0
 }
 
+// readBool 从元数据 map 中读取布尔值，支持字符串 "true" 转换。
 func readBool(metadata map[string]interface{}, key string) bool {
 	if metadata == nil {
 		return false
@@ -353,6 +371,7 @@ func readBool(metadata map[string]interface{}, key string) bool {
 	return false
 }
 
+// readSource 从元数据 map 中读取 source 子 map 并深拷贝。
 func readSource(metadata map[string]interface{}) map[string]interface{} {
 	if metadata == nil {
 		return nil
@@ -364,6 +383,7 @@ func readSource(metadata map[string]interface{}) map[string]interface{} {
 	return cloneMap(source)
 }
 
+// cloneMap 深拷贝 map，防止外部修改影响内部状态。
 func cloneMap(source map[string]interface{}) map[string]interface{} {
 	if source == nil {
 		return nil
@@ -375,6 +395,7 @@ func cloneMap(source map[string]interface{}) map[string]interface{} {
 	return cloned
 }
 
+// maxFloat 返回两个 float64 中的较大值。
 func maxFloat(a, b float64) float64 {
 	if a > b {
 		return a

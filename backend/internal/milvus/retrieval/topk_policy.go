@@ -10,15 +10,17 @@ import (
 )
 
 const (
-	TruncateReasonNone        = ""
-	TruncateReasonFinalTopK   = "final_topk"
-	TruncateReasonTokenBudget = "token_budget"
-	TruncateReasonScoreCliff  = "score_cliff"
+	TruncateReasonNone        = ""                  // 未发生截断
+	TruncateReasonFinalTopK   = "final_topk"        // 因最终 TopK 限制而截断
+	TruncateReasonTokenBudget = "token_budget"      // 因 Token 预算不足而截断
+	TruncateReasonScoreCliff  = "score_cliff"       // 因分数断崖而截断
 
-	TopKPolicyVersionRule      = "phase2-rule-v1"
-	TopKPolicyVersionStrategic = "phase3-strategic-v1"
+	TopKPolicyVersionRule      = "phase2-rule-v1"       // 基于规则的 TopK 决策策略版本
+	TopKPolicyVersionStrategic = "phase3-strategic-v1"  // 基于信号分析的 TopK 决策策略版本
 )
 
+// DynamicTopKConfig 动态 TopK 策略配置，控制检索返回文档数量的自适应调整。
+// 包含基础动态 TopK 和策略性 TopK（Phase3）两组参数。
 type DynamicTopKConfig struct {
 	Enabled              bool
 	MinTopK              int
@@ -31,6 +33,8 @@ type DynamicTopKConfig struct {
 	StrategicBudgetRatio float64
 }
 
+// TopKDecision TopK 决策结果，记录动态 TopK 策略的完整决策过程。
+// 包含候选数、请求值、最终值、Token 预算、截断原因、分数分布等决策依据。
 type TopKDecision struct {
 	CandidateTopK          int
 	RequestedTopK          int
@@ -46,6 +50,9 @@ type TopKDecision struct {
 	DecisionReason         string
 }
 
+// DecideDynamicTopK 基于规则的动态 TopK 决策，根据查询特征自动调整检索返回数量。
+// 入参 query 为原始查询文本，candidateTopK 为候选集大小，requestedTopK 为请求的 TopK。
+// 规则策略根据查询长度、关键词类型（宽泛/精确）确定最终 TopK，返回 TopKDecision 决策结果。
 func DecideDynamicTopK(query string, candidateTopK int, requestedTopK int, cfg DynamicTopKConfig) TopKDecision {
 	minTopK, maxTopK := resolveTopKBounds(cfg.MinTopK, cfg.MaxTopK, candidateTopK)
 
@@ -105,6 +112,9 @@ func DecideDynamicTopK(query string, candidateTopK int, requestedTopK int, cfg D
 	}
 }
 
+// DecideStrategicTopK 基于信号分析的策略性 TopK 决策（Phase3），在规则决策基础上结合文档分数分布进行微调。
+// 入参 docs 为重排后的候选文档列表，用于分析分数分布、父文档多样性、证据密度等信号。
+// 返回优化后的 TopKDecision，包含分数分布摘要和决策原因链。
 func DecideStrategicTopK(query string, candidateTopK int, requestedTopK int, docs []*schema.Document, cfg DynamicTopKConfig) (decision TopKDecision) {
 	base := DecideDynamicTopK(query, candidateTopK, requestedTopK, cfg)
 	if !cfg.StrategicEnabled || len(docs) == 0 {
@@ -201,6 +211,9 @@ func DecideStrategicTopK(query string, candidateTopK int, requestedTopK int, doc
 	return decision
 }
 
+// ApplyTokenBudgetGuard 应用 Token 预算保护，确保最终文档列表的总 Token 数不超过预算上限。
+// 入参 docs 为已排好序的文档列表，decision 包含当前 TopK 决策，cfg 包含最小回答块数配置。
+// 返回截断后的文档列表和更新后的 TopKDecision（含 Token 消耗和剩余预算）。
 func ApplyTokenBudgetGuard(docs []*schema.Document, decision TopKDecision, cfg DynamicTopKConfig) ([]*schema.Document, TopKDecision) {
 	if len(docs) == 0 {
 		return docs, decision
@@ -267,6 +280,9 @@ func ApplyTokenBudgetGuard(docs []*schema.Document, decision TopKDecision, cfg D
 	return budgeted, decision
 }
 
+// ApplyScoreCliffGuard 应用分数断崖保护，当排名第一的文档分数显著高于后续文档时截断低分文档。
+// 仅对短精确查询生效，当最高分 >= 0.55 且存在明显分数断崖时，保留分数在截断阈值以上的文档。
+// 返回过滤后的文档列表和更新后的 TopKDecision。
 func ApplyScoreCliffGuard(query string, docs []*schema.Document, decision TopKDecision) ([]*schema.Document, TopKDecision) {
 	if len(docs) <= 1 || !isShortPreciseQuery(query) {
 		return docs, decision
@@ -359,6 +375,7 @@ func appendTopKDecisionReason(existing string, reason string) string {
 	return strings.TrimSpace(existing) + "+" + reason
 }
 
+// strategicTopKSignals 策略性 TopK 信号分析结果，用于指导 Phase3 TopK 微调决策。
 type strategicTopKSignals struct {
 	Distribution        string
 	Summary             string
@@ -368,6 +385,8 @@ type strategicTopKSignals struct {
 	DominantParentShare float64
 }
 
+// analyzeStrategicTopKSignals 分析候选文档列表的信号特征，为策略性 TopK 决策提供依据。
+// 信号包括：分数分布类型、重排序分差、证据密度、父文档多样性、主父文档占比。
 func analyzeStrategicTopKSignals(docs []*schema.Document) strategicTopKSignals {
 	scores := make([]float64, 0, len(docs))
 	strongHits := 0
@@ -433,6 +452,8 @@ func analyzeStrategicTopKSignals(docs []*schema.Document) strategicTopKSignals {
 	}
 }
 
+// classifyScoreDistribution 根据分数列表和重排序分差，判断分数分布类型。
+// 返回值：single（单文档）、flat（平坦分布）、cliff（断崖分布）、balanced（均衡分布）。
 func classifyScoreDistribution(scores []float64, rerankGap float64) string {
 	if len(scores) <= 1 {
 		return "single"
@@ -457,6 +478,7 @@ func classifyScoreDistribution(scores []float64, rerankGap float64) string {
 	return "balanced"
 }
 
+// normalizeScoreWindow 将分数列表归一化到 [0, 1] 区间，用于分数分布分析。
 func normalizeScoreWindow(scores []float64) []float64 {
 	if len(scores) == 0 {
 		return nil
@@ -485,6 +507,7 @@ func normalizeScoreWindow(scores []float64) []float64 {
 	return out
 }
 
+// readStrategicScore 从文档元数据中读取策略性分数，优先级：rerank_score > fusion_score > score。
 func readStrategicScore(doc *schema.Document) float64 {
 	if doc == nil || doc.MetaData == nil {
 		return 0
@@ -513,6 +536,9 @@ func estimateTopKTokens(docs []*schema.Document, limit int) int {
 	return total
 }
 
+// estimateBudgetCappedTopK 估算在 Token 预算约束下的最大 TopK 值。
+// 从文档列表头部开始累加 Token，直到达到预算上限或遍历完文档。
+// 返回（允许的 TopK 值，预估总 Token 数）。
 func estimateBudgetCappedTopK(docs []*schema.Document, budget int, minAnswerChunks int, minTopK int, maxTopK int) (int, int) {
 	if len(docs) == 0 {
 		return minTopK, 0

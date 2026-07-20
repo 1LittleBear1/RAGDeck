@@ -13,14 +13,14 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-// RetrieveTargetSpec specifies a single knowledge base target for retrieval.
-// It groups KB IDs by their Milvus collection, as one collection may serve multiple KBs.
+// RetrieveTargetSpec 指定单个知识库检索目标。
+// 按 Milvus collection 分组 KB ID，一个 collection 可服务多个 KB。
 type RetrieveTargetSpec struct {
 	Collection string
 	KBIDs      []uint64
 }
 
-// ExecuteSearchParams holds all parameters needed to execute a multi-target retrieval search.
+// ExecuteSearchParams 执行多目标检索搜索所需的全部参数。
 type ExecuteSearchParams struct {
 	Query              string
 	TopK               int
@@ -32,7 +32,7 @@ type ExecuteSearchParams struct {
 	ExperimentDecision ExperimentDecision
 }
 
-// RetrieveExecutor orchestrates the actual retrieval search across KB targets.
+// RetrieveExecutor 检索执行器，在多个 KB 目标上编排实际检索搜索。
 //
 // 这是第二轮 DDD 重构的 application 层检索入口。handler 通过此执行器发起检索，
 // 而不再直接调用 internal/milvus/retrieval 的 HybridRetriever 或 RetrieverService。
@@ -48,15 +48,14 @@ type RetrieveExecutor struct {
 	retriever *retrieval.RetrieverService
 }
 
-// NewRetrieveExecutor creates a RetrieveExecutor with the given milvus dependencies.
+// NewRetrieveExecutor 创建检索执行器，注入 Milvus manager 和 retriever 依赖。
 // manager 和 retriever 由 handler 在每次请求时从 milvus.GetMilvusManager() 获取后传入。
 func NewRetrieveExecutor(manager *milvus.MilvusManager, retriever *retrieval.RetrieverService) *RetrieveExecutor {
 	return &RetrieveExecutor{manager: manager, retriever: retriever}
 }
 
-// ExecuteSearch performs retrieval across one or more KB targets.
-// For a single target, it searches directly. For multiple targets, it searches
-// each target sequentially and merges the results by display score.
+// ExecuteSearch 在一个或多个 KB 目标上执行检索。
+// 单目标时直接搜索；多目标时依次搜索每个目标并按展示分数合并结果。
 func (e *RetrieveExecutor) ExecuteSearch(ctx context.Context, params ExecuteSearchParams) (*SearchResult, error) {
 	if len(params.Targets) == 0 {
 		return &SearchResult{Documents: []*schema.Document{}}, nil
@@ -76,8 +75,7 @@ func (e *RetrieveExecutor) ExecuteSearch(ctx context.Context, params ExecuteSear
 	return e.mergeResults(results, params.Collection, params.TopK, params.UseHybrid), nil
 }
 
-// searchTarget executes a search against a single KB target, using the appropriate
-// retriever (hybrid or dense) based on the useHybrid flag.
+// searchTarget 对单个 KB 目标执行检索，根据 useHybrid 标志选择 hybrid 或 dense 检索器。
 func (e *RetrieveExecutor) searchTarget(ctx context.Context, params ExecuteSearchParams, target RetrieveTargetSpec) (*SearchResult, error) {
 	expr := buildKBFilterExpr(target.KBIDs)
 	activeKBID := uint64(0)
@@ -128,8 +126,7 @@ func (e *RetrieveExecutor) searchTarget(ctx context.Context, params ExecuteSearc
 	return SearchResultToApp(result), nil
 }
 
-// mergeResults merges multiple SearchResult from different KB targets into one,
-// sorting by display score and truncating to topK.
+// mergeResults 合并多个 KB 目标的检索结果，按展示分数排序并截取 topK。
 func (e *RetrieveExecutor) mergeResults(results []*SearchResult, collectionLabel string, topK int, useHybrid bool) *SearchResult {
 	merged := &SearchResult{
 		Documents: []*schema.Document{},
@@ -204,9 +201,9 @@ func (e *RetrieveExecutor) mergeResults(results []*SearchResult, collectionLabel
 	return merged
 }
 
-// ---- helper functions (moved from handler package) ----
+// ---- 辅助函数（从 handler 包迁移） ----
 
-// buildKBFilterExpr builds a Milvus filter expression for the given KB IDs.
+// buildKBFilterExpr 根据 KB ID 列表构建 Milvus 过滤表达式。
 func buildKBFilterExpr(kbIDs []uint64) string {
 	if len(kbIDs) == 0 {
 		return ""
@@ -222,6 +219,7 @@ func buildKBFilterExpr(kbIDs []uint64) string {
 	return strings.Join(conditions, " || ")
 }
 
+// mergedRouteSummary 合并后的路由统计摘要。
 type mergedRouteSummary struct {
 	DenseParticipation  int
 	SparseParticipation int
@@ -230,6 +228,7 @@ type mergedRouteSummary struct {
 	DualRouteFinalCount int
 }
 
+// summarizeMergedKnowledgeBaseRoutes 统计合并后文档列表的路由分布。
 func summarizeMergedKnowledgeBaseRoutes(docs []*schema.Document) mergedRouteSummary {
 	summary := mergedRouteSummary{}
 	for _, doc := range docs {
@@ -258,6 +257,7 @@ func summarizeMergedKnowledgeBaseRoutes(docs []*schema.Document) mergedRouteSumm
 	return summary
 }
 
+// readRetrieveDocScore 读取检索文档的展示分数，优先使用 rerank_score。
 func readRetrieveDocScore(doc *schema.Document) float64 {
 	if doc == nil {
 		return 0
@@ -268,12 +268,14 @@ func readRetrieveDocScore(doc *schema.Document) float64 {
 	return getFloat64Metadata(doc.MetaData, "score")
 }
 
+// sortRetrieveDocsByDisplayScore 按展示分数降序排列检索文档。
 func sortRetrieveDocsByDisplayScore(docs []*schema.Document) {
 	sort.SliceStable(docs, func(i, j int) bool {
 		return readRetrieveDocScore(docs[i]) > readRetrieveDocScore(docs[j])
 	})
 }
 
+// getStringMetadata 从元数据 map 中读取字符串值。
 func getStringMetadata(metadata map[string]interface{}, key string) string {
 	if metadata == nil {
 		return ""
@@ -292,6 +294,7 @@ func getStringMetadata(metadata map[string]interface{}, key string) string {
 	}
 }
 
+// getFloat64Metadata 从元数据 map 中读取浮点数值，兼容多种数值类型。
 func getFloat64Metadata(metadata map[string]interface{}, key string) float64 {
 	if metadata == nil {
 		return 0

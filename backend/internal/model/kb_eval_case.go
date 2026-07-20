@@ -24,20 +24,24 @@ type CitationTarget struct {
 	FileName   string `json:"file_name,omitempty"`
 }
 
+// KBEvalCaseValidationStatus 评估用例校验状态类型。
 type KBEvalCaseValidationStatus string
 
+// 评估用例校验状态常量：valid（有效）、invalid（无效）、unchecked（未校验）。
 const (
 	KBEvalCaseValidationStatusValid     KBEvalCaseValidationStatus = "valid"
 	KBEvalCaseValidationStatusInvalid   KBEvalCaseValidationStatus = "invalid"
 	KBEvalCaseValidationStatusUnchecked KBEvalCaseValidationStatus = "unchecked"
 )
 
+// KBEvalCaseDao 评估用例的全局 DAO 实例。
 var KBEvalCaseDao _KBEvalCase
 
 type StringList []string
 type Uint64List []uint64
 type CitationTargetList []CitationTarget
 
+// KBEvalCaseListFilter 评估用例列表过滤条件，支持按查询类型、标签、校验状态与关键词筛选并分页。
 type KBEvalCaseListFilter struct {
 	DatasetID        uint64
 	QueryType        *string
@@ -49,7 +53,9 @@ type KBEvalCaseListFilter struct {
 }
 
 type (
+	// _KBEvalCase 评估用例的 DAO 类型，封装 kb_eval_case 表的读写。
 	_KBEvalCase struct{}
+	// KBEvalCase 评估用例模型，记录查询、相关 ID、引用目标、标签与校验状态。
 	KBEvalCase  struct {
 		ID               uint64                     `json:"id" gorm:"primaryKey;autoIncrement"`
 		DatasetID        uint64                     `json:"dataset_id" gorm:"uniqueIndex:idx_kb_eval_case_dataset_key;index;not null"`
@@ -70,10 +76,12 @@ type (
 	}
 )
 
+// TableName 指定 KBEvalCase 对应的数据库表名。
 func (KBEvalCase) TableName() string {
 	return "kb_eval_case"
 }
 
+// ParseKBEvalCaseValidationStatus 解析原始字符串为评估用例校验状态，非法取值返回 ok=false。
 func ParseKBEvalCaseValidationStatus(raw string) (KBEvalCaseValidationStatus, bool) {
 	status := KBEvalCaseValidationStatus(strings.TrimSpace(raw))
 	switch status {
@@ -86,6 +94,7 @@ func ParseKBEvalCaseValidationStatus(raw string) (KBEvalCaseValidationStatus, bo
 	}
 }
 
+// Create 写入一条评估用例记录，写入前规范化 nil 切片字段。
 func (d *_KBEvalCase) Create(evalCase *KBEvalCase) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -94,6 +103,7 @@ func (d *_KBEvalCase) Create(evalCase *KBEvalCase) error {
 	return getDB().Create(evalCase).Error
 }
 
+// GetByID 按主键 ID 查询评估用例，查询后规范化 nil 切片字段。
 func (d *_KBEvalCase) GetByID(id uint64) (*KBEvalCase, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -106,6 +116,7 @@ func (d *_KBEvalCase) GetByID(id uint64) (*KBEvalCase, error) {
 	return &evalCase, nil
 }
 
+// ExistsByDatasetIDAndCaseKey 判断指定数据集下是否已存在相同 caseKey 的用例。
 func (d *_KBEvalCase) ExistsByDatasetIDAndCaseKey(datasetID uint64, caseKey string) (bool, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -119,6 +130,7 @@ func (d *_KBEvalCase) ExistsByDatasetIDAndCaseKey(datasetID uint64, caseKey stri
 	return count > 0, nil
 }
 
+// CountByDatasetID 统计指定数据集下的用例数量。
 func (d *_KBEvalCase) CountByDatasetID(datasetID uint64) (int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -130,6 +142,7 @@ func (d *_KBEvalCase) CountByDatasetID(datasetID uint64) (int64, error) {
 	return count, nil
 }
 
+// ListAllByDatasetID 查询指定数据集下的全部用例，按创建时间正序返回。
 func (d *_KBEvalCase) ListAllByDatasetID(datasetID uint64) ([]*KBEvalCase, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -146,6 +159,7 @@ func (d *_KBEvalCase) ListAllByDatasetID(datasetID uint64) ([]*KBEvalCase, error
 	return list, nil
 }
 
+// ListWithFilter 按过滤条件分页查询评估用例，标签过滤在内存中执行，返回列表与总数。
 func (d *_KBEvalCase) ListWithFilter(filter KBEvalCaseListFilter) ([]*KBEvalCase, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -210,6 +224,7 @@ func (d *_KBEvalCase) ListWithFilter(filter KBEvalCaseListFilter) ([]*KBEvalCase
 	return list[start:end], total, nil
 }
 
+// UpdateValidation 更新指定用例的校验状态与错误信息。
 func (d *_KBEvalCase) UpdateValidation(datasetID uint64, caseID uint64, status KBEvalCaseValidationStatus, errors StringList) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -225,10 +240,12 @@ func (d *_KBEvalCase) UpdateValidation(datasetID uint64, caseID uint64, status K
 		}).Error
 }
 
+// Value 实现 driver.Valuer 接口，将字符串列表序列化为 JSON 写入数据库。
 func (s StringList) Value() (driver.Value, error) {
 	return marshalJSONValue([]string(s))
 }
 
+// Scan 实现 sql.Scanner 接口，从数据库读取 JSON 反序列化为字符串列表。
 func (s *StringList) Scan(value interface{}) error {
 	var items []string
 	if err := scanJSONValue(value, &items); err != nil {
@@ -238,6 +255,7 @@ func (s *StringList) Scan(value interface{}) error {
 	return nil
 }
 
+// Contains 判断字符串列表中是否包含目标值（大小写不敏感）。
 func (s StringList) Contains(target string) bool {
 	target = strings.TrimSpace(target)
 	if target == "" {
@@ -251,10 +269,12 @@ func (s StringList) Contains(target string) bool {
 	return false
 }
 
+// Value 实现 driver.Valuer 接口，将无符号整数列表序列化为 JSON 写入数据库。
 func (u Uint64List) Value() (driver.Value, error) {
 	return marshalJSONValue([]uint64(u))
 }
 
+// Scan 实现 sql.Scanner 接口，从数据库读取 JSON 反序列化为无符号整数列表。
 func (u *Uint64List) Scan(value interface{}) error {
 	var items []uint64
 	if err := scanJSONValue(value, &items); err != nil {
@@ -264,6 +284,7 @@ func (u *Uint64List) Scan(value interface{}) error {
 	return nil
 }
 
+// Contains 判断无符号整数列表中是否包含目标值。
 func (u Uint64List) Contains(target uint64) bool {
 	for _, item := range u {
 		if item == target {
@@ -273,10 +294,12 @@ func (u Uint64List) Contains(target uint64) bool {
 	return false
 }
 
+// Value 实现 driver.Valuer 接口，将引用目标列表序列化为 JSON 写入数据库。
 func (c CitationTargetList) Value() (driver.Value, error) {
 	return marshalJSONValue([]CitationTarget(c))
 }
 
+// Scan 实现 sql.Scanner 接口，从数据库读取 JSON 反序列化为引用目标列表。
 func (c *CitationTargetList) Scan(value interface{}) error {
 	var items []CitationTarget
 	if err := scanJSONValue(value, &items); err != nil {

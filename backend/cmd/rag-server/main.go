@@ -26,6 +26,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
 )
 
 func main() {
@@ -295,4 +297,113 @@ func findEnvFile() string {
 		}
 	}
 	return ""
+}
+
+// shutdownStep 表示关闭流程中的一个步骤（ASM-04）。
+// 每个步骤有独立超时，单步失败仅记录日志不阻断后续步骤，确保资源被充分释放。
+type shutdownStep struct {
+	name    string
+	timeout time.Duration
+	fn      func(context.Context) error
+}
+
+// buildShutdownSequence 构建有序的关闭步骤序列（ASM-04）。
+// 依赖反序：HTTP -> RetryCompensator -> MQ消费 -> Milvus -> DB -> Redis。
+// 所有 nil 依赖步骤（除 http_shutdown 外）必须 nil-safe，不得 panic。
+func buildShutdownSequence(
+	h *server.Hertz,
+	cancelRetry func(),
+	cancelConsumer func(),
+	mq ragqueue.MessageQueue,
+	milvusMgr *milvus.MilvusManager,
+	db *gorm.DB,
+	redisClient *redis.Client,
+) []shutdownStep {
+	return []shutdownStep{
+		{
+			name:    "http_shutdown",
+			timeout: 30 * time.Second,
+			// 注：h 为 nil 时调用会 panic，由调用方保证 h 非 nil（参见测试注释）
+			fn: func(ctx context.Context) error {
+				return h.Shutdown(ctx)
+			},
+		},
+		{
+			name:    "retry_compensator_stop",
+			timeout: 5 * time.Second,
+			fn: func(ctx context.Context) error {
+				if cancelRetry != nil {
+					cancelRetry()
+				}
+				return nil
+			},
+		},
+		{
+			name:    "mq_consumer_stop",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if cancelConsumer != nil {
+					cancelConsumer()
+				}
+				if mq != nil {
+					if err := mq.Close(); err != nil {
+						return fmt.Errorf("关闭 MQ 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name:    "milvus_close",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if milvusMgr != nil {
+					if err := milvusMgr.Close(); err != nil {
+						return fmt.Errorf("关闭 Milvus 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name:    "db_close",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if db != nil {
+					sqlDB, err := db.DB()
+					if err != nil {
+						return fmt.Errorf("获取底层 DB 句柄失败: %w", err)
+					}
+					if err := sqlDB.Close(); err != nil {
+						return fmt.Errorf("关闭 DB 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name:    "redis_close",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if redisClient != nil {
+					if err := redisClient.Close(); err != nil {
+						return fmt.Errorf("关闭 Redis 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+	}
+}
+
+// runShutdownSequence 顺序执行关闭步骤（ASM-04）。
+// 每步使用独立超时上下文；单步失败仅记录日志，不阻断后续步骤，确保后续资源仍被释放。
+func runShutdownSequence(steps []shutdownStep) {
+	for _, s := range steps {
+		ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+		if err := s.fn(ctx); err != nil {
+			log.Printf("[RAG-Server] 关闭步骤 %s 失败: %v", s.name, err)
+		}
+		cancel()
+	}
 }

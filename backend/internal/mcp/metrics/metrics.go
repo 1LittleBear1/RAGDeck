@@ -19,6 +19,7 @@ var (
 	backendTimeoutTotal prometheus.Counter
 )
 
+// register 使用 sync.Once 注册所有 Prometheus 指标，避免重复注册。
 func register() {
 	registerOnce.Do(func() {
 		toolCallTotal = prometheus.NewCounterVec(
@@ -80,6 +81,9 @@ func register() {
 	})
 }
 
+// ObserveToolCall 记录一次工具调用的指标：计数器 +1、延迟直方图采样、结果数量直方图采样。
+// 入参：tool 为工具名称，status 为调用状态（success/error），errorCode 为错误码，
+// durationMs 为调用耗时毫秒，resultCount 为返回结果条数（负值不采样）。
 func ObserveToolCall(tool, status, errorCode string, durationMs float64, resultCount int) {
 	register()
 	toolLabel := sanitize(tool, "unknown")
@@ -97,16 +101,19 @@ func ObserveToolCall(tool, status, errorCode string, durationMs float64, resultC
 	}
 }
 
+// IncUpstreamError 按错误码递增上游错误计数器。
 func IncUpstreamError(errorCode string) {
 	register()
 	upstreamErrorTotal.WithLabelValues(sanitize(errorCode, "unknown")).Inc()
 }
 
+// IncAuthMissing 递增认证缺失计数器。
 func IncAuthMissing() {
 	register()
 	authMissingTotal.Inc()
 }
 
+// IncForbidden 递增禁止访问计数器。
 func IncForbidden() {
 	register()
 	forbiddenTotal.Inc()
@@ -117,6 +124,7 @@ func IncBackendTimeout() {
 	backendTimeoutTotal.Inc()
 }
 
+// sanitize 清理指标标签值，为空时返回 fallback。
 func sanitize(value, fallback string) string {
 	if value == "" {
 		return fallback

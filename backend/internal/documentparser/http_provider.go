@@ -11,6 +11,7 @@ import (
 	"time"
 )
 
+// ProviderRequest 解析服务请求，记录文件名、类型、原始内容与可选参数。
 type ProviderRequest struct {
 	FileName string
 	FileType string
@@ -18,17 +19,20 @@ type ProviderRequest struct {
 	Options  map[string]interface{}
 }
 
+// HTTPProviderConfig HTTP 解析服务配置，记录端点、超时与自定义 HTTP 客户端。
 type HTTPProviderConfig struct {
 	Endpoint string
 	Timeout  time.Duration
 	Client   *http.Client
 }
 
+// HTTPProvider HTTP 解析服务提供方，通过 multipart 上传文件至远端端点获取归一化文档。
 type HTTPProvider struct {
 	endpoint string
 	client   *http.Client
 }
 
+// NewHTTPProvider 创建 HTTP 解析服务提供方实例，超时默认 60 秒，未提供客户端时创建默认客户端。
 func NewHTTPProvider(cfg HTTPProviderConfig) *HTTPProvider {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -44,6 +48,7 @@ func NewHTTPProvider(cfg HTTPProviderConfig) *HTTPProvider {
 	}
 }
 
+// Parse 通过 multipart 上传文件至解析服务端点，接收归一化文档并恢复 HTML lead-in 内容。
 func (p *HTTPProvider) Parse(ctx context.Context, req ProviderRequest) (*NormalizedDocument, error) {
 	if p == nil || p.endpoint == "" {
 		return nil, fmt.Errorf("parser provider endpoint is empty")

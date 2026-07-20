@@ -8,8 +8,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// RetrieveResultStatus 检索结果状态类型。
 type RetrieveResultStatus string
 
+// 检索结果状态常量：success（成功）、no_result（无结果）、filtered_out（被过滤）、error（错误）、timeout（超时）。
 const (
 	RetrieveResultStatusSuccess     RetrieveResultStatus = "success"
 	RetrieveResultStatusNoResult    RetrieveResultStatus = "no_result"
@@ -18,8 +20,10 @@ const (
 	RetrieveResultStatusTimeout     RetrieveResultStatus = "timeout"
 )
 
+// KBRetrieveLogDao 检索日志的全局 DAO 实例。
 var KBRetrieveLogDao _KBRetrieveLog
 
+// KBRetrieveLogListFilter 检索日志列表过滤条件，支持按用户、知识库、结果状态、时间区间、关键词与请求 ID 筛选并分页。
 type KBRetrieveLogListFilter struct {
 	UserID       *uint
 	KBID         *uint64
@@ -33,7 +37,9 @@ type KBRetrieveLogListFilter struct {
 }
 
 type (
+	// _KBRetrieveLog 检索日志的 DAO 类型，封装 kb_retrieve_log 表的读写。
 	_KBRetrieveLog struct{}
+	// KBRetrieveLog 检索日志模型，记录单次检索请求的查询、策略、命中、缓存、成本与耗时等全链路信息。
 	KBRetrieveLog  struct {
 		ID                      uint64               `json:"id" gorm:"primaryKey;autoIncrement"`
 		RequestID               string               `json:"request_id" gorm:"uniqueIndex;size:64;not null"`
@@ -130,10 +136,12 @@ type (
 	}
 )
 
+// TableName 指定 KBRetrieveLog 对应的数据库表名。
 func (KBRetrieveLog) TableName() string {
 	return "kb_retrieve_log"
 }
 
+// Create 写入一条检索日志记录。
 func (d *_KBRetrieveLog) Create(log *KBRetrieveLog) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -141,6 +149,7 @@ func (d *_KBRetrieveLog) Create(log *KBRetrieveLog) error {
 	return getDB().Create(log).Error
 }
 
+// GetByRequestID 按请求 ID 查询单条检索日志记录。
 func (d *_KBRetrieveLog) GetByRequestID(requestID string) (*KBRetrieveLog, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -153,6 +162,7 @@ func (d *_KBRetrieveLog) GetByRequestID(requestID string) (*KBRetrieveLog, error
 	return &logEntry, nil
 }
 
+// ListByUserID 按用户 ID 分页查询检索日志，返回列表与总数。
 func (d *_KBRetrieveLog) ListByUserID(userID uint, page, pageSize int) ([]*KBRetrieveLog, int64, error) {
 	return d.ListWithFilter(KBRetrieveLogListFilter{
 		UserID:   &userID,
@@ -161,6 +171,7 @@ func (d *_KBRetrieveLog) ListByUserID(userID uint, page, pageSize int) ([]*KBRet
 	})
 }
 
+// ListByStatus 按结果状态分页查询检索日志，返回列表与总数。
 func (d *_KBRetrieveLog) ListByStatus(resultStatus RetrieveResultStatus, page, pageSize int) ([]*KBRetrieveLog, int64, error) {
 	return d.ListWithFilter(KBRetrieveLogListFilter{
 		ResultStatus: &resultStatus,
@@ -169,6 +180,7 @@ func (d *_KBRetrieveLog) ListByStatus(resultStatus RetrieveResultStatus, page, p
 	})
 }
 
+// ListWithFilter 按过滤条件分页查询检索日志，返回列表与总数。
 func (d *_KBRetrieveLog) ListWithFilter(filter KBRetrieveLogListFilter) ([]*KBRetrieveLog, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -198,6 +210,7 @@ func (d *_KBRetrieveLog) ListWithFilter(filter KBRetrieveLogListFilter) ([]*KBRe
 	return list, total, nil
 }
 
+// ListByCreatedAt 按创建时间区间查询检索日志，可选按知识库 ID 过滤，按创建时间正序返回（不分页）。
 func (d *_KBRetrieveLog) ListByCreatedAt(startTime, endTime time.Time, kbID *uint64) ([]*KBRetrieveLog, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -261,6 +274,7 @@ func applyCommaSeparatedUint64Filter(query *gorm.DB, column string, value uint64
 	)
 }
 
+// ParseRetrieveResultStatus 解析原始字符串为检索结果状态，非法取值返回 ok=false。
 func ParseRetrieveResultStatus(raw string) (RetrieveResultStatus, bool) {
 	status := RetrieveResultStatus(raw)
 	switch status {

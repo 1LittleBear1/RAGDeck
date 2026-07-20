@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/cloudwego/eino-ext/components/document/transformer/splitter/recursive"
@@ -39,9 +40,66 @@ type MilvusManager struct {
 }
 
 // 全局单例管理器
+// globalMu 保护 globalManager 的并发读写：读走 RLock（GetMilvusManager），写走 Lock（set/swap/reconfigure）
 var (
 	globalManager *MilvusManager
+	globalMu      sync.RWMutex
 )
+
+// setGlobalManager 加写锁设置全局 manager，供测试与初始化路径使用
+func setGlobalManager(m *MilvusManager) {
+	globalMu.Lock()
+	defer globalMu.Unlock()
+	globalManager = m
+}
+
+// getGlobalManager 加读锁获取全局 manager，返回可能为 nil
+func getGlobalManager() *MilvusManager {
+	globalMu.RLock()
+	defer globalMu.RUnlock()
+	return globalManager
+}
+
+// swapGlobalManager 加写锁原子替换全局 manager，返回旧值，供并发测试验证交换语义
+func swapGlobalManager(newMgr *MilvusManager) *MilvusManager {
+	globalMu.Lock()
+	defer globalMu.Unlock()
+	old := globalManager
+	globalManager = newMgr
+	return old
+}
+
+// reconfigureGlobalManagerCore 重新配置全局管理器的核心逻辑，支持注入 factory 便于测试。
+// 全程持有写锁：factory 执行期间也阻塞并发 Get，避免读到中间状态或关闭中的 manager。
+// factory 失败时保持原 manager 不变；成功时原子替换并关闭旧 manager。
+func reconfigureGlobalManagerCore(ctx context.Context, cfg *config.Config, factory func(context.Context, *config.Config) (*MilvusManager, error)) error {
+	if cfg == nil {
+		return fmt.Errorf("config is nil")
+	}
+	if factory == nil {
+		return fmt.Errorf("factory is nil")
+	}
+	globalMu.Lock()
+	defer globalMu.Unlock()
+	// 全局 manager 未初始化时直接返回，不调用 factory
+	if globalManager == nil {
+		return nil
+	}
+	previous := globalManager
+	newMgr, err := factory(ctx, cfg)
+	if err != nil {
+		// factory 失败时保持原 manager 不变
+		return fmt.Errorf("reconfigure global manager failed: %w", err)
+	}
+	if newMgr == nil {
+		return fmt.Errorf("reconfigure global manager failed: factory returned nil manager")
+	}
+	globalManager = newMgr
+	if previous != nil {
+		_ = previous.Close()
+	}
+	return nil
+}
 
 // InitMilvusManager 初始化Milvus管理器（从配置文件）
 func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager, error) {
@@ -252,23 +310,32 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 }
 
 // GetMilvusManager 获取全局Milvus管理器实例
+// 加读锁保证并发安全：与 setGlobalManager/swapGlobalManager/reconfigure 互斥
 func GetMilvusManager() (*MilvusManager, error) {
+	globalMu.RLock()
+	defer globalMu.RUnlock()
 	if globalManager == nil {
 		return nil, fmt.Errorf("milvus manager.go not initialized, call InitMilvusManager first")
 	}
 	return globalManager, nil
 }
 
+// ReconfigureGlobalManager 重新配置全局管理器（策略回滚场景）。
+// 全程持有写锁：InitMilvusManager 执行期间阻塞并发 Get，避免读到中间状态。
+// 失败时保持原 manager 不变；成功时替换并关闭旧 manager。
 func ReconfigureGlobalManager(ctx context.Context, cfg *config.Config) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
 	}
+	globalMu.Lock()
+	defer globalMu.Unlock()
 	if globalManager == nil {
 		return nil
 	}
 	previous := globalManager
 	manager, err := InitMilvusManager(ctx, cfg)
 	if err != nil {
+		// InitMilvusManager 失败时 globalManager 未被修改，显式恢复以防万一
 		globalManager = previous
 		return err
 	}

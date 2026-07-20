@@ -1,3 +1,6 @@
+// 技术债（ARCH-02）：本文件通过包级全局变量 userRepo/tenantRepo 间接依赖 internal/repository，
+// 违反 .trae/rules/handler.md（Handler 层禁止直接操作数据访问层，须通过 Service 间接调用）。
+// 属存量违规，后续迭代应迁移至 Service 层；新代码不得延续此违规模式。
 package auth
 
 import (
@@ -11,7 +14,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
-// Login 用户登录
+// Login 处理用户登录请求。
+// 请求：请求体为 authpkg.LoginRequest（email、password）；校验用户状态与租户状态、核对密码后，
+// 调用 jwtManager 生成 access/refresh token 并更新最后登录时间，
+// 返回 authpkg.LoginResponse（含双 token、过期秒数、用户与租户信息）。
 func Login(ctx context.Context, c *app.RequestContext) {
 	var req authpkg.LoginRequest
 	if err := c.BindAndValidate(&req); err != nil {

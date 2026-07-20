@@ -17,12 +17,14 @@ import (
 
 var apiKeyRepo *repository.RAGAPIKeyRepository
 
-// InitAPIKeyHandler 初始化 API Key handler 依赖
+// InitAPIKeyHandler 初始化 API Key handler 的 repository 依赖（注入 *gorm.DB）。
 func InitAPIKeyHandler(db *gorm.DB) {
 	apiKeyRepo = repository.NewRAGAPIKeyRepository(db)
 }
 
-// ListAPIKeys 获取 API Key 列表
+// ListAPIKeys 处理列出当前租户 API Key 的请求。
+// 请求：需登录，按 identity.TenantID 过滤；调用 apiKeyRepo.ListByTenantID 获取全部 Key，
+// 返回 {"items": []APIKeyItem, "total": n}（当前未分页，Key 数量有限）。
 func ListAPIKeys(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.UserID == 0 {
@@ -57,7 +59,9 @@ func ListAPIKeys(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// CreateAPIKey 创建 API Key
+// CreateAPIKey 处理创建 API Key 的请求。
+// 请求：需登录，请求体为 authpkg.CreateAPIKeyRequest；生成 Key 明文与哈希、计算过期时间后持久化，
+// 返回 authpkg.CreateAPIKeyResponse（仅在创建时返回明文 Key）。
 func CreateAPIKey(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.UserID == 0 {
@@ -118,7 +122,9 @@ func CreateAPIKey(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// UpdateAPIKey 更新 API Key
+// UpdateAPIKey 处理更新 API Key 名称/权限的请求。
+// 请求：需登录，路径参数 id，请求体为 authpkg.UpdateAPIKeyRequest；校验租户归属后更新字段，
+// 返回 {"message": "API key updated"}。
 func UpdateAPIKey(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.UserID == 0 {
@@ -166,7 +172,9 @@ func UpdateAPIKey(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, map[string]string{"message": "API key updated"})
 }
 
-// DeleteAPIKey 吊销 API Key
+// DeleteAPIKey 处理吊销（删除）API Key 的请求。
+// 请求：需登录，路径参数 id；校验租户归属后删除 Key，
+// 返回 {"message": "API key revoked"}。
 func DeleteAPIKey(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.UserID == 0 {
@@ -204,7 +212,9 @@ func DeleteAPIKey(ctx context.Context, c *app.RequestContext) {
 
 // 辅助函数
 
-// RotateAPIKey rotates the key material for an existing API key.
+// RotateAPIKey 处理轮换 API Key 密钥材料的请求。
+// 请求：需登录，路径参数 id；校验租户归属与 Key 活跃状态后重新生成 Key 明文/哈希/前缀并持久化，
+// 返回 authpkg.RotateAPIKeyResponse（仅在轮换时返回新明文 Key）。
 func RotateAPIKey(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.UserID == 0 {

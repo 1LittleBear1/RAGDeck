@@ -11,10 +11,12 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+// semanticSentence 语义切分的句子单元。
 type semanticSentence struct {
 	Text string
 }
 
+// applySemanticSecondarySplit 对已切分的文档块执行语义二次切分，基于嵌入相似度在语义断点处拆分。
 func (s *DocumentSplitterService) applySemanticSecondarySplit(ctx context.Context, chunks []*schema.Document) []*schema.Document {
 	if s == nil || !s.semanticConfig.Enabled || s.semanticConfig.Embedder == nil || len(chunks) == 0 {
 		return chunks

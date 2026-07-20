@@ -2,10 +2,13 @@ package model
 
 import "time"
 
+// KBCostTraceDao 成本追踪记录的全局 DAO 实例。
 var KBCostTraceDao _KBCostTrace
 
 type (
+	// _KBCostTrace 成本追踪记录的 DAO 类型，封装 kb_cost_trace 表的读写。
 	_KBCostTrace struct{}
+	// KBCostTrace 成本追踪模型，记录单次检索请求的 token 用量、各环节成本与缓存节省成本。
 	KBCostTrace  struct {
 		ID                      uint64    `json:"id" gorm:"primaryKey;autoIncrement"`
 		RequestID               string    `json:"request_id" gorm:"size:64;index;not null"`
@@ -33,10 +36,12 @@ type (
 	}
 )
 
+// TableName 指定 KBCostTrace 对应的数据库表名。
 func (KBCostTrace) TableName() string {
 	return "kb_cost_trace"
 }
 
+// Create 写入一条成本追踪记录。
 func (d *_KBCostTrace) Create(record *KBCostTrace) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -44,6 +49,7 @@ func (d *_KBCostTrace) Create(record *KBCostTrace) error {
 	return getDB().Create(record).Error
 }
 
+// ListByCreatedAt 按创建时间区间查询成本追踪记录，可选按知识库 ID 过滤，按创建时间正序返回。
 func (d *_KBCostTrace) ListByCreatedAt(startTime, endTime time.Time, kbID *uint64) ([]*KBCostTrace, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")

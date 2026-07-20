@@ -1,3 +1,4 @@
+// Package errors 提供统一的应用错误封装，支持错误码分类、HTTP 状态码映射和错误链追踪。
 package errors
 
 import (
@@ -72,19 +73,30 @@ func WrapError(err error, code ErrorCode, message string, httpStatus int) *AppEr
 }
 
 // 预定义错误构造函数
+
+// NewInternalError 创建内部服务器错误，用于系统内部异常。
+// message 为业务上下文描述，err 为底层原始错误。
+// 返回 HTTP 500 状态码。
 func NewInternalError(message string, err error) *AppError {
 	return WrapError(err, ErrCodeInternal, message, http.StatusInternalServerError)
 }
 
+// NewInvalidParamError 创建参数校验错误，用于请求参数不合法。
+// 返回 HTTP 400 状态码。
 func NewInvalidParamError(message string) *AppError {
 	return NewAppError(ErrCodeInvalidParam, message, http.StatusBadRequest)
 }
 
+// NewNotFoundError 创建资源不存在错误。
+// resource 为资源名称，自动生成 "{resource} not found" 消息。
+// 返回 HTTP 404 状态码。
 func NewNotFoundError(resource string) *AppError {
 	msg := fmt.Sprintf("%s not found", resource)
 	return NewAppError(ErrCodeNotFound, msg, http.StatusNotFound)
 }
 
+// NewDBError 创建数据库操作错误。
+// 若底层错误包含 "record not found"，自动返回 HTTP 404；否则返回 HTTP 500。
 func NewDBError(message string, err error) *AppError {
 	statusCode := http.StatusInternalServerError
 	if err != nil {
@@ -95,22 +107,32 @@ func NewDBError(message string, err error) *AppError {
 	return WrapError(err, ErrCodeDBError, message, statusCode)
 }
 
+// NewValidationError 创建业务校验错误，用于业务规则校验失败。
+// 返回 HTTP 400 状态码。
 func NewValidationError(message string) *AppError {
 	return NewAppError(ErrCodeValidation, message, http.StatusBadRequest)
 }
 
+// NewMilvusError 创建 Milvus 向量数据库操作错误。
+// 返回 HTTP 500 状态码。
 func NewMilvusError(message string, err error) *AppError {
 	return WrapError(err, ErrCodeMilvusError, message, http.StatusInternalServerError)
 }
 
+// NewFeishuError 创建飞书 API 调用错误。
+// 返回 HTTP 502 状态码（上游服务异常）。
 func NewFeishuError(message string, err error) *AppError {
 	return WrapError(err, ErrCodeFeishuError, message, http.StatusBadGateway)
 }
 
+// NewOpenAIError 创建 OpenAI API 调用错误。
+// 返回 HTTP 502 状态码（上游服务异常）。
 func NewOpenAIError(message string, err error) *AppError {
 	return WrapError(err, ErrCodeOpenAIError, message, http.StatusBadGateway)
 }
 
+// NewModelError 创建大模型调用错误。
+// 根据底层错误内容自动判断 HTTP 状态码：429（频率限制）、400（认证失败）、502（空响应）、500（其他）。
 func NewModelError(message string, err error) *AppError {
 	statusCode := http.StatusInternalServerError
 	if err != nil {
@@ -142,6 +164,8 @@ func NewRateLimitExceededError(message string, err error) *AppError {
 	return WrapError(err, ErrCodeRateLimitExceeded, message, http.StatusTooManyRequests)
 }
 
+// NewTooManyRequestsError 创建请求频率限制错误（无底层错误包装）。
+// 返回 HTTP 429 状态码。
 func NewTooManyRequestsError(message string) *AppError {
 	return NewAppError(ErrCodeRateLimitExceeded, message, http.StatusTooManyRequests)
 }

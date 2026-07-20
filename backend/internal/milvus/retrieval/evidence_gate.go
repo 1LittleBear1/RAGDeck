@@ -10,19 +10,20 @@ import (
 )
 
 const (
-	EvidenceGateResultDisabled     = "disabled"
-	EvidenceGateResultPass         = "pass"
-	EvidenceGateResultRefused      = "refused"
-	EvidenceGateResultDegradedPass = "degraded_pass"
+	EvidenceGateResultDisabled     = "disabled"        // 证据门控未启用
+	EvidenceGateResultPass         = "pass"            // 证据门控通过
+	EvidenceGateResultRefused      = "refused"         // 证据门控拒绝
+	EvidenceGateResultDegradedPass = "degraded_pass"   // 证据门控降级通过
 
-	RefusalReasonNoRetrievalHit            = "No-Retrieval-Hit"
-	RefusalReasonLowRerankConfidence       = "Low-Rerank-Confidence"
-	RefusalReasonInsufficientCitationCover = "Insufficient-Citation-Coverage"
-	RefusalReasonContradictoryEvidence     = "Contradictory-Evidence"
-	RefusalReasonOutOfKBScope              = "Out-Of-KB-Scope"
-	EmptyReasonEvidenceRefusal             = "Evidence-Refusal"
+	RefusalReasonNoRetrievalHit            = "No-Retrieval-Hit"               // 拒绝原因：无检索命中
+	RefusalReasonLowRerankConfidence       = "Low-Rerank-Confidence"          // 拒绝原因：重排序置信度低
+	RefusalReasonInsufficientCitationCover = "Insufficient-Citation-Coverage" // 拒绝原因：引用覆盖率不足
+	RefusalReasonContradictoryEvidence     = "Contradictory-Evidence"         // 拒绝原因：矛盾证据
+	RefusalReasonOutOfKBScope              = "Out-Of-KB-Scope"                // 拒绝原因：超出知识库范围
+	EmptyReasonEvidenceRefusal             = "Evidence-Refusal"               // 空结果原因：证据拒绝
 )
 
+// EvidenceGateConfig 证据门控配置，定义检索结果质量的最低阈值。
 type EvidenceGateConfig struct {
 	Enabled             bool
 	MinRerankScore      float64
@@ -30,6 +31,7 @@ type EvidenceGateConfig struct {
 	MinCitationCoverage float64
 }
 
+// EvidenceGateOutcome 证据门控评估结果，包含判定结果、拒绝原因和引用支持分数。
 type EvidenceGateOutcome struct {
 	Result               string
 	RefusalReason        string
@@ -37,10 +39,14 @@ type EvidenceGateOutcome struct {
 	Error                string
 }
 
+// Refused 判断证据门控是否拒绝了检索结果。
 func (o EvidenceGateOutcome) Refused() bool {
 	return strings.EqualFold(strings.TrimSpace(o.Result), EvidenceGateResultRefused)
 }
 
+// EvaluateEvidenceGate 评估检索结果的证据质量，决定是否通过门控。
+// 评估维度：重排序置信度、证据密度、引用覆盖率、矛盾证据检测、知识库范围匹配。
+// 返回 EvidenceGateOutcome 包含通过/拒绝/降级判定及具体拒绝原因。
 func EvaluateEvidenceGate(query string, docs []*schema.Document, metrics SearchMetrics, cfg EvidenceGateConfig) EvidenceGateOutcome {
 	if !cfg.Enabled {
 		return EvidenceGateOutcome{Result: EvidenceGateResultDisabled}

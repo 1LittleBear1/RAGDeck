@@ -15,21 +15,23 @@ import (
 )
 
 const (
-	defaultStructuredChunkBytes = 1000
-	defaultMaxChunkContentBytes = 4096
+	defaultStructuredChunkBytes = 1000  // 默认结构化块字节数上限
+	defaultMaxChunkContentBytes = 4096  // 默认最大块内容字节数
 
-	chunkingParentChildMetadataVersion = "phase3-parent-child-v1"
-	parentStrategyHeading              = "heading_section"
-	parentStrategyTable                = "table"
-	parentStrategyDocument             = "paragraph_window"
-	defaultSectionTitle                = "Document"
+	chunkingParentChildMetadataVersion = "phase3-parent-child-v1"  // 父子元数据版本
+	parentStrategyHeading              = "heading_section"          // 父策略：标题章节
+	parentStrategyTable                = "table"                    // 父策略：表格
+	parentStrategyDocument             = "paragraph_window"         // 父策略：段落窗口
+	defaultSectionTitle                = "Document"                 // 默认章节标题
 )
 
+// span 文本区间，表示在文档内容中的起止偏移量。
 type span struct {
 	start int
 	end   int
 }
 
+// chunkParentContext 块的父文档上下文，包含父文档 ID、章节标题、层级路径和策略信息。
 type chunkParentContext struct {
 	id            string
 	sectionTitle  string
@@ -157,6 +159,8 @@ func finalizeChunkIndexes(chunks []*schema.Document) {
 	}
 }
 
+// finalizeChunks 完成块的最终处理，为每个块补充元数据（块索引、父子关系、文档键等）。
+// 解析父子关系上下文，设置 parent_id、section_title、hierarchy_path 等字段。
 func finalizeChunks(req Request, chunks []*schema.Document) {
 	if len(chunks) == 0 {
 		return

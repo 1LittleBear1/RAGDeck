@@ -1,9 +1,13 @@
+// Package tools 定义 MCP 工具的元数据（名称、描述、输入 Schema），供 Server 注册使用。
 package tools
 
 import "github.com/modelcontextprotocol/go-sdk/mcp"
 
+// RetrieveKnowledgeName retrieve_knowledge 工具的标准名称常量。
 const RetrieveKnowledgeName = "retrieve_knowledge"
 
+// RetrieveKnowledge 返回 retrieve_knowledge 工具的完整定义，包含描述和 JSON Schema。
+// 工具用于在授权知识库范围内检索可引用的知识证据。
 func RetrieveKnowledge() *mcp.Tool {
 	return &mcp.Tool{
 		Name: RetrieveKnowledgeName,

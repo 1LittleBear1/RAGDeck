@@ -23,7 +23,8 @@ var (
 	jwtManager *authpkg.JWTManager
 )
 
-// InitAuthHandler 初始化 auth handler 依赖
+// InitAuthHandler 初始化 auth handler 的全局依赖（tenant/user repository、jwt manager），
+// 并级联初始化 tenant handler。注入 *gorm.DB 与全局配置。
 func InitAuthHandler(db *gorm.DB, cfg *config.Config) {
 	tenantRepo = repository.NewRAGTenantRepository(db)
 	userRepo = repository.NewRAGUserRepository(db)
@@ -36,7 +37,9 @@ func InitAuthHandler(db *gorm.DB, cfg *config.Config) {
 	})
 }
 
-// Register 用户注册
+// Register 处理用户注册请求（同时创建租户与 owner 用户）。
+// 请求：请求体为 authpkg.RegisterRequest；校验密码强度、邮箱唯一性后哈希密码，
+// 依次创建租户与 owner 用户，返回 authpkg.RegisterResponse（user_id、email、tenant_id）。
 func Register(ctx context.Context, c *app.RequestContext) {
 	var req authpkg.RegisterRequest
 	if err := c.BindAndValidate(&req); err != nil {

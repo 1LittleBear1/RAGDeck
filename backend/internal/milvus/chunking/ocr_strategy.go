@@ -11,11 +11,13 @@ import (
 
 const defaultOCRConfidenceThreshold = 0.8
 
+// OCRAwareStrategy OCR 感知切分策略，在委托策略切分基础上为切片标注 OCR 置信度与弱证据标记。
 type OCRAwareStrategy struct {
 	delegate            Strategy
 	confidenceThreshold float64
 }
 
+// NewOCRAwareStrategy 创建 OCR 感知策略实例，confidenceThreshold 为弱证据置信度阈值，非正值时取默认 0.8。
 func NewOCRAwareStrategy(delegate Strategy, confidenceThreshold float64) *OCRAwareStrategy {
 	if confidenceThreshold <= 0 {
 		confidenceThreshold = defaultOCRConfidenceThreshold
@@ -26,6 +28,7 @@ func NewOCRAwareStrategy(delegate Strategy, confidenceThreshold float64) *OCRAwa
 	}
 }
 
+// Split 先由委托策略完成切分，再为每个切片标注 OCR 置信度，低于阈值的切片标记为弱证据。
 func (s *OCRAwareStrategy) Split(ctx context.Context, req Request) ([]*schema.Document, error) {
 	if s == nil || s.delegate == nil {
 		return nil, fmt.Errorf("ocr-aware strategy delegate is not initialized")

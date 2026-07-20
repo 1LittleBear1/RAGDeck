@@ -84,7 +84,7 @@ const sampleGates: StrategyGateSummary = {
 };
 
 const sampleVersions: StrategyVersion[] = [
-  { version_id: 'v1', flag_key: 'RAG_ENABLE_PARENT_CHILD_RETRIEVAL', label: 'Initial version', created_at: '2026-01-01T00:00:00Z', created_by: 'admin', gate_status: 'passed' },
+  { version_id: 'v1', flag_key: 'RAG_ENABLE_PARENT_CHILD_RETRIEVAL', label: 'Initial version', created_at: '2026-01-01T00:00:00Z', created_by: 1, gate_status: 'passed' },
 ];
 
 const sampleOperations: StrategyOperationLog[] = [

@@ -17,6 +17,7 @@ type RAGTenant struct {
 	UpdatedAt         time.Time `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
+// TableName 指定 RAGTenant 对应的数据库表名。
 func (RAGTenant) TableName() string {
 	return "rag_tenant"
 }

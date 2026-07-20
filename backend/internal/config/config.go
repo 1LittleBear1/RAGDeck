@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	govdomain "interview-agents/internal/contexts/governance/domain"
@@ -19,7 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config 搴旂敤绋嬪簭閰嶇疆缁撴瀯
+// Config 应用程序全局配置结构，聚合数据库、Redis、Hertz、Eino、RAG、支付等各子系统配置。
 type Config struct {
 	Host             string             `yaml:"host"`
 	Port             int                `yaml:"port"`
@@ -36,12 +37,12 @@ type Config struct {
 	Embedding        EmbeddingConfig    `yaml:"Embedding"`
 	Milvus           MilvusConfig       `yaml:"Milvus"`
 	DocumentSplitter SplitterConfig     `yaml:"DocumentSplitter"`
-	Wechat           WechatConfig       `yaml:"wechat"`       // 寰俊閰嶇疆
-	GitHub           GitHubConfig       `yaml:"github"`       // GitHub OAuth 閰嶇疆
-	GoogleOAuth      GoogleOAuthConfig  `yaml:"google_oauth"` // Google OAuth 閰嶇疆锛堥偖绠辩櫥褰曪級
-	Feishu           FeishuConfig       `yaml:"feishu"`       // 椋炰功閰嶇疆
-	Email            EmailConfig        `yaml:"email"`        // 閭欢閰嶇疆
-	RateLimit        LLMRateLimitConfig `yaml:"rate_limit"`   // LLM API 闄愭祦閰嶇疆
+	Wechat           WechatConfig       `yaml:"wechat"`       // 微信配置
+	GitHub           GitHubConfig       `yaml:"github"`       // GitHub OAuth 配置
+	GoogleOAuth      GoogleOAuthConfig  `yaml:"google_oauth"` // Google OAuth 配置（邮箱登录）
+	Feishu           FeishuConfig       `yaml:"feishu"`       // 飞书配置
+	Email            EmailConfig        `yaml:"email"`        // 邮件配置
+	RateLimit        LLMRateLimitConfig `yaml:"rate_limit"`   // LLM API 限流配置
 	Payment          PaymentConfig      `yaml:"payment"`
 	RAGPlatform      RAGPlatformConfig  `yaml:"rag_platform"` // RAG Platform client config
 	ConfigVersion    string             `yaml:"-"`
@@ -56,22 +57,22 @@ type RAGPlatformConfig struct {
 	DefaultKBIDs []uint64 `yaml:"default_kb_ids"` // default knowledge base IDs
 }
 
-// PaymentConfig 鏀粯閰嶇疆
+// PaymentConfig 支付配置，包含 Stripe 和 PayPal 的密钥与 Webhook 设置。
 type PaymentConfig struct {
 	Stripe            StripeConfig `yaml:"stripe"`
 	PayPal            PayPalConfig `yaml:"paypal"`
-	WebhookTimeout    string       `yaml:"webhook_timeout"`     // webhook 浜嬩欢鏃堕棿绐楀彛锛屽 "5m"
-	AllowedReturnURLs []string     `yaml:"allowed_return_urls"` // success/cancel URL 鐧藉悕鍗?
+	WebhookTimeout    string       `yaml:"webhook_timeout"`     // Webhook 事件时间窗口，如 "5m"
+	AllowedReturnURLs []string     `yaml:"allowed_return_urls"` // 成功/取消回调 URL 白名单
 }
 
-// StripeConfig Stripe 閰嶇疆
+// StripeConfig Stripe 支付配置
 type StripeConfig struct {
 	SecretKey      string `yaml:"secret_key"`
 	WebhookSecret  string `yaml:"webhook_secret"`
 	PublishableKey string `yaml:"publishable_key"`
 }
 
-// PayPalConfig PayPal 閰嶇疆
+// PayPalConfig PayPal 支付配置
 type PayPalConfig struct {
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`
@@ -79,21 +80,21 @@ type PayPalConfig struct {
 	Sandbox      bool   `yaml:"sandbox"`
 }
 
-// GitHubConfig GitHub OAuth 閰嶇疆
+// GitHubConfig GitHub OAuth 配置
 type GitHubConfig struct {
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`
 	RedirectURL  string `yaml:"redirect_url"`
 }
 
-// GoogleOAuthConfig Google OAuth 閰嶇疆锛堥偖绠辩櫥褰曪級
+// GoogleOAuthConfig Google OAuth 配置（邮箱登录）
 type GoogleOAuthConfig struct {
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`
 	RedirectURL  string `yaml:"redirect_url"`
 }
 
-// EmailConfig 閭欢閰嶇疆
+// EmailConfig 邮件配置
 type EmailConfig struct {
 	SMTPHost  string `yaml:"smtp_host"`
 	SMTPPort  int    `yaml:"smtp_port"`
@@ -102,20 +103,20 @@ type EmailConfig struct {
 	FromEmail string `yaml:"from_email"`
 }
 
-// WechatConfig 寰俊閰嶇疆
+// WechatConfig 微信配置
 type WechatConfig struct {
 	AppID       string `yaml:"app_id"`
 	AppSecret   string `yaml:"app_secret"`
 	RedirectURL string `yaml:"redirect_url"`
 }
 
-// FeishuConfig 椋炰功閰嶇疆
+// FeishuConfig 飞书配置
 type FeishuConfig struct {
-	WebhookURL string `yaml:"webhook_url"` // 椋炰功鏈哄櫒浜?Webhook URL
-	Enabled    bool   `yaml:"enabled"`     // 鏄惁鍚敤椋炰功鍛婅
+	WebhookURL string `yaml:"webhook_url"` // 飞书机器人 Webhook URL
+	Enabled    bool   `yaml:"enabled"`     // 是否启用飞书告警
 }
 
-// CORSConfig CORS閰嶇疆
+// CORSConfig CORS 跨域配置
 type CORSConfig struct {
 	AllowOrigins     []string `yaml:"allow_origins"`
 	AllowMethods     []string `yaml:"allow_methods"`
@@ -124,7 +125,7 @@ type CORSConfig struct {
 	AllowCredentials bool     `yaml:"allow_credentials"`
 }
 
-// DatabaseConfig 鏁版嵁搴撻厤缃?
+// DatabaseConfig 数据库配置
 type DatabaseConfig struct {
 	Driver          string `yaml:"driver"`
 	DSN             string `yaml:"dsn"`
@@ -133,7 +134,7 @@ type DatabaseConfig struct {
 	ConnMaxLifetime string `yaml:"conn_max_lifetime"`
 }
 
-// RedisConfig Redis閰嶇疆
+// RedisConfig Redis 配置
 type RedisConfig struct {
 	Addr         string `yaml:"addr"`
 	Password     string `yaml:"password"`
@@ -145,27 +146,27 @@ type RedisConfig struct {
 	MinIdleConns int    `yaml:"min_idle_conns"`
 }
 
-// HertzConfig Hertz妗嗘灦閰嶇疆锛堝惈 11.1 楂樺苟鍙戠浉鍏筹級
+// HertzConfig Hertz 框架配置（含高并发相关设置）
 type HertzConfig struct {
 	LogLevel     string          `yaml:"log_level"`
 	LogPath      string          `yaml:"log_path"`
 	ReadTimeout  string          `yaml:"read_timeout"`
 	WriteTimeout string          `yaml:"write_timeout"`
 	IdleTimeout  string          `yaml:"idle_timeout"`
-	KeepAlive    bool            `yaml:"keep_alive"` // 11.1.1 杩炴帴姹狅細鏄惁寮€鍚?KeepAlive
-	GOMAXPROCS   int             `yaml:"gomaxprocs"` // 11.1.2 鍗忕▼妯″瀷锛歅 鏁伴噺锛? 琛ㄧず涓嶈缃紙浣跨敤榛樿锛?
-	RateLimit    RateLimitConfig `yaml:"rate_limit"` // 11.1.3 闄愭祦锛氭敮鎸佸垎甯冨紡 Redis 闄愭祦
+	KeepAlive    bool            `yaml:"keep_alive"` // 连接池：是否开启 KeepAlive
+	GOMAXPROCS   int             `yaml:"gomaxprocs"` // 协程模型：GOMAXPROCS 数量，0 表示不设置（使用默认值）
+	RateLimit    RateLimitConfig `yaml:"rate_limit"` // 限流配置：支持分布式 Redis 限流
 }
 
-// RateLimitConfig 闄愭祦閰嶇疆
+// RateLimitConfig 限流配置
 type RateLimitConfig struct {
-	RPS            int    `yaml:"rps"`              // 姣忕璇锋眰鏁?
-	Burst          int    `yaml:"burst"`            // 绐佸彂瀹归噺
-	UseRedis       bool   `yaml:"use_redis"`        // 鏄惁浣跨敤 Redis 鍒嗗竷寮忛檺娴?
-	RedisKeyPrefix string `yaml:"redis_key_prefix"` // Redis 閿墠缂€锛岀┖鍒欑敤 "rl:"
+	RPS            int    `yaml:"rps"`              // 每秒请求数
+	Burst          int    `yaml:"burst"`            // 突发容量
+	UseRedis       bool   `yaml:"use_redis"`        // 是否使用 Redis 分布式限流
+	RedisKeyPrefix string `yaml:"redis_key_prefix"` // Redis 键前缀，空则用 "rl:"
 }
 
-// EinoConfig Eino妗嗘灦閰嶇疆
+// EinoConfig Eino 框架配置
 type EinoConfig struct {
 	Model       string  `yaml:"model"`
 	APIKey      string  `yaml:"api_key"`
@@ -174,11 +175,11 @@ type EinoConfig struct {
 	Temperature float64 `yaml:"temperature"`
 	RetryCount  int     `yaml:"retry_count"`
 	RetryDelay  string  `yaml:"retry_delay"`
-	// 11.2.3 鎺ㄧ悊鎴愭湰鎺у埗锛氭瘡鐢ㄦ埛姣忔棩 Token 閰嶉锛堝惈 Reasoning Model R1/o3 绛夛級锛? 琛ㄧず涓嶉檺鍒?
+	// 推理成本控制：每用户每日 Token 配额（含 Reasoning Model R1/o3 等），0 表示不限制
 	TokenQuotaPerUserPerDay int `yaml:"token_quota_per_user_per_day"`
 }
 
-// InterviewConfig 闈㈣瘯绯荤粺閰嶇疆
+// InterviewConfig 面试系统配置
 type InterviewConfig struct {
 	MaxDuration     string `yaml:"max_duration"`
 	QuestionTimeout string `yaml:"question_timeout"`
@@ -186,27 +187,27 @@ type InterviewConfig struct {
 	MinQuestions    int    `yaml:"min_questions"`
 }
 
-// SecurityConfig 瀹夊叏鎬ч厤缃?
+// SecurityConfig 安全性配置
 type SecurityConfig struct {
 	JWTSecret     string     `yaml:"jwt_secret"`
 	JWTExpiration string     `yaml:"jwt_expiration"`
 	CORS          CORSConfig `yaml:"cors"`
 }
 
-// GoogleConfig Google鎼滅储閰嶇疆
+// GoogleConfig Google 搜索配置
 type GoogleConfig struct {
 	APIKey         string `yaml:"api_key"`
 	SearchEngineID string `yaml:"search_engine_id"`
 }
 
-// OpenAIConfig OpenAI閰嶇疆
+// OpenAIConfig OpenAI 配置
 type OpenAIConfig struct {
 	APIKey    string `yaml:"api_key"`
 	ModelName string `yaml:"model_name"`
 	BaseURL   string `yaml:"base_url"`
 }
 
-// LLMConfig LLM 澶фā鍨嬮厤缃紙鍏ㄥ眬缁熶竴浣跨敤锛?
+// LLMConfig LLM 大模型配置（全局统一使用）
 type LLMConfig struct {
 	APIKey       string `yaml:"api_key"`
 	BaseURL      string `yaml:"base_url"`
@@ -256,6 +257,7 @@ type CleanerConfig struct {
 	Verbose                  bool    `yaml:"verbose"`
 }
 
+// DocumentParserConfig 文档解析器配置（支持多种解析引擎与 OCR 集成）
 type DocumentParserConfig struct {
 	Provider    string    `yaml:"provider" env:"DOCUMENT_PARSER_PROVIDER"`
 	Engine      string    `yaml:"engine" env:"DOCUMENT_PARSER_ENGINE"`
@@ -266,12 +268,14 @@ type DocumentParserConfig struct {
 	OCR         OCRConfig `yaml:"ocr"`
 }
 
+// OCRConfig OCR 光学字符识别配置
 type OCRConfig struct {
 	Provider  string `yaml:"provider" env:"OCR_PROVIDER"`
 	Endpoint  string `yaml:"endpoint" env:"OCR_ENDPOINT"`
 	TimeoutMS int    `yaml:"timeout_ms" env:"OCR_TIMEOUT_MS"`
 }
 
+// RAGFeatureFlags RAG 功能特性开关集合，控制各阶段策略与治理能力的启用状态
 type RAGFeatureFlags struct {
 	EnableProdGuard             bool `yaml:"enable_prod_guard"`
 	EnableIngestRetry           bool `yaml:"enable_ingest_retry"`
@@ -303,6 +307,7 @@ type RAGFeatureFlags struct {
 	CleanerShadowMode           bool `yaml:"cleaner_shadow_mode"`
 }
 
+// RAGSemanticCacheConfig 语义缓存配置，用于缓存相似查询的检索结果以降低延迟
 type RAGSemanticCacheConfig struct {
 	SimilarityThreshold float64 `yaml:"similarity_threshold"`
 	TTLSeconds          int     `yaml:"ttl_seconds"`
@@ -310,6 +315,7 @@ type RAGSemanticCacheConfig struct {
 	MaxEntriesPerScope  int     `yaml:"max_entries_per_scope"`
 }
 
+// RAGSemanticCacheContract 语义缓存契约定义，描述缓存作用域、绕过条件和返回策略
 type RAGSemanticCacheContract struct {
 	ScopeDimensions []string `json:"scope_dimensions"`
 	BypassReasons   []string `json:"bypass_reasons"`
@@ -317,6 +323,7 @@ type RAGSemanticCacheContract struct {
 	TopKPolicy      string   `json:"topk_policy"`
 }
 
+// Phase3StrategyFlags 返回 Phase 3 策略开关映射表，用于快速查询各策略的启用状态
 func (f RAGFeatureFlags) Phase3StrategyFlags() map[string]bool {
 	return map[string]bool{
 		govdomain.FlagParentChildRetrieval: f.EnableParentChildRetrieval,
@@ -329,6 +336,7 @@ func (f RAGFeatureFlags) Phase3StrategyFlags() map[string]bool {
 	}
 }
 
+// GetPhase3StrategyFlag 根据 flagKey 查询单个 Phase 3 策略开关的启用状态
 func (f RAGFeatureFlags) GetPhase3StrategyFlag(flagKey string) (bool, bool) {
 	switch flagKey {
 	case govdomain.FlagParentChildRetrieval:
@@ -386,6 +394,7 @@ func (f *RAGFeatureFlags) normalizePhase4Aliases() {
 	}
 }
 
+// SetPhase3StrategyFlag 设置单个 Phase 3 策略开关，若 flagKey 无效则返回 false
 func (f *RAGFeatureFlags) SetPhase3StrategyFlag(flagKey string, enabled bool) bool {
 	if f == nil {
 		return false
@@ -411,6 +420,7 @@ func (f *RAGFeatureFlags) SetPhase3StrategyFlag(flagKey string, enabled bool) bo
 	return true
 }
 
+// RAGThresholds RAG 检索阈值配置，控制重试、超时和限流等运行时参数
 type RAGThresholds struct {
 	MaxRetryCount     int `yaml:"max_retry_count"`
 	RetryBackoffMS    int `yaml:"retry_backoff_ms"`
@@ -418,6 +428,7 @@ type RAGThresholds struct {
 	UserQPSLimit      int `yaml:"user_qps_limit"`
 }
 
+// RAGPhase2Config Phase 2 混合检索与重排配置，包含融合策略、TopK 参数和模型重排设置
 type RAGPhase2Config struct {
 	HybridDenseWeight    float64 `yaml:"hybrid_dense_weight"`
 	HybridSparseWeight   float64 `yaml:"hybrid_sparse_weight"`
@@ -437,6 +448,7 @@ type RAGPhase2Config struct {
 	RerankServerAddress  string  `yaml:"rerank_server_address"`
 }
 
+// RAGPhase3Config Phase 3 高级检索策略配置，包含父子检索、策略 TopK、证据拒绝和引用一致性检查
 type RAGPhase3Config struct {
 	ParentChildFillStrategy     string  `yaml:"parent_child_fill_strategy"`
 	ParentChildWindowSize       int     `yaml:"parent_child_window_size"`
@@ -454,6 +466,7 @@ type RAGPhase3Config struct {
 	ModelRewriteShadowRatio     float64 `yaml:"model_rewrite_shadow_ratio"`
 }
 
+// RAGReleaseConfig 灰度发布配置，控制分阶段放量策略与用户白名单
 type RAGReleaseConfig struct {
 	Enabled       bool     `yaml:"enabled"`
 	Stage         string   `yaml:"stage"`
@@ -463,26 +476,53 @@ type RAGReleaseConfig struct {
 	UserAllowlist []uint   `yaml:"user_allowlist"`
 }
 
-// RateLimitModelConfig 鍗曚釜妯″瀷鐨勯檺娴侀厤缃?
+// RateLimitModelConfig 单个模型的限流配置
 type RateLimitModelConfig struct {
-	RPM int `yaml:"rpm"` // 姣忓垎閽熸渶澶ц姹傛暟
-	TPM int `yaml:"tpm"` // 姣忓垎閽熸渶澶?Token 鏁?
+	RPM int `yaml:"rpm"` // 每分钟最大请求数
+	TPM int `yaml:"tpm"` // 每分钟最大 Token 数
 }
 
-// LLMRateLimitConfig LLM API 闄愭祦閰嶇疆锛堜笌 Hertz 鐨?RateLimitConfig 鍖哄垎锛?
+// LLMRateLimitConfig LLM API 限流配置（与 Hertz 的 RateLimitConfig 区分）
 type LLMRateLimitConfig struct {
 	Enabled    bool                            `yaml:"enabled"`
-	DefaultRPM int                             `yaml:"default_rpm"` // 榛樿 RPM 闄愬埗
-	DefaultTPM int                             `yaml:"default_tpm"` // 榛樿 TPM 闄愬埗
-	Models     map[string]RateLimitModelConfig `yaml:"models"`      // 鎸夋ā鍨嬭嚜瀹氫箟闄愬埗
+	DefaultRPM int                             `yaml:"default_rpm"` // 默认 RPM 限制
+	DefaultTPM int                             `yaml:"default_tpm"` // 默认 TPM 限制
+	Models     map[string]RateLimitModelConfig `yaml:"models"`      // 按模型自定义限制
 }
 
-// Global 鍏ㄥ眬閰嶇疆瀹炰緥
+// Global 全局配置实例
+//
+// Deprecated: 直接读取 Global 存在数据竞争风险，新代码请改用 GetGlobal()
+// 获取原子快照。保留该变量仅为向后兼容存量 config.Global.X 读取路径。
 var Global Config
 
-// LoadConfig 浠庢枃浠跺姞杞介厤缃?
-// 鍏堝 YAML 鍘熸枃鍋氱幆澧冨彉閲忔浛鎹紙${VAR} / $VAR锛夛紝鍐嶅弽搴忓垪鍖栧埌缁撴瀯浣撱€?
-// 杩欐牱鎵€鏈夐厤缃瓧娈佃嚜鍔ㄦ敮鎸佺幆澧冨彉閲忔敞鍏ワ紝鏃犻渶鍦?ExpandEnv 涓€愬瓧娈电淮鎶ゃ€?
+// globalPtr 全局配置的原子快照指针，配合 GetGlobal/SetGlobal 提供原子读写。
+// 未导出（小写），同包测试可通过 Load()/Store() 保存与恢复状态。
+var globalPtr atomic.Pointer[Config]
+
+// GetGlobal 返回当前全局配置快照指针。
+// 优先返回 atomic.Pointer 中已设置的快照；若未通过 SetGlobal 设置过，
+// 则回退返回 &Global 以兼容存量读取路径。
+func GetGlobal() *Config {
+	if p := globalPtr.Load(); p != nil {
+		return p
+	}
+	return &Global
+}
+
+// SetGlobal 原子替换全局配置快照。
+// 若 c 为 nil 则直接返回（noop，不清空已有快照），避免误操作导致后续
+// GetGlobal 回退到 &Global 造成读取到陈旧数据。
+func SetGlobal(c *Config) {
+	if c == nil {
+		return
+	}
+	globalPtr.Store(c)
+}
+
+// LoadConfig 从文件加载配置
+// 先对 YAML 原文做环境变量替换（${VAR} / $VAR），再反序列化到结构体。
+// 这样所有配置字段自动支持环境变量注入，无需在 ExpandEnv 中逐字段维护。
 func LoadConfig(configPath string) (*Config, error) {
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -549,12 +589,14 @@ func LoadConfig(configPath string) (*Config, error) {
 	}
 
 	Global = cfg
-	log.Printf("閰嶇疆鍔犺浇鎴愬姛 env=%s files=%s version=%s", cfg.RAG.Environment, strings.Join(loadedPaths, ","), cfg.ConfigVersion)
+	// 同步设置原子快照，确保通过 GetGlobal 读取的路径拿到最新配置
+	SetGlobal(&cfg)
+	log.Printf("配置加载成功 env=%s files=%s version=%s", cfg.RAG.Environment, strings.Join(loadedPaths, ","), cfg.ConfigVersion)
 	cfg.LogRAGSnapshot()
 	return &cfg, nil
 }
 
-// ValidateRAGPrerequisites 鏍￠獙 RAG 鍚敤鏃剁殑鏈€灏忓繀濉」
+// ValidateRAGPrerequisites 校验 RAG 启用时的最小必填项
 func (c *Config) ValidateRAGPrerequisites() error {
 	if c == nil {
 		return fmt.Errorf("config is nil")
@@ -1465,6 +1507,7 @@ func (c *Config) buildConfigVersion() string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// LogRAGSnapshot 输出 RAG 全量配置快照日志，用于启动时配置审计和问题排查
 func (c *Config) LogRAGSnapshot() {
 	if c == nil {
 		return
@@ -1686,6 +1729,7 @@ func (c *Config) buildRAGStrategyDigest() string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// SemanticCacheContract 返回语义缓存的默认契约定义
 func (c *Config) SemanticCacheContract() RAGSemanticCacheContract {
 	return RAGSemanticCacheContract{
 		ScopeDimensions: []string{"tenant_id", "kb_ids", "strategy_version", "query_type"},
@@ -2076,7 +2120,7 @@ func maskAddress(addr string) string {
 	return trimmed[:3] + "***" + trimmed[len(trimmed)-3:]
 }
 
-// expandEnvInBytes 瀵瑰瓧鑺傚垏鐗囦腑鐨?${VAR_NAME} / $VAR_NAME 鍋氱幆澧冨彉閲忔浛鎹?
+// expandEnvInBytes 对字节切片中的 ${VAR_NAME} / $VAR_NAME 做环境变量替换
 func expandEnvInBytes(data []byte) []byte {
 	re := regexp.MustCompile(`\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 	result := re.ReplaceAllFunc(data, func(match []byte) []byte {
@@ -2094,7 +2138,7 @@ func expandEnvInBytes(data []byte) []byte {
 	return result
 }
 
-// EmbeddingConfig Embedding鏈嶅姟閰嶇疆
+// EmbeddingConfig Embedding 服务配置
 type EmbeddingConfig struct {
 	EnableCache     bool `yaml:"EnableCache"`     // query embedding process-local cache switch
 	CacheTTLSeconds int  `yaml:"CacheTTLSeconds"` // query embedding cache TTL in seconds
@@ -2119,28 +2163,28 @@ type EmbeddingConfig struct {
 	User       string        `yaml:"User"`       // 用户标识
 }
 
-// MilvusConfig Milvus鍚戦噺鏁版嵁搴撻厤缃?
+// MilvusConfig Milvus 向量数据库配置
 type MilvusConfig struct {
-	// 杩炴帴閰嶇疆
-	Address        string `yaml:"Address"`        // Milvus 鏈嶅姟鍦板潃
-	Username       string `yaml:"Username"`       // 鐢ㄦ埛鍚嶏紙鍙€夛級
-	Password       string `yaml:"Password"`       // 瀵嗙爜锛堝彲閫夛級
-	DatabaseName   string `yaml:"DatabaseName"`   // 鏁版嵁搴撳悕绉?
-	CollectionName string `yaml:"CollectionName"` // 榛樿闆嗗悎鍚嶇О
+	// 连接配置
+	Address        string `yaml:"Address"`        // Milvus 服务地址
+	Username       string `yaml:"Username"`       // 用户名（可选）
+	Password       string `yaml:"Password"`       // 密码（可选）
+	DatabaseName   string `yaml:"DatabaseName"`   // 数据库名称
+	CollectionName string `yaml:"CollectionName"` // 默认集合名称
 
-	// 澶氶泦鍚堥厤缃?
-	Collections map[string]string `yaml:"Collections"` // 澶氫釜闆嗗悎鐨勫懡鍚嶆槧灏?
+	// 多集合配置
+	Collections map[string]string `yaml:"Collections"` // 多个集合的命名映射
 
-	// 妫€绱㈤厤缃?
-	TopK       int    `yaml:"TopK"`       // 杩斿洖鐨勬渶鐩镐技鏂囨。鏁伴噺
-	MetricType string `yaml:"MetricType"` // 璺濈搴﹂噺绫诲瀷: L2, IP, COSINE
+	// 检索配置
+	TopK       int    `yaml:"TopK"`       // 返回的最相似文档数量
+	MetricType string `yaml:"MetricType"` // 距离度量类型: L2, IP, COSINE
 
-	// 瓒呮椂閰嶇疆
-	ConnectTimeout time.Duration `yaml:"ConnectTimeout"` // 杩炴帴瓒呮椂
-	SearchTimeout  time.Duration `yaml:"SearchTimeout"`  // 鎼滅储瓒呮椂
+	// 超时配置
+	ConnectTimeout time.Duration `yaml:"ConnectTimeout"` // 连接超时
+	SearchTimeout  time.Duration `yaml:"SearchTimeout"`  // 搜索超时
 }
 
-// GetCollection 鑾峰彇鎸囧畾鍚嶇О鐨勯泦鍚堬紝濡傛灉涓嶅瓨鍦ㄥ垯杩斿洖榛樿闆嗗悎
+// GetCollection 获取指定名称的集合，如果不存在则返回默认集合
 func (c *MilvusConfig) GetCollection(name string) string {
 	if c.Collections != nil {
 		if col, ok := c.Collections[name]; ok {
@@ -2150,12 +2194,12 @@ func (c *MilvusConfig) GetCollection(name string) string {
 	return c.CollectionName
 }
 
-// SplitterConfig 鏂囨。鍒嗗壊鍣ㄩ厤缃?
+// SplitterConfig 文档分割器配置
 type SplitterConfig struct {
-	ChunkSize                          int      `yaml:"ChunkSize"`   // 鐩爣鐗囨澶у皬锛堝瓧绗︽暟锛?
-	OverlapSize                        int      `yaml:"OverlapSize"` // 鐗囨閲嶅彔澶у皬锛堝瓧绗︽暟锛?
-	Separators                         []string `yaml:"Separators"`  // 鍒嗛殧绗﹀垪琛?
-	KeepType                           int      `yaml:"KeepType"`    // 鍒嗛殧绗︿繚鐣欑瓥鐣ワ細0=涓嶄繚鐣? 1=淇濈暀鍦ㄥ紑澶? 2=淇濈暀鍦ㄧ粨灏?
+	ChunkSize                          int      `yaml:"ChunkSize"`   // 目标片段大小（字符数）
+	OverlapSize                        int      `yaml:"OverlapSize"` // 片段重叠大小（字符数）
+	Separators                         []string `yaml:"Separators"`  // 分隔符列表
+	KeepType                           int      `yaml:"KeepType"`    // 分隔符保留策略：0=不保留 1=保留在开头 2=保留在结尾
 	ContextualEmbeddingEnabled         bool     `yaml:"ContextualEmbeddingEnabled"`
 	ContextualEmbeddingStrategy        string   `yaml:"ContextualEmbeddingStrategy"`
 	ContextualEmbeddingMaxPrefixChars  int      `yaml:"ContextualEmbeddingMaxPrefixChars"`
@@ -2174,10 +2218,10 @@ type SplitterConfig struct {
 	AgenticChunkingAllowedKBIDs        []uint64 `yaml:"AgenticChunkingAllowedKBIDs"`
 }
 
-// ExpandEnv 灞曞紑閰嶇疆涓殑鐜鍙橀噺寮曠敤
-// 鏀寔 ${VAR_NAME} 鍜?$VAR_NAME 涓ょ璇硶
+// ExpandEnv 展开配置中的环境变量引用
+// 支持 ${VAR_NAME} 和 $VAR_NAME 两种语法
 func (c *Config) ExpandEnv() {
-	// 灞曞紑 Embedding 閰嶇疆
+	// 展开 Embedding 配置
 	c.Embedding.APIKey = expandEnvVar(c.Embedding.APIKey)
 	c.Embedding.AccessKey = expandEnvVar(c.Embedding.AccessKey)
 	c.Embedding.SecretKey = expandEnvVar(c.Embedding.SecretKey)
@@ -2188,33 +2232,33 @@ func (c *Config) ExpandEnv() {
 	c.Embedding.Region = expandEnvVar(c.Embedding.Region)
 	c.Embedding.User = expandEnvVar(c.Embedding.User)
 
-	// 灞曞紑 Database 閰嶇疆
+	// 展开 Database 配置
 	c.Database.DSN = expandEnvVar(c.Database.DSN)
 	c.Database.Driver = expandEnvVar(c.Database.Driver)
 
-	// 灞曞紑 Redis 閰嶇疆
+	// 展开 Redis 配置
 	c.Redis.Addr = expandEnvVar(c.Redis.Addr)
 	c.Redis.Password = expandEnvVar(c.Redis.Password)
 
-	// 灞曞紑 Security 閰嶇疆
+	// 展开 Security 配置
 	c.Security.JWTSecret = expandEnvVar(c.Security.JWTSecret)
 
-	// 灞曞紑 OpenAI 閰嶇疆
+	// 展开 OpenAI 配置
 	c.OpenAI.APIKey = expandEnvVar(c.OpenAI.APIKey)
 	c.OpenAI.BaseURL = expandEnvVar(c.OpenAI.BaseURL)
 	c.OpenAI.ModelName = expandEnvVar(c.OpenAI.ModelName)
 
-	// 灞曞紑 LLM 閰嶇疆
+	// 展开 LLM 配置
 	c.LLM.APIKey = expandEnvVar(c.LLM.APIKey)
 	c.LLM.BaseURL = expandEnvVar(c.LLM.BaseURL)
 	c.LLM.ModelName = expandEnvVar(c.LLM.ModelName)
 	c.LLM.ProviderName = expandEnvVar(c.LLM.ProviderName)
 
-	// 灞曞紑 Google 閰嶇疆
+	// 展开 Google 配置
 	c.GoogleSearch.APIKey = expandEnvVar(c.GoogleSearch.APIKey)
 	c.GoogleSearch.SearchEngineID = expandEnvVar(c.GoogleSearch.SearchEngineID)
 
-	// 灞曞紑 Milvus 閰嶇疆
+	// 展开 Milvus 配置
 	c.Milvus.Address = expandEnvVar(c.Milvus.Address)
 	c.Milvus.Username = expandEnvVar(c.Milvus.Username)
 	c.Milvus.Password = expandEnvVar(c.Milvus.Password)
@@ -2222,55 +2266,55 @@ func (c *Config) ExpandEnv() {
 	c.Milvus.CollectionName = expandEnvVar(c.Milvus.CollectionName)
 	c.Milvus.MetricType = expandEnvVar(c.Milvus.MetricType)
 
-	// 灞曞紑 Feishu 閰嶇疆
+	// 展开 Feishu 配置
 	c.Feishu.WebhookURL = expandEnvVar(c.Feishu.WebhookURL)
 
-	// 灞曞紑 GitHub 閰嶇疆
+	// 展开 GitHub 配置
 	c.GitHub.ClientID = expandEnvVar(c.GitHub.ClientID)
 	c.GitHub.ClientSecret = expandEnvVar(c.GitHub.ClientSecret)
 	c.GitHub.RedirectURL = expandEnvVar(c.GitHub.RedirectURL)
 
-	// 灞曞紑 Payment 閰嶇疆
+	// 展开 Payment 配置
 	c.Payment.Stripe.SecretKey = expandEnvVar(c.Payment.Stripe.SecretKey)
 	c.Payment.Stripe.WebhookSecret = expandEnvVar(c.Payment.Stripe.WebhookSecret)
 	c.Payment.Stripe.PublishableKey = expandEnvVar(c.Payment.Stripe.PublishableKey)
 	c.Payment.PayPal.ClientID = expandEnvVar(c.Payment.PayPal.ClientID)
 	c.Payment.PayPal.ClientSecret = expandEnvVar(c.Payment.PayPal.ClientSecret)
 	c.Payment.PayPal.WebhookID = expandEnvVar(c.Payment.PayPal.WebhookID)
-	// 灞曞紑 Google OAuth 閰嶇疆
+	// 展开 Google OAuth 配置
 	c.GoogleOAuth.ClientID = expandEnvVar(c.GoogleOAuth.ClientID)
 	c.GoogleOAuth.ClientSecret = expandEnvVar(c.GoogleOAuth.ClientSecret)
 	c.GoogleOAuth.RedirectURL = expandEnvVar(c.GoogleOAuth.RedirectURL)
 }
 
-// expandEnvVar 灞曞紑瀛楃涓蹭腑鐨勭幆澧冨彉閲忓紩鐢?
-// 鏀寔 ${VAR_NAME} 鍜?$VAR_NAME 涓ょ璇硶
+// expandEnvVar 展开字符串中的环境变量引用
+// 支持 ${VAR_NAME} 和 $VAR_NAME 两种语法
 func expandEnvVar(s string) string {
 	if s == "" {
 		return s
 	}
 
-	// 鍖归厤 ${VAR_NAME} 鎴?$VAR_NAME
+	// 匹配 ${VAR_NAME} 或 $VAR_NAME
 	re := regexp.MustCompile(`\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 
 	result := re.ReplaceAllStringFunc(s, func(match string) string {
-		// 鎻愬彇鍙橀噺鍚?
+		// 提取变量名
 		varName := ""
 		if strings.HasPrefix(match, "${") {
-			// ${VAR_NAME} 鏍煎紡
+			// ${VAR_NAME} 格式
 			varName = match[2 : len(match)-1]
 		} else {
-			// $VAR_NAME 鏍煎紡
+			// $VAR_NAME 格式
 			varName = match[1:]
 		}
 
-		// 鑾峰彇鐜鍙橀噺鍊?
+		// 获取环境变量值
 		value := os.Getenv(varName)
 		if value != "" {
 			return value
 		}
 
-		// 濡傛灉鐜鍙橀噺涓嶅瓨鍦紝淇濇寔鍘熸牱
+		// 如果环境变量不存在，保持原样
 		return match
 	})
 

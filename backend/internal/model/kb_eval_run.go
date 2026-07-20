@@ -110,11 +110,15 @@ const (
 	KBEvalRunStatusCanceled  KBEvalRunStatus = "canceled"
 )
 
+// KBEvalRunDao 评估运行的全局 DAO 实例。
 var KBEvalRunDao _KBEvalRun
 
+// EvalStrategyProfileList 评估运行的策略配置列表，自定义 GORM 序列化类型。
 type EvalStrategyProfileList []StrategyProfile
+// EvalGateThresholds 评估运行的质量门阈值，自定义 GORM 序列化类型。
 type EvalGateThresholds GateThresholds
 
+// KBEvalRunListFilter 评估运行列表过滤条件，支持按数据集与状态筛选并分页。
 type KBEvalRunListFilter struct {
 	DatasetID *uint64
 	Status    *KBEvalRunStatus
@@ -146,10 +150,12 @@ type (
 	}
 )
 
+// TableName 指定 KBEvalRun 对应的数据库表名。
 func (KBEvalRun) TableName() string {
 	return "kb_eval_run"
 }
 
+// ParseKBEvalRunStatus 解析原始字符串为评估运行状态，非法取值返回 ok=false。
 func ParseKBEvalRunStatus(raw string) (KBEvalRunStatus, bool) {
 	status := KBEvalRunStatus(strings.TrimSpace(raw))
 	switch status {
@@ -164,6 +170,7 @@ func ParseKBEvalRunStatus(raw string) (KBEvalRunStatus, bool) {
 	}
 }
 
+// Create 写入一条评估运行记录。
 func (d *_KBEvalRun) Create(run *KBEvalRun) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -171,6 +178,7 @@ func (d *_KBEvalRun) Create(run *KBEvalRun) error {
 	return getDB().Create(run).Error
 }
 
+// GetByRunID 按运行 ID 查询单条评估运行记录。
 func (d *_KBEvalRun) GetByRunID(runID string) (*KBEvalRun, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -182,6 +190,7 @@ func (d *_KBEvalRun) GetByRunID(runID string) (*KBEvalRun, error) {
 	return &run, nil
 }
 
+// ListWithFilter 按过滤条件分页查询评估运行，返回列表与总数。
 func (d *_KBEvalRun) ListWithFilter(filter KBEvalRunListFilter) ([]*KBEvalRun, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -215,6 +224,7 @@ func (d *_KBEvalRun) ListWithFilter(filter KBEvalRunListFilter) ([]*KBEvalRun, i
 	return list, total, nil
 }
 
+// UpdateByRunID 按运行 ID 更新评估运行的指定字段，字段为空时不执行更新。
 func (d *_KBEvalRun) UpdateByRunID(runID string, updates map[string]interface{}) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -225,6 +235,7 @@ func (d *_KBEvalRun) UpdateByRunID(runID string, updates map[string]interface{})
 	return getDB().Model(&KBEvalRun{}).Where("run_id = ?", strings.TrimSpace(runID)).Updates(updates).Error
 }
 
+// Value 实现 driver.Valuer 接口，将策略配置列表序列化为 JSON 字符串写入数据库。
 func (p EvalStrategyProfileList) Value() (driver.Value, error) {
 	data, err := json.Marshal([]StrategyProfile(p))
 	if err != nil {
@@ -233,6 +244,7 @@ func (p EvalStrategyProfileList) Value() (driver.Value, error) {
 	return string(data), nil
 }
 
+// Scan 实现 sql.Scanner 接口，从数据库读取 JSON 字符串反序列化为策略配置列表。
 func (p *EvalStrategyProfileList) Scan(value interface{}) error {
 	var items []StrategyProfile
 	if err := scanJSONValue(value, &items); err != nil {
@@ -242,6 +254,7 @@ func (p *EvalStrategyProfileList) Scan(value interface{}) error {
 	return nil
 }
 
+// Value 实现 driver.Valuer 接口，将质量门阈值序列化为 JSON 字符串写入数据库。
 func (g EvalGateThresholds) Value() (driver.Value, error) {
 	data, err := json.Marshal(GateThresholds(g))
 	if err != nil {
@@ -250,6 +263,7 @@ func (g EvalGateThresholds) Value() (driver.Value, error) {
 	return string(data), nil
 }
 
+// Scan 实现 sql.Scanner 接口，从数据库读取 JSON 字符串反序列化为质量门阈值。
 func (g *EvalGateThresholds) Scan(value interface{}) error {
 	var thresholds GateThresholds
 	switch v := value.(type) {

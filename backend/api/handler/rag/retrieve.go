@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"strings"
 
 	kb "interview-agents/api/handler/kb"
@@ -174,17 +175,44 @@ func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID
 	return true
 }
 
-// allowedAppIDs is a static whitelist for legacy compatibility.
-// NOTE: This is a legacy auth path. Will be fully removed after Phase 2 migration.
-var allowedAppIDs = map[string]string{
-	"interview-agent": "interview-agent",
-	"mianshiba-web":   "mianshiba-web",
-	"mianshiba-admin": "mianshiba-admin",
+// legacyAppIDEnvKey 是控制 legacy app_id 白名单的环境变量名（SEC-03）。
+// 未配置或为空时，legacy 认证路径被完全禁用，任何 app_id 均被拒绝，避免硬编码白名单导致的安全降级。
+const legacyAppIDEnvKey = "RAG_LEGACY_APP_IDS"
+
+// getLegacyAppIDs 从环境变量 RAG_LEGACY_APP_IDS 解析 legacy app_id 白名单（SEC-03）。
+// 逗号分隔，自动 trim 空格并忽略空段。未配置或为空时返回 nil，表示 legacy 路径禁用。
+func getLegacyAppIDs() []string {
+	raw := os.Getenv(legacyAppIDEnvKey)
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	ids := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		ids = append(ids, p)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
 }
 
+// isLegacyAppID 判断 app_id 是否在 legacy 白名单中（SEC-03）。
+// 白名单未配置时返回 false（legacy 路径被禁用，不允许静默降级放行）。
 func isLegacyAppID(appID string) bool {
-	_, ok := allowedAppIDs[appID]
-	return ok
+	if appID == "" {
+		return false
+	}
+	for _, id := range getLegacyAppIDs() {
+		if id == appID {
+			return true
+		}
+	}
+	return false
 }
 
 // Retrieve is the v1 public API handler for RAG retrieval.
@@ -258,11 +286,13 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 
 	case auth.AuthTypeLegacyAppID, "":
 		if req.AppID == "" {
-			response.BadRequest(ctx, c, "app_id is required for legacy access")
+			// 无 app_id 且无其他认证，统一返回 401，避免静默降级（SEC-03）
+			response.Error(ctx, c, 401, "Authentication required")
 			return
 		}
 		if !isLegacyAppID(req.AppID) {
-			response.Error(ctx, c, 403, "Invalid app_id")
+			// app_id 不在白名单或白名单未配置，返回 401 拒绝（SEC-03）
+			response.Error(ctx, c, 401, "Invalid app_id")
 			return
 		}
 

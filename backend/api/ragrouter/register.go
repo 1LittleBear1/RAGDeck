@@ -1,7 +1,13 @@
 package ragrouter
 
 import (
+	"context"
 	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"sync"
+	"time"
 
 	authhandler "interview-agents/api/handler/auth"
 	kb "interview-agents/api/handler/kb"
@@ -10,6 +16,7 @@ import (
 	"interview-agents/internal/config"
 	"interview-agents/internal/middleware"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/route"
 	"gorm.io/gorm"
@@ -35,20 +42,15 @@ func Register(h *server.Hertz, adminGroup *route.RouterGroup) {
 		publicAuth.POST("/refresh", authhandler.Refresh)
 	}
 	// 需要认证的路由
-	if jwtManager != nil {
-		protectedAuth := h.Group("/v1/auth")
-		protectedAuth.Use(middleware.JWTAuth(jwtManager))
-		{
-			protectedAuth.GET("/me", authhandler.Me)
-			protectedAuth.PUT("/password", authhandler.ChangePassword)
-		}
-	} else {
-		log.Println("[RAG] Warning: jwtManager not set, protected auth routes registered without JWT middleware")
-		authGroup := h.Group("/v1/auth")
-		{
-			authGroup.GET("/me", authhandler.Me)
-			authGroup.PUT("/password", authhandler.ChangePassword)
-		}
+	// SEC-04: jwtManager 必须在 Register 前注入，否则受保护路由不得在无认证下降级注册（fail-fast）
+	if jwtManager == nil {
+		panic("[RAG] jwtManager not set, refusing to register protected auth routes (SEC-04)")
+	}
+	protectedAuth := h.Group("/v1/auth")
+	protectedAuth.Use(middleware.JWTAuth(jwtManager))
+	{
+		protectedAuth.GET("/me", authhandler.Me)
+		protectedAuth.PUT("/password", authhandler.ChangePassword)
 	}
 
 	// API Key 管理路由（需要 JWT 认证）
@@ -196,5 +198,58 @@ func registerKBGroup(group *route.RouterGroup, adminOnly bool) {
 		group.GET("/release/summary", kb.GetReleaseSummary)
 		group.POST("/release/rollback", kb.RollbackRelease)
 		group.POST("/release/activate", kb.ActivateRelease)
+	}
+}
+
+// authRateLimitEnvKey 是控制认证接口速率限制阈值的环境变量名（SEC-08）。
+const authRateLimitEnvKey = "RAG_AUTH_RATE_LIMIT_PER_MIN"
+
+// defaultAuthRateLimitPerMin 是未配置环境变量时的默认速率限制阈值（次/分钟）。
+const defaultAuthRateLimitPerMin = 10
+
+// authRateLimitState 是认证速率限制器的内部计数状态。
+// 采用固定窗口算法：每个分钟窗口内允许 burst 次请求，超过返回 429。
+type authRateLimitState struct {
+	mu     sync.Mutex
+	count  int
+	window int64 // 当前窗口的 unix 分钟戳
+	burst  int
+}
+
+// allow 判断当前请求是否放行。线程安全。
+func (s *authRateLimitState) allow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().Unix() / 60
+	if now != s.window {
+		// 进入新窗口，重置计数
+		s.window = now
+		s.count = 0
+	}
+	if s.count >= s.burst {
+		return false
+	}
+	s.count++
+	return true
+}
+
+// buildAuthRateLimiter 构建认证接口的速率限制中间件（SEC-08）。
+// 阈值从环境变量 RAG_AUTH_RATE_LIMIT_PER_MIN 读取，默认 10/min。
+// 超过阈值的请求返回 429 Too Many Requests。
+func buildAuthRateLimiter() app.HandlerFunc {
+	burst := defaultAuthRateLimitPerMin
+	if v := os.Getenv(authRateLimitEnvKey); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			burst = n
+		}
+	}
+	state := &authRateLimitState{burst: burst}
+	return func(ctx context.Context, c *app.RequestContext) {
+		if !state.allow() {
+			c.JSON(http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+			c.Abort()
+			return
+		}
+		c.Next(ctx)
 	}
 }
