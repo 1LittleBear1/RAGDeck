@@ -55,6 +55,10 @@ module.exports = {
         destination: `${apiBase}/v1/tenant/:path*`,
       },
       {
+        source: '/api/v1/retrieve',
+        destination: `${apiBase}/v1/retrieve`,
+      },
+      {
         source: '/api/admin/:path*',
         destination: `${apiBase}/api/admin/:path*`,
       },

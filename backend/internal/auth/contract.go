@@ -38,6 +38,7 @@ type CreateAPIKeyRequest struct {
 	Name        string   `json:"name" binding:"required"`
 	AppID       string   `json:"app_id" binding:"required"`
 	Permissions []string `json:"permissions"`
+	KBIDs       []uint64 `json:"kb_ids"`
 	ExpiresIn   int      `json:"expires_in"`
 }
 
@@ -49,6 +50,9 @@ type CreateAPIKeyResponse struct {
 	Key         string   `json:"key"`
 	KeyPrefix   string   `json:"key_prefix"`
 	Permissions []string `json:"permissions"`
+	KBIDs       []uint64 `json:"kb_ids"`
+	Status      string   `json:"status"`
+	ExpiresAt   string   `json:"expires_at"`
 	CreatedAt   string   `json:"created_at"`
 }
 
@@ -59,6 +63,7 @@ type APIKeyItem struct {
 	AppID       string   `json:"app_id"`
 	KeyPrefix   string   `json:"key_prefix"`
 	Permissions []string `json:"permissions"`
+	KBIDs       []uint64 `json:"kb_ids"`
 	Status      string   `json:"status"`
 	LastUsedAt  string   `json:"last_used_at"`
 	ExpiresAt   string   `json:"expires_at"`
@@ -69,14 +74,17 @@ type APIKeyItem struct {
 type UpdateAPIKeyRequest struct {
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
+	KBIDs       []uint64 `json:"kb_ids"`
 }
 
 // RotateAPIKeyResponse 轮换 API Key 响应，包含新生成的明文 key。
 type RotateAPIKeyResponse struct {
-	ID        uint64 `json:"id"`
-	Key       string `json:"key"`
-	KeyPrefix string `json:"key_prefix"`
-	CreatedAt string `json:"created_at"`
+	ID          uint64   `json:"id"`
+	Key         string   `json:"key"`
+	KeyPrefix   string   `json:"key_prefix"`
+	CreatedAt   string   `json:"created_at"`
+	Permissions []string `json:"permissions"`
+	KBIDs       []uint64 `json:"kb_ids"`
 }
 
 // TenantResponse 租户信息响应。

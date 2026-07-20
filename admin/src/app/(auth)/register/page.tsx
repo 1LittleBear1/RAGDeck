@@ -33,7 +33,7 @@ export default function RegisterPage() {
   return (
     <AuthShell
       title="创建组织管理员账号"
-      description="注册完成后将跳转到登录页，使用新账号进入平台。"
+      description="创建 RAGDeck 工作区，登录后开始建设知识资产与 RetrievalOps 流程。"
     >
       <Space direction="vertical" size={20} className="w-full">
         {error ? <Alert type="error" showIcon message={error} /> : null}
@@ -81,9 +81,9 @@ export default function RegisterPage() {
 
         <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
           <Paragraph className="mb-1 text-sm text-slate-700">
-            注册成功后会先创建组织和管理员账号，再引导你回到登录页继续完成会话建立。
+            注册成功只代表组织和管理员账号已创建；登录后仍需创建知识库、提交资料并等待处理完成。
           </Paragraph>
-          <Text type="secondary">这一步不会把 token 暴露到页面或 URL 中。</Text>
+          <Text type="secondary">这一步不会把 token 或 API Key 写入页面 URL。</Text>
         </div>
 
         <Text type="secondary">

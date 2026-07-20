@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
+
+const apiKeyKBScopePrefix = "kb:"
 
 const (
 	APIKeyPrefix = "rag_"
@@ -70,6 +73,62 @@ func ParsePermissions(permissionsStr string) []string {
 		return []string{}
 	}
 	return permissions
+}
+
+// EncodeAPIKeyPermissions 将外部权限与 KB scope 编码到现有 Permissions JSON。
+func EncodeAPIKeyPermissions(permissions []string, kbIDs []uint64) string {
+	encoded := append([]string(nil), permissions...)
+	for _, kbID := range kbIDs {
+		encoded = append(encoded, fmt.Sprintf("kb:%d:read", kbID))
+	}
+	return FormatPermissions(encoded)
+}
+
+// ExternalAPIKeyPermissions 过滤仅供服务端鉴权使用的内部 token。
+func ExternalAPIKeyPermissions(permissionsStr string) []string {
+	result := make([]string, 0)
+	for _, permission := range ParsePermissions(permissionsStr) {
+		if !strings.HasPrefix(permission, apiKeyKBScopePrefix) {
+			result = append(result, permission)
+		}
+	}
+	return result
+}
+
+// APIKeyKBIDs 从 Permissions JSON 读取按首次出现顺序去重的 KB scope。
+func APIKeyKBIDs(permissionsStr string) []uint64 {
+	result := make([]uint64, 0)
+	seen := make(map[uint64]struct{})
+	for _, permission := range ParsePermissions(permissionsStr) {
+		if !strings.HasPrefix(permission, apiKeyKBScopePrefix) || !strings.HasSuffix(permission, ":read") {
+			continue
+		}
+		rawID := strings.TrimSuffix(strings.TrimPrefix(permission, apiKeyKBScopePrefix), ":read")
+		kbID, err := strconv.ParseUint(rawID, 10, 64)
+		if err != nil || kbID == 0 {
+			continue
+		}
+		if _, exists := seen[kbID]; exists {
+			continue
+		}
+		seen[kbID] = struct{}{}
+		result = append(result, kbID)
+	}
+	return result
+}
+
+func HasAPIKeyPermission(permissions []string, required string) bool {
+	for _, permission := range permissions {
+		if permission == required {
+			return true
+		}
+	}
+	return false
+}
+
+func HasAPIKeyKBReadScope(permissions []string, kbID uint64) bool {
+	want := fmt.Sprintf("kb:%d:read", kbID)
+	return HasAPIKeyPermission(permissions, want)
 }
 
 // IsAPIKeyExpired 检查 API Key 是否过期

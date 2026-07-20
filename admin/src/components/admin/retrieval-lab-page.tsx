@@ -534,7 +534,7 @@ export function RetrievalLabPage() {
         title="保存为评测样本"
         open={saveOpen}
         width={720}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={saveSubmitting}
         onCancel={() => {
           setSaveOpen(false);

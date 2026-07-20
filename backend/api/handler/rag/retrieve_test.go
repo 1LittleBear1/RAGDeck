@@ -2,159 +2,163 @@ package rag
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
+	authpkg "interview-agents/internal/auth"
+	"interview-agents/internal/model"
 	"interview-agents/internal/repository"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/cloudwego/hertz/pkg/protocol"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
-// withGlobalDBNil 临时将全局 DB 置 nil 以隔离认证路径测试，结束后恢复原值。
-// 用于聚焦 401/500 路径，避免真实 DB 依赖。
-func withGlobalDBNil(t *testing.T) {
-	t.Helper()
-	orig := repository.DB
-	repository.DB = nil
-	t.Cleanup(func() { repository.DB = orig })
-}
+func TestRetrieveRejectsAPIKeyAuthenticationAndScopeFailures(t *testing.T) {
+	db := setupRetrieveTestDB(t)
+	validKey := seedRetrieveAPIKey(t, db, 1, "active", nil, []string{"retrieve"}, []uint64{1})
+	missingPermissionKey := seedRetrieveAPIKey(t, db, 2, "active", nil, []string{"audit"}, []uint64{1})
+	legacyUnscopedKey := seedRetrieveAPIKey(t, db, 3, "active", nil, []string{"retrieve"}, nil)
+	revokedKey := seedRetrieveAPIKey(t, db, 4, "revoked", nil, []string{"retrieve"}, []uint64{1})
+	past := time.Now().Add(-time.Hour)
+	expiredKey := seedRetrieveAPIKey(t, db, 5, "active", &past, []string{"retrieve"}, []uint64{1})
+	inactiveKey := seedRetrieveAPIKey(t, db, 6, "inactive", nil, []string{"retrieve"}, []uint64{1})
 
-func newRetrieveTestServer() *server.Hertz {
-	h := server.Default()
-	h.POST("/v1/retrieve", Retrieve)
-	return h
-}
-
-func decodeRetrieveResponseCode(t *testing.T, body []byte) int {
-	t.Helper()
-	var payload struct {
-		Code int `json:"code"`
+	tests := []struct {
+		name       string
+		key        string
+		kbID       uint64
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "invalid", key: "rag_invalid_but_long_enough", kbID: 1, wantStatus: 401, wantCode: authpkg.ErrCodeInvalidAPIKey},
+		{name: "revoked", key: revokedKey, kbID: 1, wantStatus: 401, wantCode: authpkg.ErrCodeAPIKeyRevoked},
+		{name: "expired", key: expiredKey, kbID: 1, wantStatus: 401, wantCode: authpkg.ErrCodeAPIKeyExpired},
+		{name: "inactive", key: inactiveKey, kbID: 1, wantStatus: 401, wantCode: authpkg.ErrCodeAPIKeyInactive},
+		{name: "missing retrieve", key: missingPermissionKey, kbID: 1, wantStatus: 403, wantCode: authpkg.ErrCodePermissionDenied},
+		{name: "legacy unscoped", key: legacyUnscopedKey, kbID: 1, wantStatus: 403, wantCode: authpkg.ErrCodePermissionDenied},
+		{name: "outside key scope", key: validKey, kbID: 2, wantStatus: 403, wantCode: authpkg.ErrCodePermissionDenied},
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("failed to decode response: %v body=%s", err, string(body))
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := performRetrieveRequest(t, tt.key, tt.kbID)
+			if resp.StatusCode() != tt.wantStatus {
+				t.Fatalf("status=%d want=%d body=%s", resp.StatusCode(), tt.wantStatus, resp.Body())
+			}
+			if got := retrieveErrorCode(t, resp.Body()); got != tt.wantCode {
+				t.Fatalf("error_code=%q want=%q body=%s", got, tt.wantCode, resp.Body())
+			}
+		})
 	}
-	return payload.Code
 }
 
-// performRetrieve 发起一次 /v1/retrieve 请求，返回 HTTP 状态码与业务 code。
-func performRetrieve(t *testing.T, h *server.Hertz, body string) (int, int) {
+func TestRetrieveChecksQuotaAfterAPIKeyPermission(t *testing.T) {
+	db := setupRetrieveTestDB(t)
+	key := seedRetrieveAPIKey(t, db, 9, "active", nil, []string{"retrieve"}, []uint64{1})
+	originalConsume := consumeDailyAPICallQuota
+	t.Cleanup(func() {
+		consumeDailyAPICallQuota = originalConsume
+	})
+	consumeCalls := 0
+	consumeDailyAPICallQuota = func(tenantID uint64) error {
+		consumeCalls++
+		if tenantID != 1 {
+			t.Fatalf("tenant_id=%d", tenantID)
+		}
+		return errors.New("quota exceeded")
+	}
+
+	resp := performRetrieveRequest(t, key, 1)
+	if resp.StatusCode() != 429 || retrieveErrorCode(t, resp.Body()) != authpkg.ErrCodeQuotaExceeded {
+		t.Fatalf("quota response status=%d body=%s", resp.StatusCode(), resp.Body())
+	}
+	if consumeCalls != 1 {
+		t.Fatalf("quota consume calls=%d, want 1", consumeCalls)
+	}
+}
+
+func setupRetrieveTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	resp := ut.PerformRequest(h.Engine, http.MethodPost, "/v1/retrieve",
-		&ut.Body{Body: bytes.NewReader([]byte(body)), Len: len(body)},
-		ut.Header{Key: "Content-Type", Value: "application/json"},
-	).Result()
-	return resp.StatusCode(), decodeRetrieveResponseCode(t, resp.Body())
-}
-
-// --- 纯函数测试：legacy 白名单从环境变量读取（SEC-03 核心）---
-
-// TestGetLegacyAppIDs_ParsesFromEnv 验证白名单从 RAG_LEGACY_APP_IDS 解析，含空格与空段时正确 trim。
-func TestGetLegacyAppIDs_ParsesFromEnv(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "interview-agent, mianshiba-web ,, mianshiba-admin")
-	ids := getLegacyAppIDs()
-	if len(ids) != 3 {
-		t.Fatalf("expected 3 ids, got %d: %v", len(ids), ids)
+	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
 	}
-	want := map[string]bool{"interview-agent": true, "mianshiba-web": true, "mianshiba-admin": true}
-	for _, id := range ids {
-		if !want[id] {
-			t.Fatalf("unexpected id %q in %v", id, ids)
+	if err := db.AutoMigrate(&model.RAGTenant{}, &model.RAGUser{}, &model.RAGAPIKey{}, &model.KBKnowledgeBase{}, &model.RAGTenantKBPermission{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := db.Create(&model.RAGTenant{ID: 1, Name: "Tenant", Slug: "tenant", Status: "active", MaxAPICallsPerDay: 10}).Error; err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	if err := db.Create(&model.RAGUser{ID: 7, TenantID: 1, Email: "owner@example.com", PasswordHash: "hash", Name: "Owner", Role: "owner", Status: "active"}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	for _, record := range []*model.KBKnowledgeBase{
+		{ID: 1, TenantID: 1, UserID: 7, Name: "KB One", Status: model.KBKnowledgeBaseStatusActive},
+		{ID: 2, TenantID: 1, UserID: 7, Name: "KB Two", Status: model.KBKnowledgeBaseStatusActive},
+	} {
+		if err := db.Create(record).Error; err != nil {
+			t.Fatalf("seed kb: %v", err)
 		}
 	}
+	repository.DB = db
+	model.SetDBGetter(func() *gorm.DB { return db })
+	kbTenantRepo = nil
+	kbPermService = nil
+	t.Cleanup(func() {
+		repository.DB = nil
+		model.SetDBGetter(nil)
+		kbTenantRepo = nil
+		kbPermService = nil
+	})
+	return db
 }
 
-// TestGetLegacyAppIDs_UnsetReturnsNil 验证未配置时返回 nil。
-func TestGetLegacyAppIDs_UnsetReturnsNil(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "")
-	if ids := getLegacyAppIDs(); ids != nil {
-		t.Fatalf("expected nil when env empty/unset, got %v", ids)
+func seedRetrieveAPIKey(t *testing.T, db *gorm.DB, id uint64, status string, expiresAt *time.Time, permissions []string, kbIDs []uint64) string {
+	t.Helper()
+	key, hash, prefix, err := authpkg.GenerateAPIKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
 	}
+	encoded := authpkg.FormatPermissions(permissions)
+	if kbIDs != nil {
+		encoded = authpkg.EncodeAPIKeyPermissions(permissions, kbIDs)
+	}
+	record := &model.RAGAPIKey{ID: id, TenantID: 1, UserID: 7, AppID: "app", KeyHash: hash, KeyPrefix: prefix, Name: "key", Permissions: encoded, Status: status, ExpiresAt: expiresAt}
+	if err := db.Create(record).Error; err != nil {
+		t.Fatalf("seed key: %v", err)
+	}
+	return key
 }
 
-// TestIsLegacyAppID_HitAndMiss 验证命中返回 true、不命中与空串返回 false。
-func TestIsLegacyAppID_HitAndMiss(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "interview-agent,mianshiba-web")
-	if !isLegacyAppID("interview-agent") {
-		t.Fatal("expected interview-agent to be legacy")
+func performRetrieveRequest(t *testing.T, key string, kbID uint64) *protocol.Response {
+	t.Helper()
+	h := server.Default()
+	h.POST("/v1/retrieve", func(ctx context.Context, c *app.RequestContext) { Retrieve(ctx, c) })
+	body, err := json.Marshal(map[string]interface{}{"query": "hello", "kb_ids": []uint64{kbID}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
 	}
-	if !isLegacyAppID("mianshiba-web") {
-		t.Fatal("expected mianshiba-web to be legacy")
-	}
-	if isLegacyAppID("evil-app") {
-		t.Fatal("evil-app must not be legacy")
-	}
-	if isLegacyAppID("") {
-		t.Fatal("empty app_id must not be legacy")
-	}
+	return ut.PerformRequest(h.Engine, http.MethodPost, "/v1/retrieve", &ut.Body{Body: bytes.NewReader(body), Len: len(body)}, ut.Header{Key: "Content-Type", Value: "application/json"}, ut.Header{Key: "Authorization", Value: "Bearer " + key}).Result()
 }
 
-// TestIsLegacyAppID_UnsetReturnsFalse 验证未配置白名单时任何 app_id 均返回 false（legacy 被禁用）。
-func TestIsLegacyAppID_UnsetReturnsFalse(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "")
-	if isLegacyAppID("interview-agent") {
-		t.Fatal("when whitelist unset, any app_id must return false (legacy disabled)")
+func retrieveErrorCode(t *testing.T, body []byte) string {
+	t.Helper()
+	var payload struct {
+		Data struct {
+			ErrorCode string `json:"error_code"`
+		} `json:"data"`
 	}
-}
-
-// --- Retrieve 行为测试：认证优先级与 legacy 降级显式化（ISO-03/SEC-03）---
-// 说明：以下用例聚焦 401 拒绝路径与 legacy 命中放行路径，这些路径在
-// repository.GetDB() 真正使用之前即可断言，因此无需 DB/Milvus 依赖。
-// 完整 systemTenant 端到端检索需要 KB 栈，留作集成测试。
-
-// TestRetrieve_NoAuthNoAppID_Returns401 验证无 Authorization 且无 app_id 时返回 401（不静默降级）。
-func TestRetrieve_NoAuthNoAppID_Returns401(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "")
-	withGlobalDBNil(t)
-
-	h := newRetrieveTestServer()
-	status, code := performRetrieve(t, h, `{"query":"hello"}`)
-	if status != http.StatusUnauthorized || code != 401 {
-		t.Fatalf("expected 401, got status=%d code=%d", status, code)
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode response: %v body=%s", err, body)
 	}
-}
-
-// TestRetrieve_LegacyWhitelistUnset_Returns401 验证 RAG_LEGACY_APP_IDS 未配置时，
-// 即使携带 app_id 也返回 401（legacy 路径被完全禁用）。
-func TestRetrieve_LegacyWhitelistUnset_Returns401(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "")
-	withGlobalDBNil(t)
-
-	h := newRetrieveTestServer()
-	status, code := performRetrieve(t, h, `{"query":"hello","app_id":"interview-agent"}`)
-	if status != http.StatusUnauthorized || code != 401 {
-		t.Fatalf("expected 401 when whitelist unset, got status=%d code=%d", status, code)
-	}
-}
-
-// TestRetrieve_AppIDNotInWhitelist_Returns401 验证 app_id 不在白名单时返回 401。
-func TestRetrieve_AppIDNotInWhitelist_Returns401(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "interview-agent,mianshiba-web")
-	withGlobalDBNil(t)
-
-	h := newRetrieveTestServer()
-	status, code := performRetrieve(t, h, `{"query":"hello","app_id":"evil-app"}`)
-	if status != http.StatusUnauthorized || code != 401 {
-		t.Fatalf("expected 401 for app_id not in whitelist, got status=%d code=%d", status, code)
-	}
-}
-
-// TestRetrieve_LegacyAppIDHit_EntersLegacyAuth 验证 app_id 命中白名单后 legacy 认证通过，
-// 进入授权阶段。由于全局 DB 置 nil，authorizeRetrieveKBIDs 返回 500（Database is not initialized），
-// 间接证明已走到 systemTenant 路径（而非被 401 拒绝）。
-func TestRetrieve_LegacyAppIDHit_EntersLegacyAuth(t *testing.T) {
-	t.Setenv("RAG_LEGACY_APP_IDS", "interview-agent")
-	withGlobalDBNil(t)
-
-	h := newRetrieveTestServer()
-	status, code := performRetrieve(t, h, `{"query":"hello","app_id":"interview-agent"}`)
-	// 关键断言一：不是 401（证明 legacy 认证已放行，未静默降级被拒）
-	if status == http.StatusUnauthorized {
-		t.Fatalf("legacy app_id in whitelist should not be rejected as 401, got status=%d code=%d", status, code)
-	}
-	// 关键断言二：为 500（DB 未初始化），证明已进入 systemTenant 授权阶段
-	if status != http.StatusInternalServerError || code != 500 {
-		t.Fatalf("expected 500 (DB not initialized) after legacy auth pass, got status=%d code=%d", status, code)
-	}
+	return payload.Data.ErrorCode
 }

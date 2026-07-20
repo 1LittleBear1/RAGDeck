@@ -51,7 +51,14 @@ func (a *KBRepositoryAdapter) GetByNameAndActor(ctx context.Context, name string
 
 // Create 创建知识库记录。
 func (a *KBRepositoryAdapter) Create(ctx context.Context, kb *domain.KnowledgeBase) error {
-	return model.KBKnowledgeBaseDao.Create(FromDomainKnowledgeBase(kb))
+	record := FromDomainKnowledgeBase(kb)
+	if err := model.KBKnowledgeBaseDao.Create(record); err != nil {
+		return err
+	}
+
+	// GORM 在创建后回填 ID 与时间；同步回 domain，确保创建响应可立即用于后续页面跳转。
+	*kb = *ToDomainKnowledgeBase(record)
+	return nil
 }
 
 // ListByActor 按操作者作用域分页列出知识库。
