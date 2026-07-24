@@ -60,6 +60,14 @@ func (s *EvalRunService) GetRun(ctx context.Context, runID string) (*domain.Eval
 
 // CreateAndExecuteRun 创建评估运行并启动异步执行。
 func (s *EvalRunService) CreateAndExecuteRun(ctx context.Context, req CreateRunRequest) (*domain.EvalRun, error) {
+	profiles := req.Profiles
+	if len(profiles) == 0 {
+		profiles = domain.DefaultProfiles()
+	}
+	if err := domain.ValidateStrategyProfiles(profiles); err != nil {
+		return nil, myerrors.NewInvalidParamError(err.Error())
+	}
+
 	dataset, err := s.datasetRepo.GetByID(ctx, req.DatasetID)
 	if err != nil {
 		return nil, err
@@ -74,11 +82,6 @@ func (s *EvalRunService) CreateAndExecuteRun(ctx context.Context, req CreateRunR
 	}
 	if len(cases) == 0 {
 		return nil, myerrors.NewInvalidParamError("evaluation dataset is empty")
-	}
-
-	profiles := req.Profiles
-	if len(profiles) == 0 {
-		profiles = domain.DefaultProfiles()
 	}
 
 	baselineProfile, err := resolveRunProfileName(profiles, strings.TrimSpace(req.BaselineProfile), true)

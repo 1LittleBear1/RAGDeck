@@ -33,7 +33,7 @@ func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExe
 	cfg := &config.Global
 	runner := &domain.Runner{
 		Factory: func(profile domain.StrategyProfile) (domain.Searcher, error) {
-			return buildSearcher(cfg, manager, profile, cfg.Milvus.CollectionName)
+			return NewRetrievalSearcher(cfg, manager, profile, cfg.Milvus.CollectionName)
 		},
 	}
 	return runner.Run(ctx, dataset, spec.Profiles, spec.GateThresholds, spec.BaselineProfile, spec.CandidateProfile)
@@ -47,7 +47,29 @@ type retrievalSearcher struct {
 	timeout    time.Duration
 }
 
-func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string) (domain.Searcher, error) {
+type resolvedProfileConfig struct {
+	mode           string
+	candidateTopK  int
+	hybrid         retrieval.HybridRetrieverConfig
+	rewrite        *retrieval.QueryRewriterConfig
+	advancedRerank bool
+	rerankTimeout  time.Duration
+	rerankModel    string
+}
+
+// NewRetrievalSearcher 根据评测 Profile 创建统一的检索执行器，供管理台与 CLI 共同使用。
+func NewRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string) (domain.Searcher, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("evaluation config is nil")
+	}
+	if manager == nil {
+		return nil, fmt.Errorf("milvus manager is nil")
+	}
+	resolved, err := resolveProfileConfig(cfg, profile)
+	if err != nil {
+		return nil, err
+	}
+
 	searcher := &retrievalSearcher{
 		profile:    profile,
 		retriever:  manager.GetRetrieverService(),
@@ -58,71 +80,135 @@ func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile do
 		searcher.timeout = 3 * time.Second
 	}
 
-	if strings.EqualFold(profile.Mode, "hybrid") {
-		candidateTopK := cfg.RAG.Phase2.CandidateTopK
-		if candidateTopK <= 0 {
-			candidateTopK = cfg.Milvus.TopK * 2
-		}
-		if profile.CandidateTopK > 0 {
-			candidateTopK = profile.CandidateTopK
-		}
-		denseWeight := cfg.RAG.Phase2.HybridDenseWeight
-		if profile.DenseWeight > 0 {
-			denseWeight = profile.DenseWeight
-		}
-		sparseWeight := cfg.RAG.Phase2.HybridSparseWeight
-		if profile.SparseWeight > 0 {
-			sparseWeight = profile.SparseWeight
-		}
-		hybridConfig := &retrieval.HybridRetrieverConfig{
-			CandidateTopK: candidateTopK,
-			DenseWeight:   denseWeight,
-			SparseWeight:  sparseWeight,
-			SparseConfig: &retrieval.SparseRetrieverConfig{
-				DefaultTopK: candidateTopK,
-			},
-			DynamicTopK: retrieval.DynamicTopKConfig{
-				Enabled:         profile.EnableDynamicTopK,
-				MinTopK:         fallbackInt(profile.MinTopK, cfg.RAG.Phase2.MinTopK),
-				MaxTopK:         fallbackInt(profile.MaxTopK, cfg.RAG.Phase2.MaxTopK),
-				TokenBudget:     fallbackInt(profile.TokenBudget, cfg.RAG.Phase2.TokenBudget),
-				MinAnswerChunks: fallbackInt(profile.MinAnswerChunks, cfg.RAG.Phase2.MinAnswerChunks),
-			},
-		}
-		hybridConfig.RerankerImpl = retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
-			TopK:      candidateTopK,
+	if resolved.mode == domain.ProfileModeHybrid {
+		hybridConfig := resolved.hybrid
+		fallbackReranker := retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
+			TopK:      resolved.candidateTopK,
 			ModelName: retrieval.DefaultRerankModelJaccardV1,
 			Version:   retrieval.DefaultRerankVersion,
 		})
-		if profile.EnableAdvancedRerank {
-			timeout := time.Duration(fallbackInt(profile.RerankTimeoutMS, cfg.RAG.Phase2.RerankTimeoutMS)) * time.Millisecond
-			modelName := strings.TrimSpace(profile.RerankModel)
-			if modelName == "" {
-				modelName = cfg.RAG.Phase2.RerankModel
-			}
-			hybridConfig.RerankerImpl = retrieval.NewConfigurableReranker(
-				modelName,
-				timeout,
-				retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
-					TopK:      candidateTopK,
-					ModelName: modelName,
-					Version:   modelName,
-				}),
-				hybridConfig.RerankerImpl,
+		if resolved.advancedRerank {
+			primary, rerankErr := retrieval.NewCrossEncoderReranker(
+				cfg.RAG.Phase2.RerankServerAddress,
+				resolved.rerankModel,
+				resolved.candidateTopK,
+				resolved.rerankTimeout,
+				true,
 			)
+			if rerankErr != nil {
+				fmt.Printf("Warning: Failed to initialize Cross-Encoder reranker: %v, using Jaccard instead\n", rerankErr)
+				hybridConfig.RerankerImpl = fallbackReranker
+			} else {
+				hybridConfig.RerankerImpl = primary
+			}
+		} else {
+			hybridConfig.RerankerImpl = fallbackReranker
 		}
-		if profile.EnableQueryRewrite {
-			hybridConfig.QueryRewriter = retrieval.NewControlledQueryRewriter(&retrieval.QueryRewriterConfig{
-				MaxExpansions: fallbackInt(profile.RewriteMaxExpansions, cfg.RAG.Phase2.RewriteMaxExpansions),
-			})
+		if resolved.rewrite != nil {
+			hybridConfig.QueryRewriter = retrieval.NewControlledQueryRewriter(resolved.rewrite)
 		}
-		hybridRetriever, err := retrieval.NewHybridRetriever(manager.GetRetrieverService(), hybridConfig)
+		hybridRetriever, err := retrieval.NewHybridRetriever(manager.GetRetrieverService(), &hybridConfig)
 		if err != nil {
 			return nil, err
 		}
 		searcher.hybrid = hybridRetriever
 	}
 	return searcher, nil
+}
+
+func resolveProfileConfig(cfg *config.Config, profile domain.StrategyProfile) (resolvedProfileConfig, error) {
+	var resolved resolvedProfileConfig
+	if cfg == nil {
+		return resolved, fmt.Errorf("evaluation config is nil")
+	}
+	if err := domain.ValidateStrategyProfile(profile); err != nil {
+		return resolved, err
+	}
+
+	resolved.mode = strings.ToLower(strings.TrimSpace(profile.Mode))
+	resolved.candidateTopK = fallbackInt(profile.CandidateTopK, cfg.RAG.Phase2.CandidateTopK)
+	if resolved.candidateTopK <= 0 {
+		resolved.candidateTopK = cfg.Milvus.TopK * 2
+	}
+	if resolved.candidateTopK <= 0 {
+		resolved.candidateTopK = 10
+	}
+	if resolved.mode == domain.ProfileModeDense {
+		return resolved, nil
+	}
+
+	fusionStrategy := strings.ToLower(strings.TrimSpace(profile.FusionStrategy))
+	if fusionStrategy == "" {
+		fusionStrategy = strings.ToLower(strings.TrimSpace(cfg.RAG.Phase2.FusionStrategy))
+	}
+	if fusionStrategy == "" {
+		fusionStrategy = domain.FusionStrategyMinMaxV1
+	}
+	if fusionStrategy != domain.FusionStrategyMinMaxV1 && fusionStrategy != domain.FusionStrategyRRFV1 {
+		return resolved, fmt.Errorf("profile %q field %q: effective value %q is not supported", profile.Name, "fusion_strategy", fusionStrategy)
+	}
+	if fusionStrategy != domain.FusionStrategyRRFV1 && (profile.RRFK != 0 || profile.RRFDenseWeight != 0 || profile.RRFSparseWeight != 0) {
+		return resolved, fmt.Errorf("profile %q field %q: can only be used with rrf_v1", profile.Name, "rrf_k/rrf_*_weight")
+	}
+
+	denseWeight := fallbackFloat(profile.DenseWeight, cfg.RAG.Phase2.HybridDenseWeight)
+	sparseWeight := fallbackFloat(profile.SparseWeight, cfg.RAG.Phase2.HybridSparseWeight)
+	resolved.hybrid = retrieval.HybridRetrieverConfig{
+		CandidateTopK:   resolved.candidateTopK,
+		FusionStrategy:  fusionStrategy,
+		RRFK:            fallbackInt(profile.RRFK, cfg.RAG.Phase2.RRFK),
+		RRFDenseWeight:  fallbackFloat(profile.RRFDenseWeight, cfg.RAG.Phase2.RRFDenseWeight),
+		RRFSparseWeight: fallbackFloat(profile.RRFSparseWeight, cfg.RAG.Phase2.RRFSparseWeight),
+		DenseWeight:     denseWeight,
+		SparseWeight:    sparseWeight,
+		SparseConfig: &retrieval.SparseRetrieverConfig{
+			DefaultTopK: resolved.candidateTopK,
+		},
+		DynamicTopK: retrieval.DynamicTopKConfig{
+			Enabled:              profile.EnableDynamicTopK,
+			MinTopK:              fallbackInt(profile.MinTopK, cfg.RAG.Phase2.MinTopK),
+			MaxTopK:              fallbackInt(profile.MaxTopK, cfg.RAG.Phase2.MaxTopK),
+			TokenBudget:          fallbackInt(profile.TokenBudget, cfg.RAG.Phase2.TokenBudget),
+			MinAnswerChunks:      fallbackInt(profile.MinAnswerChunks, cfg.RAG.Phase2.MinAnswerChunks),
+			StrategicEnabled:     profile.EnableStrategicTopK,
+			StrategicMinTopK:     fallbackInt(profile.StrategicTopKMinK, cfg.RAG.Phase3.StrategicTopKMinK),
+			StrategicMaxTopK:     fallbackInt(profile.StrategicTopKMaxK, cfg.RAG.Phase3.StrategicTopKMaxK),
+			StrategicBudgetRatio: fallbackFloat(profile.StrategicTopKBudgetRatio, cfg.RAG.Phase3.StrategicTopKBudgetRatio),
+		},
+		ParentChild: retrieval.ParentChildConfig{
+			Enabled:      profile.EnableParentChildRetrieval,
+			FillStrategy: firstNonEmpty(profile.ParentChildFillStrategy, cfg.RAG.Phase3.ParentChildFillStrategy),
+			WindowSize:   fallbackInt(profile.ParentChildWindowSize, cfg.RAG.Phase3.ParentChildWindowSize),
+			MaxTokens:    fallbackInt(profile.ParentChildMaxTokens, cfg.RAG.Phase3.ParentChildMaxTokens),
+		},
+		EvidenceGate: retrieval.EvidenceGateConfig{
+			Enabled:             profile.EnableEvidenceRefusal,
+			MinRerankScore:      fallbackFloat(profile.EvidenceMinRerankScore, cfg.RAG.Phase3.EvidenceMinRerankScore),
+			MinEvidenceDensity:  fallbackFloat(profile.EvidenceMinDensity, cfg.RAG.Phase3.EvidenceMinDensity),
+			MinCitationCoverage: fallbackFloat(profile.EvidenceMinCitationCoverage, cfg.RAG.Phase3.EvidenceMinCitationCoverage),
+		},
+		CitationCheck: retrieval.CitationConsistencyConfig{
+			Enabled:   profile.EnableCitationConsistency,
+			Threshold: fallbackFloat(profile.CitationCheckThreshold, cfg.RAG.Phase3.CitationCheckThreshold),
+			Version:   firstNonEmpty(profile.CitationCheckVersion, cfg.RAG.Phase3.CitationCheckVersion),
+		},
+	}
+
+	resolved.advancedRerank = profile.EnableAdvancedRerank
+	resolved.rerankTimeout = time.Duration(fallbackInt(profile.RerankTimeoutMS, cfg.RAG.Phase2.RerankTimeoutMS)) * time.Millisecond
+	resolved.rerankModel = firstNonEmpty(profile.RerankModel, cfg.RAG.Phase2.RerankModel)
+	if profile.EnableQueryRewrite {
+		resolved.rewrite = &retrieval.QueryRewriterConfig{
+			MaxExpansions:              fallbackInt(profile.RewriteMaxExpansions, cfg.RAG.Phase2.RewriteMaxExpansions),
+			EnableDomainTerms:          profile.EnableDomainTerms,
+			EnableRouteSpecificRewrite: profile.EnableRouteSpecificRewrite,
+			EnableModelAssistedRewrite: profile.EnableModelAssistedRewrite,
+			DomainTermTimeout:          time.Duration(fallbackInt(profile.DomainTermTimeoutMS, cfg.RAG.Phase3.DomainTermTimeoutMS)) * time.Millisecond,
+			ModelRewriteTimeout:        time.Duration(fallbackInt(profile.ModelRewriteTimeoutMS, cfg.RAG.Phase3.ModelRewriteTimeoutMS)) * time.Millisecond,
+			ModelRewriteShadowRatio:    fallbackFloat(profile.ModelRewriteShadowRatio, cfg.RAG.Phase3.ModelRewriteShadowRatio),
+		}
+	}
+	return resolved, nil
 }
 
 func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase) (domain.SearchOutcome, error) {
@@ -148,25 +234,32 @@ func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase)
 		RequestID:        domain.BuildEvalRequestID(s.profile.Name, item.ID),
 	}
 
-	var docs []*schema.Document
+	var (
+		result *retrieval.SearchResult
+		docs   []*schema.Document
+	)
 	var err error
 	if s.hybrid != nil {
-		docs, err = s.hybrid.Search(queryCtx, item.Query, opts)
+		result, err = s.hybrid.SearchWithMetrics(queryCtx, item.Query, opts)
 	} else {
-		docs, err = s.retriever.RetrieveWithOptions(queryCtx, item.Query, opts)
+		result, err = s.retriever.RetrieveWithOptionsAndMetrics(queryCtx, item.Query, opts)
 	}
 	if err != nil {
 		return domain.SearchOutcome{}, err
 	}
+	if result != nil {
+		docs = result.Documents
+	}
 
 	results := make([]domain.RetrievedItem, 0, len(docs))
-	outcome := domain.SearchOutcome{}
 	for _, doc := range docs {
 		if doc == nil {
 			continue
 		}
 		metadata := doc.MetaData
 		route := readString(metadata, "route")
+		rawFields := cloneMap(metadata)
+		rawFields["content"] = doc.Content
 		results = append(results, domain.RetrievedItem{
 			ResultID: normalizeResultID(doc),
 			Score:    readFloat(metadata, "score"),
@@ -177,22 +270,30 @@ func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase)
 				FileName:   readString(metadata, "file_name"),
 			},
 			Source:    readSource(metadata),
-			RawFields: cloneMap(metadata),
+			RawFields: rawFields,
 		})
-		outcome.Refused = outcome.Refused || readBool(metadata, "refused")
-		outcome.RefusalReason = firstNonEmpty(outcome.RefusalReason, readString(metadata, "refusal_reason"))
-		outcome.CitationSupportScore = maxFloat(outcome.CitationSupportScore, readFloat(metadata, "citation_support_score"))
-		outcome.ParentFillCount = max(outcome.ParentFillCount, readInt(metadata, "parent_fill_count"))
-		outcome.RewriteApplied = outcome.RewriteApplied || readBool(metadata, "rewrite_applied")
-		outcome.ModelRewriteApplied = outcome.ModelRewriteApplied || readBool(metadata, "model_rewrite_applied")
-		switch strings.ToLower(route) {
-		case "dense":
-			outcome.DenseContribution++
-		case "sparse":
-			outcome.SparseContribution++
-		}
 	}
-	outcome.Items = results
+	outcome := domain.SearchOutcome{Items: results}
+	if result != nil {
+		outcome.Refused = strings.EqualFold(result.Metrics.EvidenceGateResult, retrieval.EvidenceGateResultRefused)
+		outcome.RefusalReason = result.Metrics.RefusalReason
+		outcome.CitationSupportScore = result.Metrics.CitationSupportScore
+		outcome.ParentFillCount = result.Metrics.ParentFillCount
+		outcome.RewriteApplied = result.Metrics.RewriteApplied
+		outcome.ModelRewriteApplied = result.Metrics.ModelRewriteApplied
+		outcome.DenseHits = result.Metrics.DenseHits
+		outcome.SparseHits = result.Metrics.SparseHits
+		outcome.DenseParticipation = result.Metrics.DenseParticipation
+		outcome.SparseParticipation = result.Metrics.SparseParticipation
+		outcome.PrimaryDenseCount = result.Metrics.PrimaryDenseCount
+		outcome.PrimarySparseCount = result.Metrics.PrimarySparseCount
+		outcome.DualRouteFinalCount = result.Metrics.DualRouteFinalCount
+		outcome.EmptyReason = result.Metrics.EmptyReason
+		outcome.DenseContribution = result.Metrics.DenseContribution
+		outcome.SparseContribution = result.Metrics.SparseContribution
+		outcome.SparseCandidateBefore = result.Metrics.SparseCandidateBefore
+		outcome.SparseCandidateAfter = result.Metrics.SparseCandidateAfter
+	}
 	return outcome, nil
 }
 
@@ -247,6 +348,13 @@ func fallbackInt(primary, fallback int) int {
 	return fallback
 }
 
+func fallbackFloat(primary, fallback float64) float64 {
+	if primary > 0 {
+		return primary
+	}
+	return fallback
+}
+
 func max(a, b int) int {
 	if a > b {
 		return a
@@ -276,31 +384,6 @@ func readFloat(metadata map[string]interface{}, key string) float64 {
 		return float64(value)
 	case int64:
 		return float64(value)
-	}
-	return 0
-}
-
-func readInt(metadata map[string]interface{}, key string) int {
-	if metadata == nil {
-		return 0
-	}
-	switch value := metadata[key].(type) {
-	case int:
-		return value
-	case int32:
-		return int(value)
-	case int64:
-		return int(value)
-	case uint:
-		return int(value)
-	case uint32:
-		return int(value)
-	case uint64:
-		return int(value)
-	case float32:
-		return int(value)
-	case float64:
-		return int(value)
 	}
 	return 0
 }
@@ -340,19 +423,6 @@ func readUint64(metadata map[string]interface{}, key string) uint64 {
 	return 0
 }
 
-func readBool(metadata map[string]interface{}, key string) bool {
-	if metadata == nil {
-		return false
-	}
-	switch value := metadata[key].(type) {
-	case bool:
-		return value
-	case string:
-		return strings.EqualFold(strings.TrimSpace(value), "true")
-	}
-	return false
-}
-
 func readSource(metadata map[string]interface{}) map[string]interface{} {
 	if metadata == nil {
 		return nil
@@ -373,11 +443,4 @@ func cloneMap(source map[string]interface{}) map[string]interface{} {
 		cloned[key] = value
 	}
 	return cloned
-}
-
-func maxFloat(a, b float64) float64 {
-	if a > b {
-		return a
-	}
-	return b
 }
