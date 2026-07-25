@@ -24,6 +24,14 @@ func RenderMarkdownReport(report *Report) string {
 	if strings.TrimSpace(report.FusionStrategy) != "" {
 		buf.WriteString(fmt.Sprintf("- Report Fusion Strategy: `%s`\n\n", report.FusionStrategy))
 	}
+	buf.WriteString("## Conclusion\n\n")
+	buf.WriteString(fmt.Sprintf("- Summary: %s\n", report.Conclusion.Summary))
+	buf.WriteString(fmt.Sprintf("- Release Decision: `%s`\n", report.Conclusion.ReleaseDecision))
+	buf.WriteString(fmt.Sprintf("- Regressions: `%s`\n", strings.Join(report.Conclusion.Regressions, ", ")))
+	for _, action := range report.Conclusion.NextActions {
+		buf.WriteString(fmt.Sprintf("- Next: %s\n", action))
+	}
+	buf.WriteString("\n")
 
 	buf.WriteString("## Metrics\n\n")
 	buf.WriteString("| Strategy | Fusion | Recall@K | MRR | nDCG | Citation Target Recall | Chunk Purity | Self-contained | Parent Fill | Context Gain | P50(ms) | P95(ms) |\n")

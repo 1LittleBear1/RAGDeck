@@ -368,6 +368,17 @@ type GateResult struct {
 	Checks     []GateCheck    `json:"checks"`
 }
 
+// ReportConclusion 汇总报告首屏所需的质量结论与后续动作。
+type ReportConclusion struct {
+	Status          string   `json:"status"`
+	Conclusive      bool     `json:"conclusive"`
+	Improvement     string   `json:"improvement"`
+	ReleaseDecision string   `json:"release_decision"`
+	Summary         string   `json:"summary"`
+	Regressions     []string `json:"regressions"`
+	NextActions     []string `json:"next_actions"`
+}
+
 // Report 表示一次完整评估运行的报告。
 type Report struct {
 	RunID          string            `json:"run_id"`
@@ -380,6 +391,7 @@ type Report struct {
 	Contribution   []StrategyDelta   `json:"contribution"`
 	Comparison     ComparisonSummary `json:"comparison"`
 	Gate           GateResult        `json:"gate"`
+	Conclusion     ReportConclusion  `json:"conclusion"`
 	Baseline       string            `json:"baseline"`
 	Candidate      string            `json:"candidate"`
 }

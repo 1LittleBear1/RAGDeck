@@ -61,11 +61,24 @@ type MetricRow = {
 };
 
 type FailureCaseWithDebugHints = EvalFailureCase & {
+	 failure_reasons?: EvalFailureReason[];
   baseline_debug_available?: boolean;
   candidate_debug_available?: boolean;
   baseline_debug_request_id?: string;
   candidate_debug_request_id?: string;
 };
+
+type ReportConclusion = {
+  status: 'inconclusive' | 'improved' | 'regressed';
+  conclusive: boolean;
+  improvement: 'yes' | 'no' | 'unknown';
+  release_decision: 'approved' | 'rejected' | 'hold';
+  summary: string;
+  regressions: string[];
+  next_actions: string[];
+};
+
+type EvaluationReport = EvalReport & { conclusion: ReportConclusion };
 
 type FailureTraceSide = 'baseline' | 'candidate';
 
@@ -310,7 +323,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
   const [failureForm] = Form.useForm<FailureFilterValues>();
 
   const [run, setRun] = useState<EvalRun | null>(null);
-  const [report, setReport] = useState<EvalReport | null>(null);
+  const [report, setReport] = useState<EvaluationReport | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -419,7 +432,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
 
       const [runResponse, reportResponse] = await Promise.all([
         apiClient.get(KB_ADMIN_API.GET_EVAL_RUN(runId)) as Promise<EvalRun>,
-        apiClient.get(KB_ADMIN_API.GET_EVAL_REPORT(runId)) as Promise<EvalReport>,
+        apiClient.get(KB_ADMIN_API.GET_EVAL_REPORT(runId)) as Promise<EvaluationReport>,
       ]);
 
       setRun(runResponse);
@@ -572,9 +585,12 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
         dataIndex: 'failure_reason',
         key: 'failure_reason',
         width: 160,
-        render: (value: EvalFailureReason) => (
-          <Tag color={failureReasonColor(value)}>{formatFailureReason(value)}</Tag>
-        ),
+        render: (value: EvalFailureReason, rawRecord) => {
+          const reasons = (rawRecord as FailureCaseWithDebugHints).failure_reasons ?? [value];
+          return <Space size={[0, 4]} wrap>{reasons.map((reason) => (
+            <Tag key={reason} color={failureReasonColor(reason)}>{formatFailureReason(reason)}</Tag>
+          ))}</Space>;
+        },
       },
       {
         title: 'Recall 变化',
@@ -714,6 +730,22 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
         </Card>
       ) : (
         <>
+          <Card title="评测结论">
+            <Space direction="vertical" size="middle" className="w-full">
+              <Alert
+                showIcon
+                type={report.conclusion.release_decision === 'approved' ? 'success' : report.conclusion.release_decision === 'rejected' ? 'error' : 'warning'}
+                message={report.conclusion.summary}
+                description={`发布建议：${report.conclusion.release_decision === 'approved' ? '可进入受控发布' : report.conclusion.release_decision === 'rejected' ? '禁止发布' : '暂缓发布'}`}
+              />
+              <Descriptions bordered size="small" column={2}>
+                <Descriptions.Item label="是否变好">{report.conclusion.improvement === 'yes' ? '是' : report.conclusion.improvement === 'no' ? '否' : '证据不足'}</Descriptions.Item>
+                <Descriptions.Item label="哪里退化">{report.conclusion.regressions.length ? report.conclusion.regressions.join('、') : '未发现明确退化'}</Descriptions.Item>
+                <Descriptions.Item label="下一步查看" span={2}>{report.conclusion.next_actions.join('；')}</Descriptions.Item>
+              </Descriptions>
+            </Space>
+          </Card>
+
           <Descriptions bordered size="small" column={2}>
             <Descriptions.Item label="运行 ID">{run?.run_id ?? runId}</Descriptions.Item>
             <Descriptions.Item label="门禁结果">

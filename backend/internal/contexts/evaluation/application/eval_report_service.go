@@ -34,6 +34,7 @@ type FailureCase struct {
 	QueryType          string
 	Tags               []string
 	FailureReason      string
+	FailureReasons     []string
 	BaselineMetrics    FailureMetrics
 	CandidateMetrics   FailureMetrics
 	Delta              FailureDelta
@@ -84,7 +85,12 @@ func (s *EvalReportService) GetReport(ctx context.Context, runID string) (*domai
 	if err != nil {
 		return nil, err
 	}
-	return s.reportStore.Load(ctx, run.ReportPath)
+	report, err := s.reportStore.Load(ctx, run.ReportPath)
+	if err != nil {
+		return nil, err
+	}
+	report.Conclusion = domain.BuildReportConclusion(report)
+	return report, nil
 }
 
 // ListFailureCases 获取失败用例列表。
@@ -123,11 +129,11 @@ func (s *EvalReportService) ListFailureCases(ctx context.Context, runID string, 
 			continue
 		}
 
-		failureReason := classifyFailureReason(report, baselineQuery, candidateQuery)
-		if failureReason == "" {
+		failureReasons := classifyFailureReasons(report, baselineQuery, candidateQuery)
+		if len(failureReasons) == 0 {
 			continue
 		}
-		if failureReasonFilter != "" && failureReason != failureReasonFilter {
+		if failureReasonFilter != "" && !stringSliceContains(failureReasons, failureReasonFilter) {
 			continue
 		}
 		if queryTypeFilter != "" && !strings.EqualFold(candidateQuery.QueryType, queryTypeFilter) {
@@ -138,11 +144,12 @@ func (s *EvalReportService) ListFailureCases(ctx context.Context, runID string, 
 		}
 
 		item := FailureCase{
-			CaseID:        candidateQuery.QueryID,
-			Query:         candidateQuery.Query,
-			QueryType:     candidateQuery.QueryType,
-			Tags:          append([]string(nil), candidateQuery.Tags...),
-			FailureReason: failureReason,
+			CaseID:         candidateQuery.QueryID,
+			Query:          candidateQuery.Query,
+			QueryType:      candidateQuery.QueryType,
+			Tags:           append([]string(nil), candidateQuery.Tags...),
+			FailureReason:  failureReasons[0],
+			FailureReasons: failureReasons,
 			BaselineMetrics: FailureMetrics{
 				RecallAtK:        baselineQuery.RecallAtK,
 				MRR:              baselineQuery.MRR,
@@ -258,23 +265,25 @@ func resolveBaselineCandidateResults(report *domain.Report) (*domain.StrategyRes
 }
 
 // classifyFailureReason 根据基线与候选指标差异判定失败原因。
-func classifyFailureReason(report *domain.Report, baseline domain.QueryMetrics, candidate domain.QueryMetrics) string {
-	switch {
-	case candidate.RecallAtK < baseline.RecallAtK:
-		return "recall_miss"
-	case candidate.CitationAccuracy < baseline.CitationAccuracy:
-		return "citation_miss"
-	case candidate.MRR < baseline.MRR:
-		return "mrr_drop"
-	case candidate.NDCG < baseline.NDCG:
-		return "ndcg_drop"
-	case candidate.Latency > baseline.Latency:
-		return "latency_regression"
-	case !report.Gate.Passed:
-		return "gate_failed"
-	default:
-		return ""
+func classifyFailureReasons(report *domain.Report, baseline domain.QueryMetrics, candidate domain.QueryMetrics) []string {
+	reasons := make([]string, 0, 6)
+	checks := []struct {
+		failed bool
+		reason string
+	}{
+		{candidate.RecallAtK < baseline.RecallAtK, "recall_miss"},
+		{candidate.CitationAccuracy < baseline.CitationAccuracy, "citation_miss"},
+		{candidate.MRR < baseline.MRR, "mrr_drop"},
+		{candidate.NDCG < baseline.NDCG, "ndcg_drop"},
+		{candidate.Latency > baseline.Latency, "latency_regression"},
+		{!report.Gate.Passed, "gate_failed"},
 	}
+	for _, check := range checks {
+		if check.failed {
+			reasons = append(reasons, check.reason)
+		}
+	}
+	return reasons
 }
 
 func stringSliceContains(items []string, target string) bool {

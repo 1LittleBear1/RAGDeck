@@ -147,6 +147,7 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 		Candidate:      candidate.Strategy.Name,
 	}
 	report.Gate = EvaluateGate(report.Comparison, thresholds)
+	report.Conclusion = BuildReportConclusion(report)
 	return report, nil
 }
 
