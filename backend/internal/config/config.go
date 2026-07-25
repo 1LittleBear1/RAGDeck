@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"interview-agents/internal/rag/governance"
 	govdomain "interview-agents/internal/contexts/governance/domain"
+	"interview-agents/internal/rag/governance"
 
 	"gopkg.in/yaml.v3"
 )
@@ -299,6 +299,7 @@ type RAGFeatureFlags struct {
 	EnableAuditCenter           bool `yaml:"enable_audit_center"`
 	EnableVectorOps             bool `yaml:"enable_vector_ops"`
 	EnableGovernanceAlerts      bool `yaml:"enable_governance_alerts"`
+	EnableScheduledEvaluation   bool `yaml:"enable_scheduled_evaluation"`
 	EnableSemanticCache         bool `yaml:"enable_semantic_cache"`
 	EnableCleaning              bool `yaml:"enable_cleaning"`
 	CleanerShadowMode           bool `yaml:"cleaner_shadow_mode"`
@@ -1086,6 +1087,11 @@ func (c *Config) applyRAGEnvOverrides() error {
 	} else if ok {
 		c.RAG.FeatureFlags.EnableCollectionSwitchGuard = value
 		c.RAG.FeatureFlags.EnableVectorOps = value
+	}
+	if value, ok, err := readEnvBool("RAG_ENABLE_SCHEDULED_EVALUATION"); err != nil {
+		return err
+	} else if ok {
+		c.RAG.FeatureFlags.EnableScheduledEvaluation = value
 	}
 	if value, ok, err := readEnvBool("RAG_ENABLE_SEMANTIC_CACHE"); err != nil {
 		return err

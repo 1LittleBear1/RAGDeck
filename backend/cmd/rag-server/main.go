@@ -15,9 +15,13 @@ import (
 
 	kbhandler "interview-agents/api/handler/kb"
 	"interview-agents/api/ragrouter"
+	"interview-agents/internal/alert"
 	"interview-agents/internal/auth"
 	"interview-agents/internal/config"
 	answerinfra "interview-agents/internal/contexts/answer/infrastructure"
+	evalapp "interview-agents/internal/contexts/evaluation/application"
+	evalinfra "interview-agents/internal/contexts/evaluation/infrastructure"
+	evalpersistence "interview-agents/internal/contexts/evaluation/infrastructure/persistence"
 	appMiddleware "interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
 	ragmq "interview-agents/internal/ragplatform/mq"
@@ -143,6 +147,24 @@ func main() {
 		MilvusManager:               milvusManager,
 	}), cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled)
 
+	var cancelEvalScheduler context.CancelFunc
+	if cfg.RAG.FeatureFlags.EnableScheduledEvaluation {
+		runService := evalapp.NewEvalRunService(
+			evalpersistence.NewEvalRunRepository(), evalpersistence.NewEvalDatasetRepository(),
+			evalpersistence.NewEvalCaseRepository(), evalinfra.NewReportStore(), evalinfra.NewEvalRunExecutor(),
+		)
+		store := evalpersistence.NewScheduleRepository()
+		scheduler := evalapp.NewScheduleService(store, evalapp.NewEvalRunScheduleStarter(runService), time.Minute)
+		workerCtx, cancel := context.WithCancel(context.Background())
+		cancelEvalScheduler = cancel
+		owner := fmt.Sprintf("rag-eval-%s-%d", cfg.Host, os.Getpid())
+		go evalapp.RunScheduleWorker(workerCtx, scheduler, owner, 30*time.Second, func(err error) {
+			log.Printf("[RAG-Server] Scheduled evaluation scan failed: %v", err)
+			alert.SystemException(owner, "evaluation_scheduler", err.Error())
+		})
+		log.Printf("[RAG-Server] Scheduled evaluation worker started: owner=%s", owner)
+	}
+
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	h := server.Default(
 		server.WithHostPorts(addr),
@@ -251,6 +273,10 @@ func main() {
 	if cancelConsumer != nil {
 		cancelConsumer()
 		log.Println("[RAG-Server] MQ consumer stopped")
+	}
+	if cancelEvalScheduler != nil {
+		cancelEvalScheduler()
+		log.Println("[RAG-Server] Scheduled evaluation worker stopped")
 	}
 	if messageQueue != nil {
 		if err := messageQueue.Close(); err != nil {
