@@ -48,6 +48,9 @@ func (r *evalRunRepo) ListWithFilter(ctx context.Context, filter domain.EvalRunF
 	var total int64
 
 	query := model.GetDB().Model(&EvalRunPO{})
+	if filter.TenantID != nil {
+		query = query.Where("tenant_id = ?", *filter.TenantID)
+	}
 	if filter.DatasetID != nil {
 		query = query.Where("dataset_id = ?", *filter.DatasetID)
 	}

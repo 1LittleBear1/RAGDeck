@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -38,17 +39,42 @@ func TestCreateAndExecuteRunRejectsInvalidProfileBeforeCreate(t *testing.T) {
 	}
 }
 
-type profileValidationRunRepo struct {
-	created bool
+func TestCreateAndExecuteRunFreezesTenantAndDatasetVersion(t *testing.T) {
+	runRepo := &profileValidationRunRepo{}
+	service := NewEvalRunService(runRepo,
+		&profileValidationDatasetRepo{dataset: &domain.EvalDataset{ID: 7, TenantID: 3, Version: 4, Status: domain.EvalDatasetStatusReady}},
+		&profileValidationCaseRepo{cases: []*domain.EvalCase{{ID: 1, DatasetID: 7, CaseKey: "case-1", Query: "test", TopK: 5}}}, nil, nil)
+	_, err := service.CreateAndExecuteRun(context.Background(), CreateRunRequest{TenantID: 3, DatasetID: 7})
+	if err != nil {
+		t.Fatalf("CreateAndExecuteRun() error = %v", err)
+	}
+	if runRepo.createdRun == nil || runRepo.createdRun.TenantID != 3 || runRepo.createdRun.DatasetVersion != 4 {
+		t.Fatalf("run snapshot = %#v", runRepo.createdRun)
+	}
 }
 
-func (r *profileValidationRunRepo) Create(context.Context, *domain.EvalRun) error {
+func TestCreateAndExecuteRunRejectsCrossTenantDataset(t *testing.T) {
+	service := NewEvalRunService(&profileValidationRunRepo{},
+		&profileValidationDatasetRepo{dataset: &domain.EvalDataset{ID: 7, TenantID: 3, Version: 1, Status: domain.EvalDatasetStatusReady}},
+		&profileValidationCaseRepo{cases: []*domain.EvalCase{{CaseKey: "case-1"}}}, nil, nil)
+	if _, err := service.CreateAndExecuteRun(context.Background(), CreateRunRequest{TenantID: 9, DatasetID: 7}); err == nil {
+		t.Fatal("cross-tenant dataset should be rejected")
+	}
+}
+
+type profileValidationRunRepo struct {
+	created    bool
+	createdRun *domain.EvalRun
+}
+
+func (r *profileValidationRunRepo) Create(_ context.Context, run *domain.EvalRun) error {
 	r.created = true
+	r.createdRun = run
 	return nil
 }
 
 func (r *profileValidationRunRepo) GetByRunID(context.Context, string) (*domain.EvalRun, error) {
-	return nil, nil
+	return nil, errors.New("stop background execution in unit test")
 }
 
 func (r *profileValidationRunRepo) ListWithFilter(context.Context, domain.EvalRunFilter) ([]*domain.EvalRun, int64, error) {

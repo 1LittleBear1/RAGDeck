@@ -126,8 +126,11 @@ type (
 	_KBEvalRun struct{}
 	KBEvalRun  struct {
 		ID               uint64                  `json:"id" gorm:"primaryKey;autoIncrement"`
+		TenantID         uint64                  `json:"tenant_id" gorm:"index;not null"`
 		RunID            string                  `json:"run_id" gorm:"size:64;uniqueIndex;not null"`
 		DatasetID        uint64                  `json:"dataset_id" gorm:"index;not null"`
+		DatasetVersion   int                     `json:"dataset_version" gorm:"not null;default:1"`
+		ScheduleID       *uint64                 `json:"schedule_id" gorm:"index"`
 		BaselineProfile  string                  `json:"baseline_profile" gorm:"size:128;not null"`
 		CandidateProfile string                  `json:"candidate_profile" gorm:"size:128;not null"`
 		Profiles         EvalStrategyProfileList `json:"profiles,omitempty" gorm:"type:text"`

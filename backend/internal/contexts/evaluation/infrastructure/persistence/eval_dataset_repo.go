@@ -76,8 +76,9 @@ func (r *evalDatasetRepo) UpdateMetadata(ctx context.Context, id uint64, metadat
 func (r *evalDatasetRepo) MarkValidated(ctx context.Context, id uint64, status string, caseCount int) error {
 	return model.GetDB().Model(&EvalDatasetPO{}).Where("id = ?", id).
 		Updates(map[string]interface{}{
-			"status":     status,
-			"case_count": caseCount,
+			"status":            status,
+			"case_count":        caseCount,
+			"last_validated_at": gorm.Expr("CURRENT_TIMESTAMP"),
 		}).Error
 }
 
@@ -87,6 +88,9 @@ func (r *evalDatasetRepo) UpdateCaseCount(ctx context.Context, id uint64, count 
 }
 
 func applyEvalDatasetFilters(query *gorm.DB, filter domain.EvalDatasetFilter) *gorm.DB {
+	if filter.TenantID != nil {
+		query = query.Where("tenant_id = ?", *filter.TenantID)
+	}
 	if filter.KBID != nil {
 		query = query.Where("kb_id = ?", *filter.KBID)
 	}

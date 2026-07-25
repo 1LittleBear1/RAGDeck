@@ -29,15 +29,20 @@ type KBEvalDatasetListFilter struct {
 type (
 	_KBEvalDataset struct{}
 	KBEvalDataset  struct {
-		ID          uint64              `json:"id" gorm:"primaryKey;autoIncrement"`
-		Name        string              `json:"name" gorm:"size:255;not null;index"`
-		Description string              `json:"description" gorm:"size:1000"`
-		KbID        *uint64             `json:"kb_id" gorm:"index"`
-		CaseCount   int                 `json:"case_count" gorm:"default:0"`
-		Status      KBEvalDatasetStatus `json:"status" gorm:"size:20;not null;default:'draft';index"`
-		CreatedBy   uint                `json:"created_by" gorm:"index;not null"`
-		CreatedAt   time.Time           `json:"created_at" gorm:"autoCreateTime:milli"`
-		UpdatedAt   time.Time           `json:"updated_at" gorm:"autoUpdateTime:milli"`
+		ID                  uint64              `json:"id" gorm:"primaryKey;autoIncrement"`
+		TenantID            uint64              `json:"tenant_id" gorm:"index;not null"`
+		Version             int                 `json:"version" gorm:"not null;default:1"`
+		ParentID            *uint64             `json:"parent_dataset_id" gorm:"index"`
+		Name                string              `json:"name" gorm:"size:255;not null;index"`
+		Description         string              `json:"description" gorm:"size:1000"`
+		CoverageDescription string              `json:"coverage_description" gorm:"size:2000"`
+		KbID                *uint64             `json:"kb_id" gorm:"index"`
+		CaseCount           int                 `json:"case_count" gorm:"default:0"`
+		Status              KBEvalDatasetStatus `json:"status" gorm:"size:20;not null;default:'draft';index"`
+		CreatedBy           uint                `json:"created_by" gorm:"index;not null"`
+		LastValidatedAt     *time.Time          `json:"last_validated_at"`
+		CreatedAt           time.Time           `json:"created_at" gorm:"autoCreateTime:milli"`
+		UpdatedAt           time.Time           `json:"updated_at" gorm:"autoUpdateTime:milli"`
 	}
 )
 

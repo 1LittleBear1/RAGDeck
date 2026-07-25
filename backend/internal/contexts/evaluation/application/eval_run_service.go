@@ -14,6 +14,7 @@ import (
 
 // CreateRunRequest 创建评估运行的 application 层请求。
 type CreateRunRequest struct {
+	TenantID         uint64
 	DatasetID        uint64
 	BaselineProfile  string
 	CandidateProfile string
@@ -75,6 +76,9 @@ func (s *EvalRunService) CreateAndExecuteRun(ctx context.Context, req CreateRunR
 	if dataset.Status != domain.EvalDatasetStatusReady {
 		return nil, myerrors.NewInvalidParamError("only ready datasets can start evaluation runs")
 	}
+	if req.TenantID > 0 && dataset.TenantID != req.TenantID {
+		return nil, myerrors.NewNotFoundError("evaluation dataset")
+	}
 
 	cases, err := s.caseRepo.ListAllByDatasetID(ctx, req.DatasetID)
 	if err != nil {
@@ -99,8 +103,10 @@ func (s *EvalRunService) CreateAndExecuteRun(ctx context.Context, req CreateRunR
 	}
 
 	run := &domain.EvalRun{
+		TenantID:         dataset.TenantID,
 		RunID:            uuid.NewString(),
 		DatasetID:        req.DatasetID,
+		DatasetVersion:   dataset.Version,
 		BaselineProfile:  baselineProfile,
 		CandidateProfile: candidateProfile,
 		Profiles:         profiles,
@@ -160,6 +166,7 @@ func (s *EvalRunService) ExecuteRun(ctx context.Context, runID string) {
 		return
 	}
 	report.RunID = run.RunID
+	report.DatasetVersion = fmt.Sprintf("v%d", run.DatasetVersion)
 
 	reportPath, err := s.reportStore.Save(ctx, runID, report)
 	if err != nil {

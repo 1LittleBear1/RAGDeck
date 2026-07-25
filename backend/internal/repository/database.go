@@ -74,8 +74,43 @@ func MigrateRAGDatabase(db *gorm.DB) error {
 		&model.KBReleaseRequest{},
 		&model.KBReleaseOperation{},
 		&model.KBReleaseObservation{},
+		&evalScheduleMigration{},
+		&evalQualityAlertMigration{},
 	)
 }
+
+type evalScheduleMigration struct {
+	ID              uint64     `gorm:"primaryKey;autoIncrement"`
+	TenantID        uint64     `gorm:"index;not null"`
+	DatasetID       uint64     `gorm:"index;not null"`
+	Status          string     `gorm:"size:20;index;not null"`
+	IntervalSeconds int        `gorm:"not null"`
+	MaxRetries      int        `gorm:"not null;default:3"`
+	RetryCount      int        `gorm:"not null;default:0"`
+	NextRunAt       time.Time  `gorm:"index;not null"`
+	LeaseOwner      string     `gorm:"size:128"`
+	LeaseUntil      *time.Time `gorm:"index"`
+	LastRunID       string     `gorm:"size:64"`
+	LastError       string     `gorm:"size:2000"`
+	CreatedAt       time.Time  `gorm:"autoCreateTime:milli"`
+	UpdatedAt       time.Time  `gorm:"autoUpdateTime:milli"`
+}
+
+func (evalScheduleMigration) TableName() string { return "kb_eval_schedule" }
+
+type evalQualityAlertMigration struct {
+	ID        uint64    `gorm:"primaryKey;autoIncrement"`
+	TenantID  uint64    `gorm:"index;not null"`
+	DedupeKey string    `gorm:"size:255;uniqueIndex;not null"`
+	RunID     string    `gorm:"size:64;index;not null"`
+	Severity  string    `gorm:"size:20;not null"`
+	Status    string    `gorm:"size:20;index;not null"`
+	Summary   string    `gorm:"size:2000"`
+	CreatedAt time.Time `gorm:"autoCreateTime:milli"`
+	UpdatedAt time.Time `gorm:"autoUpdateTime:milli"`
+}
+
+func (evalQualityAlertMigration) TableName() string { return "kb_eval_quality_alert" }
 
 // GetDB returns the shared database instance.
 func GetDB() *gorm.DB {
