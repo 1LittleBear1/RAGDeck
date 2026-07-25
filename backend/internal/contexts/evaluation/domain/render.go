@@ -10,6 +10,7 @@ import (
 func RenderMarkdownReport(report *Report) string {
 	var buf bytes.Buffer
 	buf.WriteString("# L7 Retrieval Regression Report\n\n")
+	buf.WriteString(fmt.Sprintf("- Run ID: `%s`\n", report.RunID))
 	buf.WriteString(fmt.Sprintf("- Generated At: `%s`\n", report.GeneratedAt.Format("2006-01-02 15:04:05")))
 	buf.WriteString(fmt.Sprintf("- Dataset Size: `%d`\n", report.DatasetSize))
 	if strings.TrimSpace(report.DatasetVersion) != "" {

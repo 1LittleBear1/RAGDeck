@@ -385,7 +385,10 @@ export interface EvalGateResult {
 }
 
 export interface EvalReport {
+  run_id: string;
   dataset_size: number;
+  dataset_version?: string;
+  profile_version?: string;
   generated_at: string;
   results: EvalStrategyResult[];
   contribution: EvalStrategyDelta[];

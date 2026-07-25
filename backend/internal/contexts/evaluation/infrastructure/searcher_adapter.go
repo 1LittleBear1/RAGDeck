@@ -33,7 +33,7 @@ func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExe
 	cfg := &config.Global
 	runner := &domain.Runner{
 		Factory: func(profile domain.StrategyProfile) (domain.Searcher, error) {
-			return NewRetrievalSearcher(cfg, manager, profile, cfg.Milvus.CollectionName)
+			return newRetrievalSearcher(cfg, manager, profile, cfg.Milvus.CollectionName, spec.RunID)
 		},
 	}
 	return runner.Run(ctx, dataset, spec.Profiles, spec.GateThresholds, spec.BaselineProfile, spec.CandidateProfile)
@@ -41,6 +41,7 @@ func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExe
 
 type retrievalSearcher struct {
 	profile    domain.StrategyProfile
+	runID      string
 	retriever  *retrieval.RetrieverService
 	hybrid     *retrieval.HybridRetriever
 	collection string
@@ -59,6 +60,10 @@ type resolvedProfileConfig struct {
 
 // NewRetrievalSearcher 根据评测 Profile 创建统一的检索执行器，供管理台与 CLI 共同使用。
 func NewRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string) (domain.Searcher, error) {
+	return newRetrievalSearcher(cfg, manager, profile, collection, "")
+}
+
+func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string, runID string) (domain.Searcher, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("evaluation config is nil")
 	}
@@ -72,6 +77,7 @@ func NewRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, pro
 
 	searcher := &retrievalSearcher{
 		profile:    profile,
+		runID:      runID,
 		retriever:  manager.GetRetrieverService(),
 		collection: collection,
 		timeout:    time.Duration(cfg.RAG.Thresholds.RetrieveTimeoutMS) * time.Millisecond,
@@ -231,7 +237,7 @@ func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase)
 		ActiveGlobalKBID: firstKBID(item.KBIDs),
 		OriginalQuery:    item.Query,
 		Expr:             buildKBFilterExpr(item.KBIDs),
-		RequestID:        domain.BuildEvalRequestID(s.profile.Name, item.ID),
+		RequestID:        domain.BuildEvalRequestID(s.runID, s.profile.Name, item.ID),
 	}
 
 	var (

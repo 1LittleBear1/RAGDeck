@@ -370,6 +370,7 @@ type GateResult struct {
 
 // Report 表示一次完整评估运行的报告。
 type Report struct {
+	RunID          string            `json:"run_id"`
 	DatasetSize    int               `json:"dataset_size"`
 	DatasetVersion string            `json:"dataset_version,omitempty"`
 	ProfileVersion string            `json:"profile_version,omitempty"`

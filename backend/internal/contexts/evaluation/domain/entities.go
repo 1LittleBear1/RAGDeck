@@ -128,6 +128,7 @@ type EvalCaseFilter struct {
 
 // RunExecutionSpec 表达执行评估运行所需的策略配置，不依赖 GORM 模型。
 type RunExecutionSpec struct {
+	RunID            string
 	Profiles         []StrategyProfile
 	GateThresholds   GateThresholds
 	BaselineProfile  string
@@ -153,6 +154,7 @@ func (c *EvalCase) ToDatasetCase() DatasetCase {
 // ToExecutionSpec 从 EvalRun 提取执行评估所需的策略配置。
 func (r *EvalRun) ToExecutionSpec() RunExecutionSpec {
 	return RunExecutionSpec{
+		RunID:            r.RunID,
 		Profiles:         r.Profiles,
 		GateThresholds:   r.GateThresholds,
 		BaselineProfile:  r.BaselineProfile,
@@ -161,6 +163,6 @@ func (r *EvalRun) ToExecutionSpec() RunExecutionSpec {
 }
 
 // BuildEvalRequestID 构建评估检索追踪用的 request_id，需与 searcher 适配器保持一致。
-func BuildEvalRequestID(profileName string, caseID string) string {
-	return fmt.Sprintf("eval-%s-%s", profileName, caseID)
+func BuildEvalRequestID(runID string, profileName string, caseID string) string {
+	return fmt.Sprintf("eval-%s-%s-%s", runID, profileName, caseID)
 }

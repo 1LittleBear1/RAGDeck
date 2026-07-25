@@ -159,6 +159,7 @@ func (s *EvalRunService) ExecuteRun(ctx context.Context, runID string) {
 		s.failRun(ctx, runID, err)
 		return
 	}
+	report.RunID = run.RunID
 
 	reportPath, err := s.reportStore.Save(ctx, runID, report)
 	if err != nil {

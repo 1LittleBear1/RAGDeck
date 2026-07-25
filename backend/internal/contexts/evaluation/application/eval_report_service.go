@@ -104,8 +104,8 @@ func (s *EvalReportService) ListFailureCases(ctx context.Context, runID string, 
 		return nil, err
 	}
 
-	baselineTraceMap := s.buildTraceAvailabilityMap(ctx, run.BaselineProfile, baselineResult.Queries)
-	candidateTraceMap := s.buildTraceAvailabilityMap(ctx, run.CandidateProfile, candidateResult.Queries)
+	baselineTraceMap := s.buildTraceAvailabilityMap(ctx, run.RunID, run.BaselineProfile, baselineResult.Queries)
+	candidateTraceMap := s.buildTraceAvailabilityMap(ctx, run.RunID, run.CandidateProfile, candidateResult.Queries)
 
 	failureReasonFilter := strings.TrimSpace(filter.FailureReason)
 	queryTypeFilter := strings.TrimSpace(filter.QueryType)
@@ -166,10 +166,10 @@ func (s *EvalReportService) ListFailureCases(ctx context.Context, runID string, 
 			},
 		}
 		if baselineTraceMap[item.CaseID] {
-			item.BaselineRequestID = domain.BuildEvalRequestID(run.BaselineProfile, item.CaseID)
+			item.BaselineRequestID = domain.BuildEvalRequestID(run.RunID, run.BaselineProfile, item.CaseID)
 		}
 		if candidateTraceMap[item.CaseID] {
-			item.CandidateRequestID = domain.BuildEvalRequestID(run.CandidateProfile, item.CaseID)
+			item.CandidateRequestID = domain.BuildEvalRequestID(run.RunID, run.CandidateProfile, item.CaseID)
 		}
 		items = append(items, item)
 	}
@@ -215,11 +215,11 @@ func (s *EvalReportService) mustSucceededRun(ctx context.Context, runID string) 
 }
 
 // buildTraceAvailabilityMap 构建用例 ID 到检索日志是否存在的映射。
-func (s *EvalReportService) buildTraceAvailabilityMap(ctx context.Context, profileName string, queries []domain.QueryMetrics) map[string]bool {
+func (s *EvalReportService) buildTraceAvailabilityMap(ctx context.Context, runID string, profileName string, queries []domain.QueryMetrics) map[string]bool {
 	requestIDs := make([]string, 0, len(queries))
 	caseToRequestID := make(map[string]string, len(queries))
 	for _, query := range queries {
-		requestID := domain.BuildEvalRequestID(profileName, query.QueryID)
+		requestID := domain.BuildEvalRequestID(runID, profileName, query.QueryID)
 		requestIDs = append(requestIDs, requestID)
 		caseToRequestID[query.QueryID] = requestID
 	}
