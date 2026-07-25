@@ -86,6 +86,7 @@ export const KB_ADMIN_API = {
     `${API_BASE_URL}/admin/kb/eval/runs/${runId}/cases`,
   EXPORT_EVAL_REPORT: (runId: string, format: 'json' | 'markdown') =>
     `${API_BASE_URL}/admin/kb/eval/runs/${runId}/report/export?format=${format}`,
+  LIST_QUALITY_FEEDBACK: `${API_BASE_URL}/admin/kb/quality/feedback`,
 
   LIST_STRATEGY_FLAGS: `${API_BASE_URL}/admin/kb/strategy/flags`,
   UPDATE_STRATEGY_FLAG: (flagKey: string) =>
