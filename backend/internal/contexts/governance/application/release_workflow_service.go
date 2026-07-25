@@ -17,6 +17,11 @@ func NewReleaseWorkflowService(repo domain.ReleaseWorkflowRepository) *ReleaseWo
 	return &ReleaseWorkflowService{repo: repo}
 }
 
+// Get 按租户读取发布申请，避免接口层直接访问持久化实现。
+func (s *ReleaseWorkflowService) Get(ctx context.Context, tenantID, releaseID uint64) (*model.KBReleaseRequest, error) {
+	return s.repo.Get(ctx, tenantID, releaseID)
+}
+
 func (s *ReleaseWorkflowService) Create(ctx context.Context, release *model.KBReleaseRequest) error {
 	if release.TenantID == 0 || release.DatasetID == 0 || strings.TrimSpace(release.DatasetVersion) == "" ||
 		strings.TrimSpace(release.EvalRunID) == "" || strings.TrimSpace(release.BaselineVersion) == "" ||

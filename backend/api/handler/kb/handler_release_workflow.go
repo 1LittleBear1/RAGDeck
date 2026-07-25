@@ -8,12 +8,10 @@ import (
 	"strings"
 
 	"interview-agents/api/response"
-	govapplication "interview-agents/internal/contexts/governance/application"
 	govdomain "interview-agents/internal/contexts/governance/domain"
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
-	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -26,10 +24,6 @@ type releaseRollbackRequest struct {
 	Reason string `json:"reason"`
 }
 
-func releaseWorkflowService() *govapplication.ReleaseWorkflowService {
-	return govapplication.NewReleaseWorkflowService(governanceinfra.NewReleaseWorkflowRepository(repository.GetDB()))
-}
-
 func CreateReleaseRequest(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -40,7 +34,7 @@ func CreateReleaseRequest(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	release.ID, release.TenantID, release.CreatedBy = 0, getCurrentTenantID(c), middleware.GetUserID(c)
-	if err := releaseWorkflowService().Create(ctx, &release); err != nil {
+	if err := governanceinfra.NewReleaseWorkflowService().Create(ctx, &release); err != nil {
 		writeReleaseWorkflowError(ctx, c, err)
 		return
 	}
@@ -56,7 +50,7 @@ func GetReleaseRequest(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	release, err := governanceinfra.NewReleaseWorkflowRepository(repository.GetDB()).Get(ctx, getCurrentTenantID(c), id)
+	release, err := governanceinfra.NewReleaseWorkflowService().Get(ctx, getCurrentTenantID(c), id)
 	if err != nil {
 		writeReleaseWorkflowError(ctx, c, err)
 		return
@@ -77,7 +71,7 @@ func TransitionReleaseRequest(ctx context.Context, c *app.RequestContext) {
 		response.BadRequest(ctx, c, "invalid request")
 		return
 	}
-	release, err := releaseWorkflowService().Advance(ctx, getCurrentTenantID(c), id, strings.TrimSpace(req.Target), req.Reason, middleware.GetUserID(c))
+	release, err := governanceinfra.NewReleaseWorkflowService().Advance(ctx, getCurrentTenantID(c), id, strings.TrimSpace(req.Target), req.Reason, middleware.GetUserID(c))
 	if err != nil {
 		writeReleaseWorkflowError(ctx, c, err)
 		return
@@ -99,7 +93,7 @@ func ObserveReleaseRequest(ctx context.Context, c *app.RequestContext) {
 		response.BadRequest(ctx, c, "invalid request")
 		return
 	}
-	release, err := releaseWorkflowService().Observe(ctx, getCurrentTenantID(c), id, &observation, middleware.GetUserID(c))
+	release, err := governanceinfra.NewReleaseWorkflowService().Observe(ctx, getCurrentTenantID(c), id, &observation, middleware.GetUserID(c))
 	if err != nil {
 		writeReleaseWorkflowError(ctx, c, err)
 		return
@@ -121,7 +115,7 @@ func RollbackReleaseRequest(ctx context.Context, c *app.RequestContext) {
 		response.BadRequest(ctx, c, "reason is required")
 		return
 	}
-	release, err := releaseWorkflowService().Rollback(ctx, getCurrentTenantID(c), id, req.Reason, middleware.GetUserID(c))
+	release, err := governanceinfra.NewReleaseWorkflowService().Rollback(ctx, getCurrentTenantID(c), id, req.Reason, middleware.GetUserID(c))
 	if err != nil {
 		writeReleaseWorkflowError(ctx, c, err)
 		return
