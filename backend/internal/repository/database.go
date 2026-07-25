@@ -71,6 +71,9 @@ func MigrateRAGDatabase(db *gorm.DB) error {
 		&model.KBQualityFeedback{},
 		&model.KBQualityIssue{},
 		&model.KBQualityStatusHistory{},
+		&model.KBReleaseRequest{},
+		&model.KBReleaseOperation{},
+		&model.KBReleaseObservation{},
 	)
 }
 
