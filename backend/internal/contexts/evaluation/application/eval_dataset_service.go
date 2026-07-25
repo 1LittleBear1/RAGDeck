@@ -15,6 +15,7 @@ type CreateDatasetRequest struct {
 	Name                string
 	Description         string
 	CoverageDescription string
+	Purpose             string
 	KBID                uint64
 	CreatedBy           uint
 }
@@ -101,6 +102,7 @@ func (s *EvalDatasetService) CreateDataset(ctx context.Context, req CreateDatase
 		Name:                name,
 		Description:         strings.TrimSpace(req.Description),
 		CoverageDescription: strings.TrimSpace(req.CoverageDescription),
+		Purpose:             normalizeDatasetPurpose(req.Purpose),
 		KbID:                kbID,
 		CaseCount:           0,
 		Status:              domain.EvalDatasetStatusDraft,
@@ -118,7 +120,7 @@ func (s *EvalDatasetService) CloneDataset(ctx context.Context, sourceID uint64, 
 	if err != nil {
 		return nil, err
 	}
-	clone := &domain.EvalDataset{TenantID: source.TenantID, Version: source.Version + 1, ParentID: &source.ID, Name: source.Name, Description: source.Description, CoverageDescription: source.CoverageDescription, KbID: source.KbID, Status: domain.EvalDatasetStatusDraft, CreatedBy: createdBy}
+	clone := &domain.EvalDataset{TenantID: source.TenantID, Version: source.Version + 1, ParentID: &source.ID, Name: source.Name, Description: source.Description, CoverageDescription: source.CoverageDescription, Purpose: source.Purpose, KbID: source.KbID, Status: domain.EvalDatasetStatusDraft, CreatedBy: createdBy}
 	if err := s.datasetRepo.Create(ctx, clone); err != nil {
 		return nil, fmt.Errorf("failed to clone evaluation dataset: %w", err)
 	}
@@ -141,6 +143,13 @@ func (s *EvalDatasetService) CloneDataset(ctx context.Context, sourceID uint64, 
 		return nil, err
 	}
 	return clone, nil
+}
+
+func normalizeDatasetPurpose(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), domain.EvalDatasetPurposeGroundTruth) {
+		return domain.EvalDatasetPurposeGroundTruth
+	}
+	return domain.EvalDatasetPurposeRegression
 }
 
 // GetDataset 根据 ID 获取评估数据集。

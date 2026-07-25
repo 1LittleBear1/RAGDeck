@@ -185,6 +185,7 @@ type EvalDatasetPO struct {
 	Name                string     `json:"name" gorm:"size:255;not null;index"`
 	Description         string     `json:"description" gorm:"size:1000"`
 	CoverageDescription string     `json:"coverage_description" gorm:"size:2000"`
+	Purpose             string     `json:"purpose" gorm:"size:32;not null;default:'regression';index"`
 	KbID                *uint64    `json:"kb_id" gorm:"index"`
 	CaseCount           int        `json:"case_count" gorm:"default:0"`
 	Status              string     `json:"status" gorm:"size:20;not null;default:'draft';index"`
@@ -230,6 +231,26 @@ func (QualityAlertPO) TableName() string { return "kb_eval_quality_alert" }
 func (EvalDatasetPO) TableName() string {
 	return "kb_eval_dataset"
 }
+
+// JudgeResultPO 保存绑定 Judge 与黄金集版本的影子校准事实。
+type JudgeResultPO struct {
+	ID                   uint64    `gorm:"primaryKey;autoIncrement"`
+	TenantID             uint64    `gorm:"not null;uniqueIndex:uk_judge_result_scope,priority:1"`
+	RunID                string    `gorm:"size:64;not null;uniqueIndex:uk_judge_result_scope,priority:2"`
+	CaseID               string    `gorm:"size:128;not null;uniqueIndex:uk_judge_result_scope,priority:3"`
+	JudgeVersion         string    `gorm:"size:128;not null;uniqueIndex:uk_judge_result_scope,priority:4"`
+	GoldenDatasetID      uint64    `gorm:"not null;index"`
+	GoldenDatasetVersion int       `gorm:"not null"`
+	Score                float64   `gorm:"not null"`
+	Reason               string    `gorm:"size:2000"`
+	Status               string    `gorm:"size:24;not null;index"`
+	FallbackMetrics      string    `gorm:"type:text"`
+	ManualReviewRequired bool      `gorm:"not null"`
+	ErrorMessage         string    `gorm:"size:1000"`
+	CreatedAt            time.Time `gorm:"autoCreateTime:milli"`
+}
+
+func (JudgeResultPO) TableName() string { return "kb_eval_judge_result" }
 
 // EvalCasePO 评估用例的 GORM 持久化对象。
 type EvalCasePO struct {

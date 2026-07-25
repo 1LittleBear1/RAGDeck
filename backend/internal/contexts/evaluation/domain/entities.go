@@ -70,6 +70,7 @@ type EvalDataset struct {
 	Name                string     `json:"name"`
 	Description         string     `json:"description"`
 	CoverageDescription string     `json:"coverage_description"`
+	Purpose             string     `json:"purpose"`
 	KbID                *uint64    `json:"kb_id"`
 	CaseCount           int        `json:"case_count"`
 	Status              string     `json:"status"`
@@ -78,6 +79,11 @@ type EvalDataset struct {
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`
 }
+
+const (
+	EvalDatasetPurposeRegression  = "regression"
+	EvalDatasetPurposeGroundTruth = "ground_truth"
+)
 
 // EvalDatasetMetadata 表达数据集可编辑元信息，不包含 GORM 更新字段。
 type EvalDatasetMetadata struct {

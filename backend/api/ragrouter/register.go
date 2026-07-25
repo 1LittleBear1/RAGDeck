@@ -136,6 +136,8 @@ func registerKBGroup(group *route.RouterGroup, adminOnly bool) {
 		group.POST("/eval/datasets/:dataset_id/validate", kb.ValidateEvalDataset)
 		group.GET("/eval/runs", kb.ListEvalRuns)
 		group.POST("/eval/runs", kb.CreateEvalRun)
+		group.POST("/eval/judge/calibrations", kb.CalibrateShadowJudge)
+		group.GET("/eval/judge/results/:result_id", kb.GetShadowJudgeResult)
 		group.GET("/eval/runs/:run_id", kb.GetEvalRun)
 		group.GET("/eval/runs/:run_id/report", kb.GetEvalReport)
 		group.GET("/eval/runs/:run_id/cases", kb.ListEvalFailureCases)

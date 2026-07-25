@@ -31,6 +31,7 @@ type createEvalDatasetRequest struct {
 	Name                string `json:"name" vd:"len($)>0"`
 	Description         string `json:"description"`
 	CoverageDescription string `json:"coverage_description"`
+	Purpose             string `json:"purpose"`
 	KBID                uint64 `json:"kb_id"`
 }
 
@@ -133,6 +134,7 @@ func CreateEvalDataset(ctx context.Context, c *app.RequestContext) {
 		Name:                req.Name,
 		Description:         req.Description,
 		CoverageDescription: req.CoverageDescription,
+		Purpose:             req.Purpose,
 		KBID:                req.KBID,
 		CreatedBy:           middleware.GetUserID(c),
 	})
