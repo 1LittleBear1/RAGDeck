@@ -3684,6 +3684,9 @@ func RollbackRelease(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
 	}
+	// 旧端点仅为兼容历史调用；新发布必须使用带 release_id 的受控工作流。
+	c.Header("Deprecation", "true")
+	c.Header("Link", "</api/admin/kb/releases/{release_id}/rollback>; rel=successor-version")
 
 	userID := middleware.GetUserID(c)
 	reason := firstNonEmptyString(strings.TrimSpace(string(c.Query("reason"))), strings.TrimSpace(c.PostForm("reason")), "manual_rollback")
@@ -3697,6 +3700,9 @@ func ActivateRelease(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
 	}
+	// 旧端点无法携带离线证据，显式标记弃用，避免被误认为新的发布状态源。
+	c.Header("Deprecation", "true")
+	c.Header("Link", "</api/admin/kb/releases/{release_id}/transitions>; rel=successor-version")
 
 	svc := governanceinfra.NewReleaseGovernanceService()
 	result := svc.ActivateRelease(ctx, config.Global.RAG)

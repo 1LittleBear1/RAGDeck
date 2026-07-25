@@ -102,6 +102,10 @@ func getHTTPStatusCode(code int) int {
 		return consts.StatusPaymentRequired
 	case 404:
 		return consts.StatusNotFound
+	case 409:
+		return consts.StatusConflict
+	case 422:
+		return consts.StatusUnprocessableEntity
 	case 413:
 		return consts.StatusRequestEntityTooLarge
 	case 429:
