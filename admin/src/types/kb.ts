@@ -300,6 +300,31 @@ export interface EvalAggregateMetrics {
   applicability?: Record<string, EvalMetricApplicability>;
 }
 
+// EvalRunPreset 冻结普通用户创建评测任务时使用的业务预设契约。
+export type EvalRunPreset = 'balanced' | 'quality_first' | 'latency_first';
+
+export interface CreateEvalRunPayload {
+  dataset_id: number;
+  baseline_profile: string;
+  candidate_profile: string;
+  preset?: EvalRunPreset;
+  profiles?: EvalStrategyProfile[];
+  gate_thresholds?: EvalGateThresholds;
+}
+
+export interface CreateEvalCasePayload {
+  case_key: string;
+  query: string;
+  top_k: number;
+  relevant_ids: string[];
+  citation_targets: CitationTarget[];
+  query_type?: string;
+  tags?: string[];
+  kb_ids?: number[];
+  collection?: string;
+  notes?: string;
+}
+
 export interface EvalMetricApplicability {
   applicable_count: number;
   total_count: number;
