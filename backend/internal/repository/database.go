@@ -68,6 +68,9 @@ func MigrateRAGDatabase(db *gorm.DB) error {
 		&model.KBEvalDataset{},
 		&model.KBEvalCase{},
 		&model.KBEvalRun{},
+		&model.KBQualityFeedback{},
+		&model.KBQualityIssue{},
+		&model.KBQualityStatusHistory{},
 	)
 }
 
