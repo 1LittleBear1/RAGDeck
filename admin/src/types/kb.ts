@@ -292,9 +292,17 @@ export interface EvalAggregateMetrics {
   mrr: number;
   ndcg: number;
   citation_accuracy: number;
+  citation_precision?: number;
+  citation_recall?: number;
   p50_latency_ms: number;
   p95_latency_ms: number;
   avg_latency_ms: number;
+  applicability?: Record<string, EvalMetricApplicability>;
+}
+
+export interface EvalMetricApplicability {
+  applicable_count: number;
+  total_count: number;
 }
 
 export interface EvalQueryMetrics {
@@ -308,9 +316,13 @@ export interface EvalQueryMetrics {
   mrr: number;
   ndcg: number;
   citation_accuracy: number;
+  citation_precision?: number;
+  citation_recall?: number;
   result_ids: string[];
   relevant_ids: string[];
   citation_targets?: CitationTarget[];
+  retrieval_metrics_applicable?: boolean;
+  citation_metrics_applicable?: boolean;
 }
 
 export interface EvalStrategyResult {
@@ -326,6 +338,8 @@ export interface EvalStrategyDelta {
   mrr_delta: number;
   ndcg_delta: number;
   citation_accuracy_delta: number;
+  citation_precision_delta?: number;
+  citation_recall_delta?: number;
   p95_latency_delta_ms: number;
 }
 
@@ -338,6 +352,7 @@ export interface EvalComparisonSummary {
   citation_accuracy_delta: number;
   p95_latency_delta_ms: number;
   p95_latency_delta_ratio: number;
+  applicability?: Record<string, EvalMetricApplicability>;
 }
 
 export interface EvalGateThresholds {
@@ -345,6 +360,8 @@ export interface EvalGateThresholds {
   min_mrr_delta?: number;
   min_ndcg_delta?: number;
   min_citation_accuracy_delta?: number;
+  min_citation_precision_delta?: number;
+  min_citation_recall_delta?: number;
   max_p95_latency_regression_ms?: number;
   max_p95_latency_regression_ratio?: number;
 }
@@ -354,6 +371,10 @@ export interface EvalGateCheck {
   actual: number;
   expected: number;
   passed: boolean;
+  status?: 'passed' | 'failed' | 'skipped';
+  direction?: 'higher_is_better' | 'lower_is_better';
+  applicable_count?: number;
+  total_count?: number;
   message: string;
 }
 

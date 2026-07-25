@@ -193,44 +193,53 @@ type QueryMetrics struct {
 	ResultIDs                   []string         `json:"result_ids"`
 	RelevantIDs                 []string         `json:"relevant_ids"`
 	CitationTargets             []CitationTarget `json:"citation_targets,omitempty"`
+	RetrievalMetricsApplicable  bool             `json:"retrieval_metrics_applicable"`
+	CitationMetricsApplicable   bool             `json:"citation_metrics_applicable"`
+}
+
+// MetricApplicability 表示聚合指标的适用样本范围。
+type MetricApplicability struct {
+	ApplicableCount int `json:"applicable_count"`
+	TotalCount      int `json:"total_count"`
 }
 
 // AggregateMetrics 表示一组查询的聚合指标。
 type AggregateMetrics struct {
-	RecallAtK                float64       `json:"recall_at_k"`
-	MRR                      float64       `json:"mrr"`
-	NDCG                     float64       `json:"ndcg"`
-	CitationAccuracy         float64       `json:"citation_accuracy"`
-	CitationPrecision        float64       `json:"citation_precision"`
-	CitationRecall           float64       `json:"citation_recall"`
-	LongDocCompleteness      float64       `json:"long_doc_completeness"`
-	ContextualRecallGain     float64       `json:"contextual_recall_gain"`
-	ChunkPurity              float64       `json:"chunk_purity"`
-	ChunkSelfContainedRate   float64       `json:"chunk_self_contained_rate"`
-	EvidenceRefusalRate      float64       `json:"evidence_refusal_rate"`
-	RefusalFalsePositiveRate float64       `json:"refusal_false_positive_rate"`
-	ParentFillGain           float64       `json:"parent_fill_gain"`
-	RewriteAppliedRate       float64       `json:"rewrite_applied_rate"`
-	ModelRewriteRate         float64       `json:"model_rewrite_rate"`
-	DenseHitRate             float64       `json:"dense_hit_rate"`
-	SparseHitRate            float64       `json:"sparse_hit_rate"`
-	DenseParticipationRate   float64       `json:"dense_participation_rate"`
-	SparseParticipationRate  float64       `json:"sparse_participation_rate"`
-	PrimaryDenseRate         float64       `json:"primary_dense_rate"`
-	PrimarySparseRate        float64       `json:"primary_sparse_rate"`
-	DualRouteRate            float64       `json:"dual_route_rate"`
-	EmptyRate                float64       `json:"empty_rate"`
-	DenseRouteContribution   float64       `json:"dense_route_contribution"`
-	SparseRouteContribution  float64       `json:"sparse_route_contribution"`
-	IngestP95MS              float64       `json:"ingest_p95_ms"`
-	AvgEmbeddingTextLength   float64       `json:"avg_embedding_text_length"`
-	P95EmbeddingTextLength   float64       `json:"p95_embedding_text_length"`
-	AvgChunksPerDocument     float64       `json:"avg_chunks_per_document"`
-	P95ChunksPerDocument     float64       `json:"p95_chunks_per_document"`
-	P50LatencyMS             float64       `json:"p50_latency_ms"`
-	P95LatencyMS             float64       `json:"p95_latency_ms"`
-	AvgLatencyMS             float64       `json:"avg_latency_ms"`
-	TotalLatency             time.Duration `json:"total_latency"`
+	RecallAtK                float64                        `json:"recall_at_k"`
+	MRR                      float64                        `json:"mrr"`
+	NDCG                     float64                        `json:"ndcg"`
+	CitationAccuracy         float64                        `json:"citation_accuracy"`
+	CitationPrecision        float64                        `json:"citation_precision"`
+	CitationRecall           float64                        `json:"citation_recall"`
+	LongDocCompleteness      float64                        `json:"long_doc_completeness"`
+	ContextualRecallGain     float64                        `json:"contextual_recall_gain"`
+	ChunkPurity              float64                        `json:"chunk_purity"`
+	ChunkSelfContainedRate   float64                        `json:"chunk_self_contained_rate"`
+	EvidenceRefusalRate      float64                        `json:"evidence_refusal_rate"`
+	RefusalFalsePositiveRate float64                        `json:"refusal_false_positive_rate"`
+	ParentFillGain           float64                        `json:"parent_fill_gain"`
+	RewriteAppliedRate       float64                        `json:"rewrite_applied_rate"`
+	ModelRewriteRate         float64                        `json:"model_rewrite_rate"`
+	DenseHitRate             float64                        `json:"dense_hit_rate"`
+	SparseHitRate            float64                        `json:"sparse_hit_rate"`
+	DenseParticipationRate   float64                        `json:"dense_participation_rate"`
+	SparseParticipationRate  float64                        `json:"sparse_participation_rate"`
+	PrimaryDenseRate         float64                        `json:"primary_dense_rate"`
+	PrimarySparseRate        float64                        `json:"primary_sparse_rate"`
+	DualRouteRate            float64                        `json:"dual_route_rate"`
+	EmptyRate                float64                        `json:"empty_rate"`
+	DenseRouteContribution   float64                        `json:"dense_route_contribution"`
+	SparseRouteContribution  float64                        `json:"sparse_route_contribution"`
+	IngestP95MS              float64                        `json:"ingest_p95_ms"`
+	AvgEmbeddingTextLength   float64                        `json:"avg_embedding_text_length"`
+	P95EmbeddingTextLength   float64                        `json:"p95_embedding_text_length"`
+	AvgChunksPerDocument     float64                        `json:"avg_chunks_per_document"`
+	P95ChunksPerDocument     float64                        `json:"p95_chunks_per_document"`
+	P50LatencyMS             float64                        `json:"p50_latency_ms"`
+	P95LatencyMS             float64                        `json:"p95_latency_ms"`
+	AvgLatencyMS             float64                        `json:"avg_latency_ms"`
+	TotalLatency             time.Duration                  `json:"total_latency"`
+	Applicability            map[string]MetricApplicability `json:"applicability"`
 }
 
 // StrategyResult 表示单个策略的完整评估结果。
@@ -276,42 +285,43 @@ type StrategyDelta struct {
 
 // ComparisonSummary 表示基线与候选策略的对比汇总。
 type ComparisonSummary struct {
-	Baseline                     string  `json:"baseline"`
-	Candidate                    string  `json:"candidate"`
-	BaselineFusionStrategy       string  `json:"baseline_fusion_strategy,omitempty"`
-	CandidateFusionStrategy      string  `json:"candidate_fusion_strategy,omitempty"`
-	RecallDelta                  float64 `json:"recall_delta"`
-	MRRDelta                     float64 `json:"mrr_delta"`
-	NDCGDelta                    float64 `json:"ndcg_delta"`
-	CitationAccuracyDelta        float64 `json:"citation_accuracy_delta"`
-	CitationPrecisionDelta       float64 `json:"citation_precision_delta"`
-	CitationRecallDelta          float64 `json:"citation_recall_delta"`
-	LongDocCompletenessDelta     float64 `json:"long_doc_completeness_delta"`
-	ContextualRecallGainDelta    float64 `json:"contextual_recall_gain_delta"`
-	ChunkPurityDelta             float64 `json:"chunk_purity_delta"`
-	ChunkSelfContainedDelta      float64 `json:"chunk_self_contained_rate_delta"`
-	ParentFillGainDelta          float64 `json:"parent_fill_gain_delta"`
-	EvidenceRefusalRateDelta     float64 `json:"evidence_refusal_rate_delta"`
-	RefusalFalsePositiveRate     float64 `json:"refusal_false_positive_rate"`
-	RewriteGainDelta             float64 `json:"rewrite_gain_delta"`
-	DenseRouteContributionDelta  float64 `json:"dense_route_contribution_delta"`
-	SparseRouteContributionDelta float64 `json:"sparse_route_contribution_delta"`
-	DenseHitRateDelta            float64 `json:"dense_hit_rate_delta"`
-	SparseHitRateDelta           float64 `json:"sparse_hit_rate_delta"`
-	DenseParticipationRateDelta  float64 `json:"dense_participation_rate_delta"`
-	SparseParticipationRateDelta float64 `json:"sparse_participation_rate_delta"`
-	PrimaryDenseRateDelta        float64 `json:"primary_dense_rate_delta"`
-	PrimarySparseRateDelta       float64 `json:"primary_sparse_rate_delta"`
-	EmptyRateDelta               float64 `json:"empty_rate_delta"`
-	IngestP95DeltaMS             float64 `json:"ingest_p95_delta_ms"`
-	IngestP95DeltaRatio          float64 `json:"ingest_p95_delta_ratio"`
-	AvgEmbeddingLengthDelta      float64 `json:"avg_embedding_text_length_delta"`
-	P95EmbeddingLengthDelta      float64 `json:"p95_embedding_text_length_delta"`
-	AvgChunksPerDocDelta         float64 `json:"avg_chunks_per_document_delta"`
-	P95ChunksPerDocDelta         float64 `json:"p95_chunks_per_document_delta"`
-	P95LatencyDeltaMS            float64 `json:"p95_latency_delta_ms"`
-	P95LatencyDeltaRatio         float64 `json:"p95_latency_delta_ratio"`
-	CandidateModelRewrite        bool    `json:"candidate_model_rewrite"`
+	Baseline                     string                         `json:"baseline"`
+	Candidate                    string                         `json:"candidate"`
+	BaselineFusionStrategy       string                         `json:"baseline_fusion_strategy,omitempty"`
+	CandidateFusionStrategy      string                         `json:"candidate_fusion_strategy,omitempty"`
+	RecallDelta                  float64                        `json:"recall_delta"`
+	MRRDelta                     float64                        `json:"mrr_delta"`
+	NDCGDelta                    float64                        `json:"ndcg_delta"`
+	CitationAccuracyDelta        float64                        `json:"citation_accuracy_delta"`
+	CitationPrecisionDelta       float64                        `json:"citation_precision_delta"`
+	CitationRecallDelta          float64                        `json:"citation_recall_delta"`
+	LongDocCompletenessDelta     float64                        `json:"long_doc_completeness_delta"`
+	ContextualRecallGainDelta    float64                        `json:"contextual_recall_gain_delta"`
+	ChunkPurityDelta             float64                        `json:"chunk_purity_delta"`
+	ChunkSelfContainedDelta      float64                        `json:"chunk_self_contained_rate_delta"`
+	ParentFillGainDelta          float64                        `json:"parent_fill_gain_delta"`
+	EvidenceRefusalRateDelta     float64                        `json:"evidence_refusal_rate_delta"`
+	RefusalFalsePositiveRate     float64                        `json:"refusal_false_positive_rate"`
+	RewriteGainDelta             float64                        `json:"rewrite_gain_delta"`
+	DenseRouteContributionDelta  float64                        `json:"dense_route_contribution_delta"`
+	SparseRouteContributionDelta float64                        `json:"sparse_route_contribution_delta"`
+	DenseHitRateDelta            float64                        `json:"dense_hit_rate_delta"`
+	SparseHitRateDelta           float64                        `json:"sparse_hit_rate_delta"`
+	DenseParticipationRateDelta  float64                        `json:"dense_participation_rate_delta"`
+	SparseParticipationRateDelta float64                        `json:"sparse_participation_rate_delta"`
+	PrimaryDenseRateDelta        float64                        `json:"primary_dense_rate_delta"`
+	PrimarySparseRateDelta       float64                        `json:"primary_sparse_rate_delta"`
+	EmptyRateDelta               float64                        `json:"empty_rate_delta"`
+	IngestP95DeltaMS             float64                        `json:"ingest_p95_delta_ms"`
+	IngestP95DeltaRatio          float64                        `json:"ingest_p95_delta_ratio"`
+	AvgEmbeddingLengthDelta      float64                        `json:"avg_embedding_text_length_delta"`
+	P95EmbeddingLengthDelta      float64                        `json:"p95_embedding_text_length_delta"`
+	AvgChunksPerDocDelta         float64                        `json:"avg_chunks_per_document_delta"`
+	P95ChunksPerDocDelta         float64                        `json:"p95_chunks_per_document_delta"`
+	P95LatencyDeltaMS            float64                        `json:"p95_latency_delta_ms"`
+	P95LatencyDeltaRatio         float64                        `json:"p95_latency_delta_ratio"`
+	CandidateModelRewrite        bool                           `json:"candidate_model_rewrite"`
+	Applicability                map[string]MetricApplicability `json:"applicability"`
 }
 
 // GateThresholds 定义质量门各项阈值。
@@ -340,11 +350,15 @@ type GateThresholds struct {
 
 // GateCheck 表示质量门单条检查结果。
 type GateCheck struct {
-	Name     string  `json:"name"`
-	Actual   float64 `json:"actual"`
-	Expected float64 `json:"expected"`
-	Passed   bool    `json:"passed"`
-	Message  string  `json:"message"`
+	Name            string  `json:"name"`
+	Actual          float64 `json:"actual"`
+	Expected        float64 `json:"expected"`
+	Passed          bool    `json:"passed"`
+	Status          string  `json:"status"`
+	Direction       string  `json:"direction"`
+	ApplicableCount int     `json:"applicable_count"`
+	TotalCount      int     `json:"total_count"`
+	Message         string  `json:"message"`
 }
 
 // GateResult 表示质量门整体判定结果。

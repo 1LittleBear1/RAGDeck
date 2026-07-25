@@ -193,7 +193,7 @@ export function QualityMonitorPage() {
             </Card>
             <Card>
               <Statistic
-                title="引用准确率变化"
+                title="Citation Target 召回率变化"
                 value={latestReport.comparison.citation_accuracy_delta}
                 precision={4}
                 valueStyle={{ color: metricColor(latestReport.comparison.citation_accuracy_delta) }}
@@ -281,7 +281,7 @@ export function QualityMonitorPage() {
                           <Text>Recall {item.recall_delta.toFixed(4)}</Text>
                           <Text>MRR {item.mrr_delta.toFixed(4)}</Text>
                           <Text>nDCG {item.ndcg_delta.toFixed(4)}</Text>
-                          <Text>引用 {item.citation_accuracy_delta.toFixed(4)}</Text>
+                          <Text>Target 召回 {item.citation_accuracy_delta.toFixed(4)}</Text>
                           <Text>P95 {item.p95_latency_delta_ms.toFixed(0)} ms</Text>
                         </Space>
                       </Space>

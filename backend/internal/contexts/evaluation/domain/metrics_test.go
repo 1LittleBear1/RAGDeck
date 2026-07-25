@@ -202,6 +202,35 @@ func TestAggregateQueryMetricsRouteContribution(t *testing.T) {
 	}
 }
 
+func TestAggregateQueryMetricsUsesOnlyApplicableSamples(t *testing.T) {
+	metrics := []QueryMetrics{
+		{
+			RecallAtK:                  1,
+			MRR:                        1,
+			NDCG:                       1,
+			CitationRecall:             0.5,
+			CitationPrecision:          0.25,
+			RetrievalMetricsApplicable: true,
+			CitationMetricsApplicable:  true,
+		},
+		{
+			RetrievalMetricsApplicable: false,
+			CitationMetricsApplicable:  false,
+		},
+	}
+	aggregate := AggregateQueryMetrics(metrics, nil, 0)
+	if aggregate.RecallAtK != 1 {
+		t.Fatalf("RecallAtK = %.2f, want 1.00", aggregate.RecallAtK)
+	}
+	if aggregate.CitationAccuracy != 0.5 || aggregate.CitationRecall != 0.5 {
+		t.Fatalf("citation compatibility values = %.2f/%.2f, want 0.50/0.50", aggregate.CitationAccuracy, aggregate.CitationRecall)
+	}
+	info := aggregate.Applicability["recall_at_k"]
+	if info.ApplicableCount != 1 || info.TotalCount != 2 {
+		t.Fatalf("recall applicability = %+v, want 1/2", info)
+	}
+}
+
 func TestPercentileLatencyConvertsToMS(t *testing.T) {
 	got := percentileLatency([]time.Duration{2 * time.Millisecond, 4 * time.Millisecond}, 95)
 	if !floatEq(got, 4.0) {

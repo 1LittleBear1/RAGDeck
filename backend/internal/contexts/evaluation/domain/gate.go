@@ -1,6 +1,9 @@
 package domain
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // DefaultGateThresholds 返回默认的质量门阈值。
 func DefaultGateThresholds() GateThresholds {
@@ -30,6 +33,10 @@ func DefaultGateThresholds() GateThresholds {
 
 // EvaluateGate 根据对比汇总与阈值执行质量门判定，返回逐条检查结果。
 func EvaluateGate(comparison ComparisonSummary, thresholds GateThresholds) GateResult {
+	citationRecallThreshold := thresholds.MinCitationRecallDelta
+	if citationRecallThreshold == 0 {
+		citationRecallThreshold = thresholds.MinCitationAccuracyDelta
+	}
 	checks := []GateCheck{
 		{
 			Name:     "recall_at_k_delta",
@@ -53,13 +60,6 @@ func EvaluateGate(comparison ComparisonSummary, thresholds GateThresholds) GateR
 			Message:  "candidate nDCG must not regress below threshold",
 		},
 		{
-			Name:     "citation_accuracy_delta",
-			Actual:   comparison.CitationAccuracyDelta,
-			Expected: thresholds.MinCitationAccuracyDelta,
-			Passed:   comparison.CitationAccuracyDelta >= thresholds.MinCitationAccuracyDelta,
-			Message:  "candidate citation accuracy must not regress below threshold",
-		},
-		{
 			Name:     "citation_precision_delta",
 			Actual:   comparison.CitationPrecisionDelta,
 			Expected: thresholds.MinCitationPrecisionDelta,
@@ -69,9 +69,9 @@ func EvaluateGate(comparison ComparisonSummary, thresholds GateThresholds) GateR
 		{
 			Name:     "citation_recall_delta",
 			Actual:   comparison.CitationRecallDelta,
-			Expected: thresholds.MinCitationRecallDelta,
-			Passed:   comparison.CitationRecallDelta >= thresholds.MinCitationRecallDelta,
-			Message:  "candidate citation recall must not regress below threshold",
+			Expected: citationRecallThreshold,
+			Passed:   comparison.CitationRecallDelta >= citationRecallThreshold,
+			Message:  "candidate citation target recall must not regress below threshold",
 		},
 		{
 			Name:     "contextual_recall_gain_delta",
@@ -197,6 +197,20 @@ func EvaluateGate(comparison ComparisonSummary, thresholds GateThresholds) GateR
 		})
 	}
 
+	if thresholds.MinCitationAccuracyDelta != 0 && thresholds.MinCitationRecallDelta != 0 && thresholds.MinCitationAccuracyDelta != thresholds.MinCitationRecallDelta {
+		checks = append(checks, GateCheck{
+			Name:     "citation_threshold_conflict",
+			Actual:   thresholds.MinCitationAccuracyDelta,
+			Expected: thresholds.MinCitationRecallDelta,
+			Passed:   false,
+			Message:  "citation_accuracy and citation_recall compatibility thresholds conflict",
+		})
+	}
+
+	for i := range checks {
+		normalizeGateCheck(&checks[i], comparison.Applicability)
+	}
+
 	passed := true
 	for _, check := range checks {
 		if !check.Passed {
@@ -208,6 +222,60 @@ func EvaluateGate(comparison ComparisonSummary, thresholds GateThresholds) GateR
 		Passed:     passed,
 		Thresholds: thresholds,
 		Checks:     checks,
+	}
+}
+
+func normalizeGateCheck(check *GateCheck, applicability map[string]MetricApplicability) {
+	check.Direction = "higher_is_better"
+	if strings.HasPrefix(check.Name, "max_") || strings.Contains(check.Name, "latency_regression") || strings.Contains(check.Name, "false_positive") || strings.Contains(check.Name, "length_delta") || strings.Contains(check.Name, "chunks_per_document_delta") {
+		check.Direction = "lower_is_better"
+	}
+	check.Status = "passed"
+	if !check.Passed {
+		check.Status = "failed"
+	}
+
+	metricName := gateApplicabilityMetric(check.Name)
+	if metricName == "" || applicability == nil {
+		return
+	}
+	info, ok := applicability[metricName]
+	if !ok {
+		return
+	}
+	check.ApplicableCount = info.ApplicableCount
+	check.TotalCount = info.TotalCount
+	if info.ApplicableCount > 0 {
+		return
+	}
+
+	if check.Expected != 0 {
+		check.Passed = false
+		check.Status = "failed"
+		check.Message = "required metric has no applicable samples"
+		return
+	}
+	check.Passed = true
+	check.Status = "skipped"
+	check.Message = "metric has no applicable samples"
+}
+
+func gateApplicabilityMetric(checkName string) string {
+	switch checkName {
+	case "recall_at_k_delta":
+		return "recall_at_k"
+	case "mrr_delta":
+		return "mrr"
+	case "ndcg_delta":
+		return "ndcg"
+	case "citation_precision_delta":
+		return "citation_target_precision"
+	case "citation_recall_delta":
+		return "citation_target_recall"
+	case "p95_latency_regression_ratio", "p95_latency_regression_ms":
+		return "p95_latency_ms"
+	default:
+		return ""
 	}
 }
 

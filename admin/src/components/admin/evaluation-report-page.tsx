@@ -156,6 +156,15 @@ function gateColor(passed: boolean): string {
   return passed ? 'success' : 'error';
 }
 
+export function formatGateCheckStatus(check: EvalGateCheck): { color: string; label: string } {
+  if (check.status === 'skipped') {
+    return { color: 'default', label: '不适用' };
+  }
+  return check.passed
+    ? { color: 'success', label: '通过' }
+    : { color: 'error', label: '未通过' };
+}
+
 function failureReasonColor(reason: EvalFailureReason): string {
   switch (reason) {
     case 'gate_failed':
@@ -344,7 +353,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
       },
       {
         key: 'citation',
-        metric: 'Citation Accuracy',
+        metric: 'Citation Target Recall',
         baseline: baselineResult?.metrics.citation_accuracy,
         candidate: candidateResult?.metrics.citation_accuracy,
         delta: report.comparison.citation_accuracy_delta,
@@ -524,7 +533,19 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
         dataIndex: 'passed',
         key: 'passed',
         width: 120,
-        render: (value: boolean) => <Tag color={gateColor(value)}>{formatGateResult(value)}</Tag>,
+        render: (_: boolean, record) => {
+          const status = formatGateCheckStatus(record);
+          return <Tag color={status.color}>{status.label}</Tag>;
+        },
+      },
+      {
+        title: '适用样本',
+        key: 'applicability',
+        width: 110,
+        render: (_, record) =>
+          record.total_count === undefined
+            ? '-'
+            : `${record.applicable_count ?? 0}/${record.total_count}`,
       },
       { title: '说明', dataIndex: 'message', key: 'message', ellipsis: true },
     ],
@@ -721,7 +742,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
               <Statistic title="nDCG 变化" value={report.comparison.ndcg_delta} precision={4} />
             </Card>
             <Card>
-              <Statistic title="引用准确率变化" value={report.comparison.citation_accuracy_delta} precision={4} />
+              <Statistic title="Citation Target 召回率变化" value={report.comparison.citation_accuracy_delta} precision={4} />
             </Card>
             <Card>
               <Statistic title="基线 P50" value={baselineResult?.metrics.p50_latency_ms} precision={0} suffix="ms" />
