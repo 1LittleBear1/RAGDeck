@@ -14,8 +14,9 @@ import (
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/milvus"
-	"interview-agents/internal/milvus/evaluation"
 	"interview-agents/internal/milvus/retrieval"
+	evaluation "interview-agents/internal/contexts/evaluation/domain"
+	evalio "interview-agents/internal/contexts/evaluation/infrastructure"
 )
 
 func main() {
@@ -37,13 +38,13 @@ func main() {
 	exitIfErr(err)
 	defer manager.Close()
 
-	datasetBundle, err := evaluation.LoadDatasetBundle(*datasetPath)
+	datasetBundle, err := evalio.LoadDatasetBundle(*datasetPath)
 	exitIfErr(err)
 
 	profiles := evaluation.DefaultProfiles()
 	profileVersion := "builtin-defaults"
 	if *profilesPath != "" {
-		profileBundle, err := evaluation.LoadProfileBundle(*profilesPath)
+		profileBundle, err := evalio.LoadProfileBundle(*profilesPath)
 		exitIfErr(err)
 		profiles = profileBundle.Profiles
 		profileVersion = profileBundle.ProfileVersion
@@ -51,7 +52,7 @@ func main() {
 
 	thresholds := evaluation.DefaultGateThresholds()
 	if *gatesPath != "" {
-		thresholds, err = evaluation.LoadGateThresholds(*gatesPath)
+		thresholds, err = evalio.LoadGateThresholds(*gatesPath)
 		exitIfErr(err)
 	}
 
@@ -72,8 +73,8 @@ func main() {
 
 	jsonPath := *outputPrefix + ".json"
 	mdPath := *outputPrefix + ".md"
-	exitIfErr(evaluation.SaveReportJSON(jsonPath, report))
-	exitIfErr(evaluation.SaveReportMarkdown(mdPath, report))
+	exitIfErr(evalio.SaveReportJSON(jsonPath, report))
+	exitIfErr(evalio.SaveReportMarkdown(mdPath, report))
 	fmt.Printf("retrieval evaluation report written to %s and %s\n", filepath.Clean(jsonPath), filepath.Clean(mdPath))
 
 	if gateErr := report.Gate.Error(); gateErr != nil {
@@ -164,27 +165,37 @@ func buildSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile ev
 				Version:   firstNonEmpty(profile.CitationCheckVersion, cfg.RAG.Phase3.CitationCheckVersion),
 			},
 		}
-		hybridConfig.RerankerImpl = retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
+
+		fallbackReranker := retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
 			TopK:      candidateTopK,
 			ModelName: retrieval.DefaultRerankModelJaccardV1,
 			Version:   retrieval.DefaultRerankVersion,
 		})
+
 		if profile.EnableAdvancedRerank {
 			timeout := time.Duration(fallbackInt(profile.RerankTimeoutMS, cfg.RAG.Phase2.RerankTimeoutMS)) * time.Millisecond
 			modelName := strings.TrimSpace(profile.RerankModel)
 			if modelName == "" {
 				modelName = cfg.RAG.Phase2.RerankModel
 			}
-			hybridConfig.RerankerImpl = retrieval.NewConfigurableReranker(
+
+			// 20260610 fix: 同步生产环境逻辑，初始化真正的 Cross-Encoder 重排器
+			primary, err := retrieval.NewCrossEncoderReranker(
+				cfg.RAG.Phase2.RerankServerAddress,
 				modelName,
+				candidateTopK,
 				timeout,
-				retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
-					TopK:      candidateTopK,
-					ModelName: modelName,
-					Version:   modelName,
-				}),
-				hybridConfig.RerankerImpl,
+				true,
 			)
+			if err != nil {
+				fmt.Printf("Warning: Failed to initialize Cross-Encoder reranker: %v, using Jaccard instead\n", err)
+				hybridConfig.RerankerImpl = fallbackReranker
+			} else {
+				// 20260611 fix: 直接使用 CrossEncoderReranker，它内部已实现降级，不需要 ConfigurableReranker 包装
+				hybridConfig.RerankerImpl = primary
+			}
+		} else {
+			hybridConfig.RerankerImpl = fallbackReranker
 		}
 		if profile.EnableQueryRewrite {
 			hybridConfig.QueryRewriter = retrieval.NewControlledQueryRewriter(&retrieval.QueryRewriterConfig{

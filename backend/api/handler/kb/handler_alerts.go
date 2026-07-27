@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	govdomain "interview-agents/internal/contexts/governance/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -102,11 +104,11 @@ func ListAlerts(ctx context.Context, c *app.RequestContext) {
 }
 
 func AckAlert(ctx context.Context, c *app.RequestContext) {
-	mutateAlertState(ctx, c, "acknowledged", governance.ActionAlertAck)
+	mutateAlertState(ctx, c, "acknowledged", govdomain.ActionAlertAck)
 }
 
 func ResolveAlert(ctx context.Context, c *app.RequestContext) {
-	mutateAlertState(ctx, c, "resolved", governance.ActionAlertResolve)
+	mutateAlertState(ctx, c, "resolved", govdomain.ActionAlertResolve)
 }
 
 func mutateAlertState(ctx context.Context, c *app.RequestContext, nextStatus string, action string) {
@@ -158,7 +160,10 @@ func deriveGovernanceAlerts() []governanceAlertResponse {
 	alerts := make([]governanceAlertResponse, 0, 8)
 
 	if safeToComputeGovernanceGate() {
-		gate := newGateRecorder().compute(context.Background(), &app.RequestContext{})
+		since := now.Add(-24 * time.Hour)
+		gateSvc := governanceinfra.NewGateService()
+		gateResult, _ := gateSvc.EvaluatePhase4Acceptance(context.Background(), since, now)
+		gate := govinterfaces.ToGateResponse(gateResult)
 		if !gate.CostGuardPassed {
 			alerts = append(alerts, newDerivedAlert("cost-budget", "成本预算超阈值", "cost", "high", now, "cost_per_1k_queries", gate.CostPer1KQueries, 25, "governance_gate", "cost"))
 		}
@@ -170,7 +175,7 @@ func deriveGovernanceAlerts() []governanceAlertResponse {
 		}
 	}
 
-	for _, task := range governance.SnapshotCompensationTasks() {
+	for _, task := range governanceinfra.DefaultCompensationQueue().Snapshot() {
 		createdAt := task.CreatedAt
 		alerts = append(alerts, governanceAlertResponse{
 			ID:           task.ID,

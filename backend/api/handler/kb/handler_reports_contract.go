@@ -8,9 +8,12 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
 	"interview-agents/internal/rag/indexlifecycle"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -30,7 +33,7 @@ type weeklyReportResponse struct {
 	WindowEnd         time.Time                    `json:"window_end"`
 	QualitySummary    metricsOverviewResponse      `json:"quality_summary"`
 	ReleaseSummary    releaseSummaryResponse       `json:"release_summary"`
-	ExperimentSummary []experiment.Summary         `json:"experiment_summary"`
+	ExperimentSummary []govinterfaces.ExperimentSummaryDTO `json:"experiment_summary"`
 	IndexRegistry     []*model.KBIndexRegistry     `json:"index_registry"`
 	IndexOperations   []*model.KBIndexOperationLog `json:"index_operations"`
 	AuditEvents       []*model.KBAuditEvent        `json:"audit_events"`
@@ -54,7 +57,7 @@ func CreateWeeklyReport(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
 	}
-	report, err := buildWeeklyReport()
+	report, err := buildWeeklyReport(ctx)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, err)
 		return
@@ -133,7 +136,7 @@ func ExportWeeklyReport(ctx context.Context, c *app.RequestContext) {
 	response.NotFound(ctx, c, "weekly report not found")
 }
 
-func buildWeeklyReport() (weeklyReportResponse, error) {
+func buildWeeklyReport(ctx context.Context) (weeklyReportResponse, error) {
 	windowEnd := time.Now().UTC()
 	windowStart := windowEnd.Add(-7 * 24 * time.Hour)
 
@@ -179,13 +182,21 @@ func buildWeeklyReport() (weeklyReportResponse, error) {
 		CostOverview:                 buildCostOverviewSeries(costTraces, alignTimeBucket(windowStart, 6*time.Hour), 6*time.Hour, 28),
 	}
 
-	experimentLogs := make([]experiment.RetrieveLogLike, 0, len(retrieveLogs))
+	experimentLogs := make([]govapplication.RetrieveLogLike, 0, len(retrieveLogs))
 	for _, item := range retrieveLogs {
 		if item != nil {
 			experimentLogs = append(experimentLogs, retrieveLogAdapter{item})
 		}
 	}
-	experimentSummary := experiment.BuildSummary(experimentLogs)
+	expSvc := governanceinfra.NewExperimentGovernanceService(&config.Global)
+	expSummaries, err := expSvc.BuildSummary(ctx, experimentLogs)
+	if err != nil {
+		return weeklyReportResponse{}, myerrors.NewDBError("failed to build experiment summaries", err)
+	}
+	experimentSummary := make([]govinterfaces.ExperimentSummaryDTO, 0, len(expSummaries))
+	for _, s := range expSummaries {
+		experimentSummary = append(experimentSummary, govinterfaces.ToExperimentSummaryDTO(s))
+	}
 	releaseSummary := buildReleaseSummary(7*24*60, windowStart, retrieveLogs)
 
 	risks := append([]string(nil), releaseSummary.Risks...)

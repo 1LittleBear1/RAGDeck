@@ -8,10 +8,12 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	govdomain "interview-agents/internal/contexts/governance/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
 	"interview-agents/internal/rag/indexlifecycle"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -251,7 +253,7 @@ func RebuildVectorCollection(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-vector-rebuild-" + targetVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionCollectionRebuild,
+		Action:       govdomain.ActionCollectionRebuild,
 		ResourceType: "collection",
 		ResourceID:   collectionName,
 		AfterData:    targetVersion,
@@ -293,7 +295,8 @@ func SwitchVectorCollection(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	result, err := indexlifecycle.SwitchActive(ctx, &config.Global, record.IndexVersion, middleware.GetUserID(c), reason)
+	switchSvc := governanceinfra.NewIndexSwitchGovernanceService(&config.Global)
+	switchResult, err := switchSvc.SwitchActive(ctx, record.IndexVersion, middleware.GetUserID(c), reason)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -302,15 +305,15 @@ func SwitchVectorCollection(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-vector-switch-" + record.IndexVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionCollectionSwitch,
+		Action:       govdomain.ActionCollectionSwitch,
 		ResourceType: "collection",
 		ResourceID:   record.CollectionName,
-		BeforeData:   result.PreviousIndexVersion,
-		AfterData:    result.ActiveIndexVersion,
+		BeforeData:   switchResult.PreviousIndexVersion,
+		AfterData:    switchResult.ActiveIndexVersion,
 		Result:       "switched",
 		Reason:       reason,
 	})
-	response.Success(ctx, c, result)
+	response.Success(ctx, c, govinterfaces.ToIndexSwitchResultDTO(switchResult))
 }
 
 func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
@@ -335,7 +338,8 @@ func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	result, err := indexlifecycle.RollbackActive(ctx, &config.Global, middleware.GetUserID(c), reason)
+	switchSvc := governanceinfra.NewIndexSwitchGovernanceService(&config.Global)
+	rollbackResult, err := switchSvc.RollbackActive(ctx, middleware.GetUserID(c), reason)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -344,15 +348,15 @@ func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-vector-rollback-" + record.IndexVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionCollectionRollback,
+		Action:       govdomain.ActionCollectionRollback,
 		ResourceType: "collection",
 		ResourceID:   record.CollectionName,
-		BeforeData:   result.PreviousIndexVersion,
-		AfterData:    result.ActiveIndexVersion,
+		BeforeData:   rollbackResult.PreviousIndexVersion,
+		AfterData:    rollbackResult.ActiveIndexVersion,
 		Result:       "rolled_back",
 		Reason:       reason,
 	})
-	response.Success(ctx, c, result)
+	response.Success(ctx, c, govinterfaces.ToIndexSwitchResultDTO(rollbackResult))
 }
 
 func ListVectorOperations(ctx context.Context, c *app.RequestContext) {

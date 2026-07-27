@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
+	"interview-agents/internal/contexts/document/application"
+	"interview-agents/internal/contexts/document/domain"
+	"interview-agents/internal/contexts/document/infrastructure"
 	"interview-agents/internal/documentparser"
 	"interview-agents/internal/documentparser/canonical"
 	"interview-agents/internal/milvus"
@@ -86,7 +89,7 @@ func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
 		log.Printf("[KB Ingest] failed to update document status to processing: document_id=%d err=%v", payload.DocumentID, updateErr)
 	}
 
-	totalChunks, ingestStats, ingestErr := ingestKnowledgeDocument(ctx, payload)
+	totalChunks, ingestStats, ingestErr := ingestKnowledgeDocumentViaService(ctx, payload)
 	if ingestErr != nil {
 		handleKnowledgeIngestFailure(payload, ingestErr, start)
 		return nil
@@ -245,6 +248,50 @@ func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload
 	}
 
 	return totalChunks, ingestStats, nil
+}
+
+// ingestKnowledgeDocumentViaService 通过 DDD application 层 IngestDocumentService 执行入库编排。
+// 行为与旧路径 ingestKnowledgeDocument 一致，但委托给 application.IngestDocumentService。
+// 旧函数 ingestKnowledgeDocument 保留为兼容层，不删除。
+func ingestKnowledgeDocumentViaService(ctx context.Context, payload KnowledgeIngestPayload) (int, knowledgeIngestStats, error) {
+	ctxOptions := domain.ContextOptions{
+		Enabled:               config.Global.DocumentSplitter.ContextualEmbeddingEnabled,
+		Strategy:              config.Global.DocumentSplitter.ContextualEmbeddingStrategy,
+		MaxPrefixChars:        config.Global.DocumentSplitter.ContextualEmbeddingMaxPrefixChars,
+		MaxContentChars:       config.Global.DocumentSplitter.ContextualEmbeddingMaxContentChars,
+		SaveContentForDebug:   config.Global.DocumentSplitter.SaveEmbeddingContentForDebug,
+		StoredContentMaxChars: config.Global.DocumentSplitter.EmbeddingContentMaxLength,
+	}
+
+	service, err := infrastructure.NewIngestServiceFromGlobals(ctxOptions)
+	if err != nil {
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorTypeMilvus, "failed to initialize ingest service", err)
+	}
+
+	result, err := service.Ingest(ctx, domain.IngestCommand{
+		UserID:          payload.UserID,
+		OperatorAdminID: payload.OperatorAdminID,
+		KBID:            payload.KBID,
+		DocumentID:      payload.DocumentID,
+		JobID:           payload.JobID,
+		FilePath:        payload.FilePath,
+		FileType:        payload.FileType,
+		Collection:      payload.Collection,
+	})
+	if err != nil {
+		errorCode := application.ClassifyError(err)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorType(errorCode), err.Error(), nil)
+	}
+
+	stats := knowledgeIngestStats{
+		AvgChunkChars:               result.Stats.AvgChunkChars,
+		P95ChunkChars:               result.Stats.P95ChunkChars,
+		AvgEmbeddingChars:           result.Stats.AvgEmbeddingChars,
+		SemanticResplitCount:        result.Stats.SemanticResplitCount,
+		MarkdownStructureChunkCount: result.Stats.MarkdownStructureChunkCount,
+	}
+
+	return result.TotalChunks, stats, nil
 }
 
 type knowledgeDocumentSplitter interface {

@@ -1,5 +1,12 @@
 package model
 
+// 保留说明（第三轮 Wave 1 归属处置）：
+// KBEvalCase 及其 DAO 仍被 api/handler/kb 多个 handler 与 internal/repository/database.go
+// 直接引用，作为 GORM 持久化模型承担 kb_eval_case 表的读写。
+// evaluation 上下文已在其 infrastructure/persistence 中定义 EvalCasePO 映射同一张表，
+// 后续若将 handler 切换到 evaluation 上下文的 PO 类型，可再删除本文件。
+// 第三轮 Wave 1 范围为"休眠代码删除"，本文件仍被活跃引用，故明确保留。
+
 import (
 	"database/sql/driver"
 	"encoding/json"
@@ -7,10 +14,15 @@ import (
 	"strings"
 	"time"
 
-	"interview-agents/internal/milvus/evaluation"
-
 	"gorm.io/gorm"
 )
+
+// CitationTarget 表示评估用例期望命中的引用目标，与 evaluation.CitationTarget 保持序列化兼容。
+type CitationTarget struct {
+	DocumentID uint64 `json:"document_id,omitempty"`
+	ChunkID    string `json:"chunk_id,omitempty"`
+	FileName   string `json:"file_name,omitempty"`
+}
 
 type KBEvalCaseValidationStatus string
 
@@ -24,7 +36,7 @@ var KBEvalCaseDao _KBEvalCase
 
 type StringList []string
 type Uint64List []uint64
-type CitationTargetList []evaluation.CitationTarget
+type CitationTargetList []CitationTarget
 
 type KBEvalCaseListFilter struct {
 	DatasetID        uint64
@@ -213,22 +225,6 @@ func (d *_KBEvalCase) UpdateValidation(datasetID uint64, caseID uint64, status K
 		}).Error
 }
 
-func (d *_KBEvalCase) ToDatasetCase(evalCase *KBEvalCase) evaluation.DatasetCase {
-	normalizeEvalCase(evalCase)
-	return evaluation.DatasetCase{
-		ID:              evalCase.CaseKey,
-		Query:           evalCase.Query,
-		TopK:            evalCase.TopK,
-		RelevantIDs:     []string(evalCase.RelevantIDs),
-		CitationTargets: []evaluation.CitationTarget(evalCase.CitationTargets),
-		QueryType:       evalCase.QueryType,
-		Tags:            []string(evalCase.Tags),
-		KBIDs:           []uint64(evalCase.KBIDs),
-		Collection:      evalCase.Collection,
-		Notes:           evalCase.Notes,
-	}
-}
-
 func (s StringList) Value() (driver.Value, error) {
 	return marshalJSONValue([]string(s))
 }
@@ -278,11 +274,11 @@ func (u Uint64List) Contains(target uint64) bool {
 }
 
 func (c CitationTargetList) Value() (driver.Value, error) {
-	return marshalJSONValue([]evaluation.CitationTarget(c))
+	return marshalJSONValue([]CitationTarget(c))
 }
 
 func (c *CitationTargetList) Scan(value interface{}) error {
-	var items []evaluation.CitationTarget
+	var items []CitationTarget
 	if err := scanJSONValue(value, &items); err != nil {
 		return err
 	}

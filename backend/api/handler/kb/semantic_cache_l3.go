@@ -10,9 +10,8 @@ import (
 
 	semanticcache "interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
-	"interview-agents/internal/milvus/retrieval"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
 )
 
 const semanticCacheAsyncTimeout = 3 * time.Second
@@ -25,7 +24,7 @@ type semanticCacheBackfillInput struct {
 	KBIDs              []uint64
 	QueryType          string
 	StrategyVersion    string
-	ExperimentDecision experiment.Decision
+	ExperimentDecision retrievalapp.ExperimentDecision
 	DebugRequested     bool
 	RetrieverVersion   string
 	Response           retrieveResponse
@@ -48,7 +47,7 @@ func shouldSemanticCacheBackfill(input semanticCacheBackfillInput) string {
 	if reason != "" {
 		return reason
 	}
-	if input.Response.Refusal != nil || strings.EqualFold(strings.TrimSpace(input.Response.EvidenceGateResult), retrieval.EvidenceGateResultRefused) {
+	if input.Response.Refusal != nil || strings.EqualFold(strings.TrimSpace(input.Response.EvidenceGateResult), retrievalapp.EvidenceGateResultRefused) {
 		// 被 Evidence Gate 拒绝的结果不应该进入缓存，
 		// 否则以后相似 query 会一直复用这次拒答。
 		return "evidence_refusal"

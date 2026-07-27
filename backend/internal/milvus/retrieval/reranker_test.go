@@ -179,6 +179,46 @@ func TestConfigurableRerankerFallsBackOnPrimaryError(t *testing.T) {
 	}
 }
 
+func TestCrossEncoderRerankerReportsActualModelForEmptyInput(t *testing.T) {
+	reranker := &CrossEncoderReranker{
+		modelName: DefaultRerankModelJaccardV1,
+		enabled:   true,
+		fallback:  NewJaccardReranker(nil),
+	}
+
+	result, err := reranker.Rerank(context.Background(), "query", nil)
+	if err != nil {
+		t.Fatalf("rerank returned error: %v", err)
+	}
+	if result.Model != DefaultRerankModelCrossEncoderV1 {
+		t.Fatalf("expected actual model %q, got %q", DefaultRerankModelCrossEncoderV1, result.Model)
+	}
+	if result.Version != DefaultRerankVersionCrossEncoderV1 {
+		t.Fatalf("expected actual version %q, got %q", DefaultRerankVersionCrossEncoderV1, result.Version)
+	}
+}
+
+func TestCrossEncoderRerankerUsesJaccardModelWhenDisabled(t *testing.T) {
+	reranker := &CrossEncoderReranker{
+		modelName: DefaultRerankModelJaccardV1,
+		enabled:   false,
+		fallback:  NewJaccardReranker(nil),
+	}
+
+	result, err := reranker.Rerank(context.Background(), "query", []*schema.Document{
+		{ID: "doc-1", Content: "query"},
+	})
+	if err != nil {
+		t.Fatalf("rerank returned error: %v", err)
+	}
+	if result.Model != DefaultRerankModelJaccardV1 {
+		t.Fatalf("expected fallback model %q, got %q", DefaultRerankModelJaccardV1, result.Model)
+	}
+	if !result.Fallback {
+		t.Fatalf("expected fallback result to be marked")
+	}
+}
+
 type stubReranker struct {
 	result *RerankResult
 	err    error

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"interview-agents/internal/milvus/evaluation"
+	"interview-agents/internal/contexts/evaluation/domain"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/phase3"
 
 	ut "github.com/cloudwego/hertz/pkg/common/ut"
 )
@@ -26,7 +26,7 @@ func TestStrategyImpactAndGatesEndpoints(t *testing.T) {
 	impactResp := ut.PerformRequest(
 		h.Engine,
 		http.MethodGet,
-		"/api/admin/kb/strategy/impact?flag_key="+phase3.FlagModelAssistedRewrite+"&range=24h",
+		"/api/admin/kb/strategy/impact?flag_key="+govdomain.FlagModelAssistedRewrite+"&range=24h",
 		nil,
 	).Result()
 	if impactResp.StatusCode() != http.StatusOK {
@@ -72,7 +72,7 @@ func TestStrategyImpactAndGatesEndpoints(t *testing.T) {
 	gatesResp := ut.PerformRequest(
 		h.Engine,
 		http.MethodGet,
-		"/api/admin/kb/strategy/gates?flag_key="+phase3.FlagModelAssistedRewrite,
+		"/api/admin/kb/strategy/gates?flag_key="+govdomain.FlagModelAssistedRewrite,
 		nil,
 	).Result()
 	if gatesResp.StatusCode() != http.StatusOK {
@@ -100,9 +100,9 @@ func TestStrategyOperationsEndpointReturnsLatestChanges(t *testing.T) {
 
 	h := newAdminStrategyTestServer()
 
-	updateResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+phase3.FlagModelAssistedRewrite, map[string]interface{}{
+	updateResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+govdomain.FlagModelAssistedRewrite, map[string]interface{}{
 		"enabled":            true,
-		"status":             phase3.StatusShadow,
+		"status":             govdomain.FlagStatusShadow,
 		"rollout_percentage": 15,
 		"reason":             "ops shadow rollout",
 	})
@@ -111,8 +111,8 @@ func TestStrategyOperationsEndpointReturnsLatestChanges(t *testing.T) {
 	}
 
 	rollbackResp := performJSONRequest(t, h, http.MethodPost, "/api/admin/kb/strategy/rollback", map[string]interface{}{
-		"target_version": phase3.StrategyTargetPhase2Baseline,
-		"flag_keys":      []string{phase3.FlagModelAssistedRewrite},
+		"target_version": govdomain.StrategyTargetPhase2Baseline,
+		"flag_keys":      []string{govdomain.FlagModelAssistedRewrite},
 		"reason":         "ops rollback",
 	})
 	if rollbackResp.StatusCode() != http.StatusOK {
@@ -122,7 +122,7 @@ func TestStrategyOperationsEndpointReturnsLatestChanges(t *testing.T) {
 	operationsResp := ut.PerformRequest(
 		h.Engine,
 		http.MethodGet,
-		"/api/admin/kb/strategy/operations?flag_key="+phase3.FlagModelAssistedRewrite,
+		"/api/admin/kb/strategy/operations?flag_key="+govdomain.FlagModelAssistedRewrite,
 		nil,
 	).Result()
 	if operationsResp.StatusCode() != http.StatusOK {
@@ -175,7 +175,7 @@ func setupStrategyInsightStubs(t *testing.T, runs []*model.KBEvalRun, logs []*mo
 func seedStrategyInsightsFixtures(t *testing.T) {
 	t.Helper()
 
-	profiles := []evaluation.StrategyProfile{
+	profiles := []model.StrategyProfile{
 		{
 			Name:                 "phase2_baseline",
 			Baseline:             true,
@@ -197,19 +197,19 @@ func seedStrategyInsightsFixtures(t *testing.T) {
 			EnableModelAssistedRewrite: true,
 		},
 	}
-	report := evaluation.Report{
+	report := domain.Report{
 		GeneratedAt: time.Now().UTC(),
-		Results: []evaluation.StrategyResult{
+		Results: []domain.StrategyResult{
 			{
-				Strategy: profiles[0],
+				Strategy: domain.StrategyProfile(profiles[0]),
 				Queries:  buildEvalQueries("baseline", 6),
 			},
 			{
-				Strategy: profiles[1],
+				Strategy: domain.StrategyProfile(profiles[1]),
 				Queries:  buildEvalQueries("candidate", 6),
 			},
 		},
-		Comparison: evaluation.ComparisonSummary{
+		Comparison: domain.ComparisonSummary{
 			Baseline:                 profiles[0].Name,
 			Candidate:                profiles[1].Name,
 			ParentFillGainDelta:      0.4,
@@ -219,9 +219,9 @@ func seedStrategyInsightsFixtures(t *testing.T) {
 			RefusalFalsePositiveRate: 0.03,
 			CandidateModelRewrite:    true,
 		},
-		Gate: evaluation.GateResult{
+		Gate: domain.GateResult{
 			Passed: false,
-			Checks: []evaluation.GateCheck{
+			Checks: []domain.GateCheck{
 				{Name: "rewrite_gain_delta", Passed: true},
 				{Name: "p95_latency_regression_ms", Passed: false},
 			},
@@ -237,7 +237,7 @@ func seedStrategyInsightsFixtures(t *testing.T) {
 		BaselineProfile:  profiles[0].Name,
 		CandidateProfile: profiles[1].Name,
 		Profiles:         model.EvalStrategyProfileList(profiles),
-		GateThresholds:   model.EvalGateThresholds(evaluation.DefaultGateThresholds()),
+		GateThresholds:   model.EvalGateThresholds(domain.DefaultGateThresholds()),
 		Status:           model.KBEvalRunStatusSucceeded,
 		ReportPath:       reportPath,
 		CreatedBy:        7,
@@ -297,10 +297,10 @@ func seedStrategyInsightsFixtures(t *testing.T) {
 	setupStrategyInsightStubs(t, []*model.KBEvalRun{run}, logs)
 }
 
-func buildEvalQueries(prefix string, count int) []evaluation.QueryMetrics {
-	queries := make([]evaluation.QueryMetrics, 0, count)
+func buildEvalQueries(prefix string, count int) []domain.QueryMetrics {
+	queries := make([]domain.QueryMetrics, 0, count)
 	for i := 0; i < count; i++ {
-		queries = append(queries, evaluation.QueryMetrics{
+		queries = append(queries, domain.QueryMetrics{
 			QueryID:           fmtStrategyRequestID(prefix, i),
 			Query:             prefix + " query",
 			CitationPrecision: 0.7,
@@ -309,7 +309,7 @@ func buildEvalQueries(prefix string, count int) []evaluation.QueryMetrics {
 	return queries
 }
 
-func writeStrategyReportFixture(t *testing.T, report evaluation.Report) string {
+func writeStrategyReportFixture(t *testing.T, report domain.Report) string {
 	t.Helper()
 
 	data, err := json.Marshal(report)

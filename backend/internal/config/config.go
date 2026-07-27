@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"interview-agents/internal/rag/governance"
-	"interview-agents/internal/rag/phase3"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 
 	"gopkg.in/yaml.v3"
 )
@@ -240,6 +240,21 @@ type RAGConfig struct {
 	Phase2         RAGPhase2Config        `yaml:"phase2"`
 	Phase3         RAGPhase3Config        `yaml:"phase3"`
 	Release        RAGReleaseConfig       `yaml:"release"`
+	Cleaner        CleanerConfig          `yaml:"cleaner"`
+}
+
+// CleanerConfig cleaning pipeline config
+type CleanerConfig struct {
+	RemoveHeaderFooter       bool    `yaml:"remove_header_footer"`
+	MergeBrokenLines         bool    `yaml:"merge_broken_lines"`
+	StripHTML                bool    `yaml:"strip_html"`
+	StripFrontMatter         bool    `yaml:"strip_front_matter"`
+	MaxConsecutiveBlankLines int     `yaml:"max_consecutive_blank_lines"`
+	MinValidCharRatio        float64 `yaml:"min_valid_char_ratio"`
+	EnableDedup              bool    `yaml:"enable_dedup"`
+	SimHashThreshold         int     `yaml:"simhash_threshold"`
+	EnablePIIRedaction       bool    `yaml:"enable_pii_redaction"`
+	Verbose                  bool    `yaml:"verbose"`
 }
 
 type DocumentParserConfig struct {
@@ -285,6 +300,8 @@ type RAGFeatureFlags struct {
 	EnableVectorOps             bool `yaml:"enable_vector_ops"`
 	EnableGovernanceAlerts      bool `yaml:"enable_governance_alerts"`
 	EnableSemanticCache         bool `yaml:"enable_semantic_cache"`
+	EnableCleaning              bool `yaml:"enable_cleaning"`
+	CleanerShadowMode           bool `yaml:"cleaner_shadow_mode"`
 }
 
 type RAGSemanticCacheConfig struct {
@@ -303,31 +320,31 @@ type RAGSemanticCacheContract struct {
 
 func (f RAGFeatureFlags) Phase3StrategyFlags() map[string]bool {
 	return map[string]bool{
-		phase3.FlagParentChildRetrieval: f.EnableParentChildRetrieval,
-		phase3.FlagStrategicTopK:        f.EnableStrategicTopK,
-		phase3.FlagEvidenceRefusal:      f.EnableEvidenceRefusal,
-		phase3.FlagCitationConsistency:  f.EnableCitationConsistency,
-		phase3.FlagDomainTerms:          f.EnableDomainTerms,
-		phase3.FlagRouteSpecificRewrite: f.EnableRouteSpecificRewrite,
-		phase3.FlagModelAssistedRewrite: f.EnableModelAssistedRewrite,
+		govdomain.FlagParentChildRetrieval: f.EnableParentChildRetrieval,
+		govdomain.FlagStrategicTopK:        f.EnableStrategicTopK,
+		govdomain.FlagEvidenceRefusal:      f.EnableEvidenceRefusal,
+		govdomain.FlagCitationConsistency:  f.EnableCitationConsistency,
+		govdomain.FlagDomainTerms:          f.EnableDomainTerms,
+		govdomain.FlagRouteSpecificRewrite: f.EnableRouteSpecificRewrite,
+		govdomain.FlagModelAssistedRewrite: f.EnableModelAssistedRewrite,
 	}
 }
 
 func (f RAGFeatureFlags) GetPhase3StrategyFlag(flagKey string) (bool, bool) {
 	switch flagKey {
-	case phase3.FlagParentChildRetrieval:
+	case govdomain.FlagParentChildRetrieval:
 		return f.EnableParentChildRetrieval, true
-	case phase3.FlagStrategicTopK:
+	case govdomain.FlagStrategicTopK:
 		return f.EnableStrategicTopK, true
-	case phase3.FlagEvidenceRefusal:
+	case govdomain.FlagEvidenceRefusal:
 		return f.EnableEvidenceRefusal, true
-	case phase3.FlagCitationConsistency:
+	case govdomain.FlagCitationConsistency:
 		return f.EnableCitationConsistency, true
-	case phase3.FlagDomainTerms:
+	case govdomain.FlagDomainTerms:
 		return f.EnableDomainTerms, true
-	case phase3.FlagRouteSpecificRewrite:
+	case govdomain.FlagRouteSpecificRewrite:
 		return f.EnableRouteSpecificRewrite, true
-	case phase3.FlagModelAssistedRewrite:
+	case govdomain.FlagModelAssistedRewrite:
 		return f.EnableModelAssistedRewrite, true
 	default:
 		return false, false
@@ -375,19 +392,19 @@ func (f *RAGFeatureFlags) SetPhase3StrategyFlag(flagKey string, enabled bool) bo
 		return false
 	}
 	switch flagKey {
-	case phase3.FlagParentChildRetrieval:
+	case govdomain.FlagParentChildRetrieval:
 		f.EnableParentChildRetrieval = enabled
-	case phase3.FlagStrategicTopK:
+	case govdomain.FlagStrategicTopK:
 		f.EnableStrategicTopK = enabled
-	case phase3.FlagEvidenceRefusal:
+	case govdomain.FlagEvidenceRefusal:
 		f.EnableEvidenceRefusal = enabled
-	case phase3.FlagCitationConsistency:
+	case govdomain.FlagCitationConsistency:
 		f.EnableCitationConsistency = enabled
-	case phase3.FlagDomainTerms:
+	case govdomain.FlagDomainTerms:
 		f.EnableDomainTerms = enabled
-	case phase3.FlagRouteSpecificRewrite:
+	case govdomain.FlagRouteSpecificRewrite:
 		f.EnableRouteSpecificRewrite = enabled
-	case phase3.FlagModelAssistedRewrite:
+	case govdomain.FlagModelAssistedRewrite:
 		f.EnableModelAssistedRewrite = enabled
 	default:
 		return false
@@ -403,12 +420,12 @@ type RAGThresholds struct {
 }
 
 type RAGPhase2Config struct {
+	HybridDenseWeight    float64 `yaml:"hybrid_dense_weight"`
+	HybridSparseWeight   float64 `yaml:"hybrid_sparse_weight"`
 	FusionStrategy       string  `yaml:"fusion_strategy"`
 	RRFK                 int     `yaml:"rrf_k"`
 	RRFDenseWeight       float64 `yaml:"rrf_dense_weight"`
 	RRFSparseWeight      float64 `yaml:"rrf_sparse_weight"`
-	HybridDenseWeight    float64 `yaml:"hybrid_dense_weight"`
-	HybridSparseWeight   float64 `yaml:"hybrid_sparse_weight"`
 	CandidateTopK        int     `yaml:"candidate_topk"`
 	MinTopK              int     `yaml:"min_topk"`
 	MaxTopK              int     `yaml:"max_topk"`
@@ -418,6 +435,7 @@ type RAGPhase2Config struct {
 	RewriteMaxExpansions int     `yaml:"rewrite_max_expansions"`
 	RerankTimeoutMS      int     `yaml:"rerank_timeout_ms"`
 	RerankModel          string  `yaml:"rerank_model"`
+	RerankServerAddress  string  `yaml:"rerank_server_address"`
 }
 
 type RAGPhase3Config struct {
@@ -593,13 +611,6 @@ func (c *Config) ValidateRAGPrerequisites() error {
 		}
 	}
 	if c.RAG.FeatureFlags.EnableHybridRetrieval {
-		c.RAG.Phase2.FusionStrategy = normalizeFusionStrategy(c.RAG.Phase2.FusionStrategy)
-		if strings.TrimSpace(c.RAG.Phase2.FusionStrategy) == "" {
-			return fmt.Errorf("rag phase2 hybrid enabled but rag.phase2.fusion_strategy is empty")
-		}
-		if !isValidFusionStrategy(c.RAG.Phase2.FusionStrategy) {
-			return fmt.Errorf("rag phase2 hybrid enabled but rag.phase2.fusion_strategy must be one of minmax_v1/rrf_v1, got %q", c.RAG.Phase2.FusionStrategy)
-		}
 		if c.RAG.Phase2.HybridDenseWeight <= 0 {
 			return fmt.Errorf("rag phase2 hybrid enabled but rag.phase2.hybrid_dense_weight must be > 0")
 		}
@@ -612,28 +623,6 @@ func (c *Config) ValidateRAGPrerequisites() error {
 		}
 		if c.RAG.Phase2.CandidateTopK <= 0 {
 			return fmt.Errorf("rag phase2 hybrid enabled but rag.phase2.candidate_topk must be > 0")
-		}
-		if c.RAG.Phase2.FusionStrategy == "rrf_v1" {
-			if c.RAG.Phase2.RRFK <= 0 {
-				return fmt.Errorf("rag phase2 rrf enabled but rag.phase2.rrf_k must be > 0")
-			}
-			if c.RAG.Phase2.RRFDenseWeight < 0 {
-				return fmt.Errorf("rag phase2 rrf enabled but rag.phase2.rrf_dense_weight must be >= 0")
-			}
-			if c.RAG.Phase2.RRFSparseWeight < 0 {
-				return fmt.Errorf("rag phase2 rrf enabled but rag.phase2.rrf_sparse_weight must be >= 0")
-			}
-			hasDenseWeight := c.RAG.Phase2.RRFDenseWeight > 0
-			hasSparseWeight := c.RAG.Phase2.RRFSparseWeight > 0
-			if hasDenseWeight != hasSparseWeight {
-				return fmt.Errorf("rag phase2 rrf enabled but rag.phase2.rrf_dense_weight and rag.phase2.rrf_sparse_weight must be set together")
-			}
-			if hasDenseWeight && hasSparseWeight {
-				rrfWeightSum := c.RAG.Phase2.RRFDenseWeight + c.RAG.Phase2.RRFSparseWeight
-				if rrfWeightSum < 0.999 || rrfWeightSum > 1.001 {
-					return fmt.Errorf("rag phase2 rrf enabled but rrf dense+sparse weight must be 1.0, got %.4f", rrfWeightSum)
-				}
-			}
 		}
 	}
 	if c.RAG.FeatureFlags.EnableDynamicTopK {
@@ -813,18 +802,23 @@ func (c *Config) applyRAGDefaults() {
 			c.RAG.Thresholds.UserQPSLimit = 20
 		}
 	}
-	c.RAG.Phase2.FusionStrategy = normalizeFusionStrategy(c.RAG.Phase2.FusionStrategy)
-	if c.RAG.Phase2.FusionStrategy == "" {
-		c.RAG.Phase2.FusionStrategy = "minmax_v1"
-	}
-	if c.RAG.Phase2.FusionStrategy == "rrf_v1" && c.RAG.Phase2.RRFK <= 0 {
-		c.RAG.Phase2.RRFK = 60
-	}
 	if c.RAG.Phase2.HybridDenseWeight <= 0 {
 		c.RAG.Phase2.HybridDenseWeight = 0.7
 	}
 	if c.RAG.Phase2.HybridSparseWeight <= 0 {
 		c.RAG.Phase2.HybridSparseWeight = 0.3
+	}
+	if strings.TrimSpace(c.RAG.Phase2.FusionStrategy) == "" {
+		c.RAG.Phase2.FusionStrategy = "minmax_v1"
+	}
+	if c.RAG.Phase2.RRFK <= 0 {
+		c.RAG.Phase2.RRFK = 60
+	}
+	if c.RAG.Phase2.RRFDenseWeight <= 0 {
+		c.RAG.Phase2.RRFDenseWeight = 1.0
+	}
+	if c.RAG.Phase2.RRFSparseWeight <= 0 {
+		c.RAG.Phase2.RRFSparseWeight = 1.0
 	}
 	if c.RAG.Phase2.CandidateTopK <= 0 {
 		c.RAG.Phase2.CandidateTopK = 10
@@ -1223,6 +1217,9 @@ func (c *Config) applyRAGEnvOverrides() error {
 	}
 	if value, ok := os.LookupEnv("RAG_RERANK_MODEL"); ok {
 		c.RAG.Phase2.RerankModel = strings.TrimSpace(value)
+	}
+	if value, ok := os.LookupEnv("RAG_RERANK_SERVER_ADDRESS"); ok {
+		c.RAG.Phase2.RerankServerAddress = strings.TrimSpace(value)
 	}
 	if value, ok := os.LookupEnv("RAG_PARENT_CHILD_FILL_STRATEGY"); ok {
 		c.RAG.Phase3.ParentChildFillStrategy = strings.TrimSpace(value)
@@ -1789,13 +1786,10 @@ func (c *Config) writePhase2BaselineSnapshot(configPath string) error {
 		"evaluation_baseline": map[string]interface{}{
 			"dataset_path":      "scripts/evaluation/dataset.json",
 			"profile_path":      "scripts/evaluation/retrieval_strategy_profiles.example.json",
-			"baseline_profile":  "phase2_minmax_baseline",
-			"candidate_profile": "phase2_rrf_candidate",
+			"baseline_profile":  "phase2_baseline",
+			"candidate_profile": "parent_child+advanced_rewrite",
 			"experiment_groups": []string{
-				"phase2_non_rrf_baseline",
-				"phase2_non_rrf_candidate",
-				"phase2_minmax_baseline",
-				"phase2_rrf_candidate",
+				"phase2_baseline",
 				"parent_child",
 				"parent_child+strategic_topk",
 				"parent_child+refusal",
@@ -1814,7 +1808,7 @@ func (c *Config) writePhase2BaselineSnapshot(configPath string) error {
 		"rollback_contract": map[string]interface{}{
 			"phase2_main_path_unchanged": true,
 			"phase3_flags_independent":   true,
-			"rollback_target":            "phase2_minmax_baseline",
+			"rollback_target":            "phase2_baseline",
 		},
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
@@ -2004,26 +1998,6 @@ func isValidParentChildFillStrategy(strategy string) bool {
 	}
 }
 
-func isValidFusionStrategy(strategy string) bool {
-	switch normalizeFusionStrategy(strategy) {
-	case "minmax_v1", "rrf_v1":
-		return true
-	default:
-		return false
-	}
-}
-
-func normalizeFusionStrategy(strategy string) string {
-	switch strings.ToLower(strings.TrimSpace(strategy)) {
-	case "", "minmax", "min-max", "min_max", "minmax_v1":
-		return "minmax_v1"
-	case "rrf", "rrf-v1", "rrf_v1":
-		return "rrf_v1"
-	default:
-		return strings.ToLower(strings.TrimSpace(strategy))
-	}
-}
-
 func isNormalizedRatio(value float64) bool {
 	return value >= 0 && value <= 1
 }
@@ -2076,6 +2050,19 @@ func isValidRAGReleaseStage(stage string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func normalizeFusionStrategy(strategy string) string {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "minmax_v1", "minmax", "min-max", "min-max-v1":
+		return "minmax_v1"
+	case "rrf", "rrf_v1":
+		return "rrf_v1"
+	case "weighted", "weighted_sum", "weighted-v1":
+		return "weighted_v1"
+	default:
+		return "minmax_v1"
 	}
 }
 

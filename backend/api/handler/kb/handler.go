@@ -21,15 +21,19 @@ import (
 	"interview-agents/api/response"
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
+	govdomain "interview-agents/internal/contexts/governance/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	"interview-agents/internal/contexts/kb/application"
+	kbdomain "interview-agents/internal/contexts/kb/domain"
+	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
+	kbdto "interview-agents/internal/contexts/kb/interfaces"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
-	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
 	"interview-agents/internal/observability/metrics"
-	"interview-agents/internal/rag/experiment"
-	"interview-agents/internal/rag/governance"
-	"interview-agents/internal/rag/release"
 	"interview-agents/internal/ragqueue"
 	"interview-agents/internal/repository"
 	"interview-agents/internal/storage"
@@ -57,6 +61,26 @@ var (
 	retrieveLimiters  = map[uint]*rate.Limiter{}
 )
 
+var (
+	kbFactoryOnce sync.Once
+	kbFactory     *kbinfra.Factory
+)
+
+// getKBFactory 懒初始化 KB 上下文 Factory。
+// Factory 聚合了 KB 上下文的所有 application 服务和 infrastructure 适配器。
+// 初始化失败时返回 nil，由调用方处理。
+func getKBFactory() *kbinfra.Factory {
+	kbFactoryOnce.Do(func() {
+		f, err := kbinfra.NewFactory()
+		if err != nil {
+			log.Printf("[KB] failed to create factory: %v", err)
+			return
+		}
+		kbFactory = f
+	})
+	return kbFactory
+}
+
 type createKnowledgeBaseRequest struct {
 	Name        string `json:"name" vd:"len($)>0"`
 	Description string `json:"description"`
@@ -74,13 +98,6 @@ type knowledgeBaseListResponse struct {
 	Total    int64                    `json:"total"`
 	Page     int                      `json:"page"`
 	PageSize int                      `json:"page_size"`
-}
-
-type documentListResponse struct {
-	Items    []*model.KBDocument `json:"items"`
-	Total    int64               `json:"total"`
-	Page     int                 `json:"page"`
-	PageSize int                 `json:"page_size"`
 }
 
 type uploadDocumentResponse struct {
@@ -143,38 +160,12 @@ type retrieveItem struct {
 	Source   source   `json:"source"`
 }
 
-type refusalPayload struct {
-	Reason               string   `json:"reason"`
-	Message              string   `json:"message"`
-	Suggestions          []string `json:"suggestions,omitempty"`
-	CitationSupportScore float64  `json:"citation_support_score,omitempty"`
-}
-
-type citationCheckResponse struct {
-	Supported             bool     `json:"supported"`
-	SupportScore          float64  `json:"support_score"`
-	UnsupportedClaims     []string `json:"unsupported_claims,omitempty"`
-	UnsupportedClaimCount int      `json:"unsupported_claim_count"`
-	Version               string   `json:"version,omitempty"`
-	LatencyMs             int64    `json:"latency_ms,omitempty"`
-	Error                 string   `json:"error,omitempty"`
-}
-
 type retrieveResponse struct {
-	RequestID          string                 `json:"request_id"`
-	Items              []retrieveItem         `json:"items"`
-	EvidenceGateResult string                 `json:"evidence_gate_result,omitempty"`
-	CitationCheck      *citationCheckResponse `json:"citation_check,omitempty"`
-	Refusal            *refusalPayload        `json:"refusal,omitempty"`
-}
-
-type releaseStatusResponse struct {
-	Config          config.RAGReleaseConfig `json:"config"`
-	RuntimeOverride release.RuntimeOverride `json:"runtime_override"`
-	EffectiveStage  string                  `json:"effective_stage"`
-	CurrentStrategy string                  `json:"current_strategy"`
-	StagePlan       []string                `json:"stage_plan"`
-	RollbackPlan    []string                `json:"rollback_plan"`
+	RequestID          string                          `json:"request_id"`
+	Items              []retrieveItem                  `json:"items"`
+	EvidenceGateResult string                          `json:"evidence_gate_result,omitempty"`
+	CitationCheck      *retrievalapp.CitationCheckResult `json:"citation_check,omitempty"`
+	Refusal            *retrievalapp.RefusalPayload    `json:"refusal,omitempty"`
 }
 
 type releaseSummaryResponse struct {
@@ -339,53 +330,31 @@ func CreateKnowledgeBase(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	var existing model.KBKnowledgeBase
-	err := applyActorIsolationScope(
-		repository.GetDB().Model(&model.KBKnowledgeBase{}),
-		tenantID,
-		userID,
-		"tenant_id",
-		"user_id",
-	).Where("name = ?", req.Name).First(&existing).Error
-	if err == nil {
-		response.BadRequest(ctx, c, "knowledge base name already exists")
-		return
-	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to check knowledge base", err))
+	// 转调 KB 上下文 application 服务，保留 tenant legacy fallback、lazy assign、admin 权限授予。
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	kb := &model.KBKnowledgeBase{
-		TenantID:    tenantID,
-		UserID:      userID,
+	kb, err := factory.KBService().Create(ctx, application.CreateKBCommand{
 		Name:        req.Name,
 		Description: req.Description,
-		Status:      model.KBKnowledgeBaseStatusActive,
-	}
-	if err := model.KBKnowledgeBaseDao.Create(kb); err != nil {
+		Scope: kbdomain.ActorScope{
+			TenantID: tenantID,
+			UserID:   userID,
+		},
+	})
+	if err != nil {
+		if errors.Is(err, application.ErrKBNameAlreadyExists) {
+			response.BadRequest(ctx, c, "knowledge base name already exists")
+			return
+		}
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to create knowledge base", err))
 		return
 	}
-	if _, err := ensureKnowledgeBaseCollectionAssigned(kb); err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to assign knowledge base collection", err))
-		return
-	}
 
-	// 自动授予创建者 admin 权限
-	if tenantID > 0 {
-		permRepo := repository.NewRAGTenantKBPermissionRepository(repository.GetDB())
-		perm := &model.RAGTenantKBPermission{
-			TenantID:   tenantID,
-			KBID:       kb.ID,
-			Permission: model.RAGTenantKBPermissionAdmin,
-		}
-		if err := permRepo.Create(perm); err != nil {
-			log.Printf("[KB Create] Warning: failed to grant admin permission: kb_id=%d tenant_id=%d err=%v", kb.ID, tenantID, err)
-		}
-	}
-
-	response.Success(ctx, c, kb)
+	response.Success(ctx, c, kbdto.ToKnowledgeBaseDTO(kb))
 }
 
 func ListKnowledgeBases(ctx context.Context, c *app.RequestContext) {
@@ -397,36 +366,25 @@ func ListKnowledgeBases(ctx context.Context, c *app.RequestContext) {
 	tenantID := getCurrentTenantID(c)
 
 	page, pageSize := getPagination(c)
-	var items []*model.KBKnowledgeBase
-	var total int64
-	query := applyActorIsolationScope(
-		repository.GetDB().Model(&model.KBKnowledgeBase{}),
-		tenantID,
-		userID,
-		"tenant_id",
-		"user_id",
-	)
-	if err := query.Count(&total).Error; err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list knowledge bases", err))
+
+	// 转调 KB 上下文 application 服务，保留 tenant legacy fallback 和 lazy assign。
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
-	err := query.Offset((page - 1) * pageSize).
-		Limit(pageSize).
-		Order("created_at DESC").
-		Find(&items).Error
+
+	items, total, err := factory.KBService().List(ctx, kbdomain.ActorScope{
+		TenantID: tenantID,
+		UserID:   userID,
+	}, page, pageSize)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list knowledge bases", err))
 		return
 	}
-	for _, item := range items {
-		if _, err := ensureKnowledgeBaseCollectionAssigned(item); err != nil {
-			response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to resolve knowledge base collection", err))
-			return
-		}
-	}
 
-	response.Success(ctx, c, knowledgeBaseListResponse{
-		Items:    items,
+	response.Success(ctx, c, kbdto.KnowledgeBaseListResponse{
+		Items:    kbdto.ToKnowledgeBaseDTOList(items),
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
@@ -580,7 +538,7 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 		UserID:       userID,
 		KBID:         kbID,
 		DocumentID:   doc.ID,
-		Action:       governance.ActionDocumentUpload,
+		Action:       govdomain.ActionDocumentUpload,
 		ResourceType: "document",
 		ResourceID:   strconv.FormatUint(doc.ID, 10),
 		AfterData:    fmt.Sprintf(`{"file_name":"%s","job_id":%d}`, doc.FileName, job.ID),
@@ -607,20 +565,31 @@ func ListDocuments(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	if _, err := mustKnowledgeBaseExistForActor(c, kbID); err != nil {
-		response.ErrorFromErr(ctx, c, err)
+	page, pageSize := getPagination(c)
+
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	page, pageSize := getPagination(c)
-	items, total, err := model.KBDocumentDao.ListByKbID(kbID, page, pageSize)
+	items, total, err := factory.DocumentCommandService().List(ctx, application.ListDocumentsQuery{
+		Scope:    actorScope(c),
+		KBID:     kbID,
+		Page:     page,
+		PageSize: pageSize,
+	})
 	if err != nil {
+		if errors.Is(err, application.ErrKBNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("knowledge base"))
+			return
+		}
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list documents", err))
 		return
 	}
 
-	response.Success(ctx, c, documentListResponse{
-		Items:    items,
+	response.Success(ctx, c, kbdto.DocumentListResponse{
+		Items:    kbdto.ToDocumentDTOList(items),
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
@@ -634,10 +603,10 @@ func ListJobs(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	var status *model.KBIngestJobStatus
+	var status *kbdomain.JobStatus
 	statusRaw := strings.TrimSpace(string(c.Query("status")))
 	if statusRaw != "" {
-		parsed, ok := model.ParseKBIngestJobStatus(statusRaw)
+		parsed, ok := kbdomain.ParseJobStatus(statusRaw)
 		if !ok {
 			response.BadRequest(ctx, c, "status is invalid")
 			return
@@ -658,40 +627,30 @@ func ListJobs(ctx context.Context, c *app.RequestContext) {
 
 	page, pageSize := getPagination(c)
 
-	var items []*model.KBIngestJob
-	var total int64
-	var err error
-	if kbID != nil {
-		if _, err := mustKnowledgeBaseExistForActor(c, *kbID); err != nil {
-			response.ErrorFromErr(ctx, c, err)
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
+		return
+	}
+
+	items, total, err := factory.JobService().List(ctx, application.ListJobsQuery{
+		Scope:    actorScope(c),
+		KBID:     kbID,
+		Status:   status,
+		Page:     page,
+		PageSize: pageSize,
+	})
+	if err != nil {
+		if errors.Is(err, application.ErrKBNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("knowledge base"))
 			return
 		}
-		items, total, err = model.KBIngestJobDao.ListByKbID(*kbID, status, page, pageSize)
-	} else {
-		query := applyActorIsolationScope(
-			repository.GetDB().Model(&model.KBIngestJob{}),
-			getCurrentTenantID(c),
-			userID,
-			"tenant_id",
-			"user_id",
-		)
-		if status != nil {
-			query = query.Where("status = ?", *status)
-		}
-		if err = query.Count(&total).Error; err == nil {
-			err = query.Offset((page - 1) * pageSize).
-				Limit(pageSize).
-				Order("created_at DESC").
-				Find(&items).Error
-		}
-	}
-	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list jobs", err))
 		return
 	}
 
-	response.Success(ctx, c, jobListResponse{
-		Items:    items,
+	response.Success(ctx, c, kbdto.IngestJobListResponse{
+		Items:    kbdto.ToIngestJobDTOList(items),
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
@@ -711,12 +670,22 @@ func GetJob(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	job, err := mustJobExistForActor(c, jobID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
-	response.Success(ctx, c, job)
+
+	job, err := factory.JobService().GetForActor(ctx, jobID, actorScope(c))
+	if err != nil {
+		if errors.Is(err, application.ErrJobNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("job"))
+			return
+		}
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to get job", err))
+		return
+	}
+	response.Success(ctx, c, kbdto.ToIngestJobDTO(job))
 }
 
 func RetryJob(ctx context.Context, c *app.RequestContext) {
@@ -732,77 +701,40 @@ func RetryJob(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	job, err := mustJobExistForActor(c, jobID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
-		return
-	}
-	if job.Status != model.KBIngestJobStatusFailed && job.Status != model.KBIngestJobStatusDead {
-		response.BadRequest(ctx, c, "manual retry only allowed for failed/dead jobs")
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	doc, err := model.KBDocumentDao.GetByID(job.DocumentID)
+	result, err := factory.JobService().Retry(ctx, jobID, actorScope(c), getOperationReason(c))
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		switch {
+		case errors.Is(err, application.ErrJobNotFound):
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("job"))
+		case errors.Is(err, application.ErrJobRetryNotAllowed):
+			response.BadRequest(ctx, c, "manual retry only allowed for failed/dead jobs")
+		case errors.Is(err, application.ErrDocumentNotFound):
 			response.NotFound(ctx, c, "document not found")
-			return
-		}
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to get document", err))
-		return
-	}
-	reason := getOperationReason(c)
-	transitioned, err := model.KBIngestJobDao.MarkRetrying(jobID, userID, reason)
-	if err != nil {
-		if errors.Is(err, model.ErrInvalidKBIngestJobTransition) {
+		case errors.Is(err, application.ErrJobTransitionInvalid):
 			response.BadRequest(ctx, c, "job status transition is invalid")
-			return
+		case errors.Is(err, application.ErrPublishIngestFailed):
+			response.InternalServerError(ctx, c, "failed to enqueue retry task")
+		default:
+			response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to retry job", err))
 		}
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to retry job", err))
-		return
-	}
-	if !transitioned {
-		response.BadRequest(ctx, c, "job status transition is invalid")
 		return
 	}
 
-	if err := ragqueue.PublishKnowledgeIngest(ctx, ragqueue.KnowledgeIngestPayload{
-		UserID:          userID,
-		OperatorAdminID: userID,
-		KBID:            job.KbID,
-		DocumentID:      job.DocumentID,
-		JobID:           job.ID,
-		FilePath:        doc.StoragePath,
-		FileType:        doc.FileType,
-		Collection:      firstNonEmptyString(resolveKnowledgeBaseCollectionByID(job.KbID), ""),
-	}); err != nil {
-		errMsg := "failed to enqueue retry task: " + err.Error()
-		_, _ = model.KBIngestJobDao.UpdateStatusFrom(jobID, model.KBIngestJobStatusFailed, errMsg, model.KBIngestJobStatusRetrying)
-		_ = model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusFailed, errMsg)
-		response.InternalServerError(ctx, c, "failed to enqueue retry task")
-		return
-	}
-
-	_ = model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusPending, "")
-	_ = model.KBJobOperationLogDao.Create(&model.KBJobOperationLog{
-		JobID:           job.ID,
-		OperatorID:      userID,
-		Operation:       "retry",
-		OperationReason: reason,
-		FromStatus:      string(job.Status),
-		ToStatus:        string(model.KBIngestJobStatusRetrying),
-	})
-
-	updatedJob, getErr := model.KBIngestJobDao.GetByID(jobID)
-	if getErr != nil {
+	if result.Job == nil {
 		response.Success(ctx, c, map[string]interface{}{
-			"job_id":  jobID,
-			"status":  string(model.KBIngestJobStatusRetrying),
+			"job_id":  result.JobID,
+			"status":  result.Status,
 			"message": "retry accepted",
 		})
 		return
 	}
-	response.Success(ctx, c, updatedJob)
+	response.Success(ctx, c, kbdto.ToIngestJobDTO(result.Job))
 }
 
 func CancelJob(ctx context.Context, c *app.RequestContext) {
@@ -818,54 +750,36 @@ func CancelJob(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	job, err := mustJobExistForActor(c, jobID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
-		return
-	}
-	if job.Status == model.KBIngestJobStatusCompleted || job.Status == model.KBIngestJobStatusCanceled {
-		response.BadRequest(ctx, c, "job cannot be canceled in current status")
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
 
-	reason := getOperationReason(c)
-	transitioned, err := model.KBIngestJobDao.MarkCanceled(jobID, userID, reason)
+	result, err := factory.JobService().Cancel(ctx, jobID, actorScope(c), getOperationReason(c))
 	if err != nil {
-		if errors.Is(err, model.ErrInvalidKBIngestJobTransition) {
+		switch {
+		case errors.Is(err, application.ErrJobNotFound):
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("job"))
+		case errors.Is(err, application.ErrJobCancelNotAllowed):
+			response.BadRequest(ctx, c, "job cannot be canceled in current status")
+		case errors.Is(err, application.ErrJobTransitionInvalid):
 			response.BadRequest(ctx, c, "job status transition is invalid")
-			return
+		default:
+			response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to cancel job", err))
 		}
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to cancel job", err))
-		return
-	}
-	if !transitioned {
-		response.BadRequest(ctx, c, "job status transition is invalid")
 		return
 	}
 
-	if doc, err := model.KBDocumentDao.GetByID(job.DocumentID); err == nil {
-		_ = model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusFailed, firstNonEmptyString(reason, "canceled by operator"))
-	}
-
-	_ = model.KBJobOperationLogDao.Create(&model.KBJobOperationLog{
-		JobID:           job.ID,
-		OperatorID:      userID,
-		Operation:       "cancel",
-		OperationReason: reason,
-		FromStatus:      string(job.Status),
-		ToStatus:        string(model.KBIngestJobStatusCanceled),
-	})
-
-	updatedJob, getErr := model.KBIngestJobDao.GetByID(jobID)
-	if getErr != nil {
+	if result.Job == nil {
 		response.Success(ctx, c, map[string]interface{}{
-			"job_id":  jobID,
-			"status":  string(model.KBIngestJobStatusCanceled),
+			"job_id":  result.JobID,
+			"status":  result.Status,
 			"message": "job canceled",
 		})
 		return
 	}
-	response.Success(ctx, c, updatedJob)
+	response.Success(ctx, c, kbdto.ToIngestJobDTO(result.Job))
 }
 
 func DeleteDocument(ctx context.Context, c *app.RequestContext) {
@@ -881,35 +795,19 @@ func DeleteDocument(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	doc, err := mustDocumentExistForActor(c, documentID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
 		return
 	}
-	if err := model.KBDocumentDao.SoftDelete(documentID); err != nil {
+
+	if err := factory.DocumentCommandService().Delete(ctx, documentID, actorScope(c), getOperationReason(c)); err != nil {
+		if errors.Is(err, application.ErrDocumentNotFound) {
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("document"))
+			return
+		}
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to delete document", err))
 		return
-	}
-	persistAuditEvent(&model.KBAuditEvent{
-		AuditTraceID: firstNonEmptyString("audit-delete-"+c.Param("document_id"), c.Param("document_id")),
-		OperatorID:   userID,
-		UserID:       userID,
-		KBID:         mustDocumentKBID(documentID),
-		DocumentID:   documentID,
-		Action:       governance.ActionDocumentDelete,
-		ResourceType: "document",
-		ResourceID:   strconv.FormatUint(documentID, 10),
-		Result:       "deleted",
-		Reason:       getOperationReason(c),
-	})
-
-	if config.Global.RAG.Enabled {
-		if manager, err := milvus.GetMilvusManager(); err == nil {
-			collection := resolveKnowledgeBaseCollectionByID(doc.KbID)
-			if err := manager.DeleteDocumentVectors(ctx, collection, documentID); err != nil {
-				log.Printf("[KB Delete] failed to delete vectors from Milvus: document_id=%d collection=%s err=%v", documentID, collection, err)
-			}
-		}
 	}
 
 	response.Success(ctx, c, map[string]interface{}{
@@ -979,7 +877,8 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	phase2Available := config.Global.RAG.FeatureFlags.EnableHybridRetrieval && manager.GetHybridRetriever() != nil
-	releaseDecision := release.Decide(config.Global.RAG, phase2Available, userID, middleware.GetUserRole(c))
+	releaseSvc := governanceinfra.NewReleaseGovernanceService()
+	releaseDecision := releaseSvc.Decide(ctx, config.Global.RAG, phase2Available, userID, middleware.GetUserRole(c))
 	useHybrid := releaseDecision.UsePhase2 && manager.GetHybridRetriever() != nil
 
 	topK := clampTopK(req.TopK)
@@ -996,7 +895,8 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		response.Success(ctx, c, retrieveResponse{RequestID: requestID, Items: []retrieveItem{}})
 		return
 	}
-	experimentDecision := experiment.Decide(&config.Global, userID, middleware.GetUserRole(c), kbIDs, req.Query, requestID, topK)
+	experimentAdapter := governanceinfra.NewExperimentAdapter(&config.Global)
+	experimentDecision := experimentAdapter.Decide(ctx, &config.Global, userID, middleware.GetUserRole(c), kbIDs, req.Query, requestID, topK)
 	queryType := firstNonEmptyString(experimentDecision.Override.QueryType, "general")
 	semanticCacheStrategyVersion := resolveSemanticCacheStrategyVersion(experimentDecision, releaseDecision)
 
@@ -1040,7 +940,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	if hitErr != nil {
 		log.Printf("[Semantic Cache] request_id=%s reason=%s err=%v", requestID, semanticCacheTrace.Reason, hitErr)
 	} else if hit != nil {
-		searchMetrics := retrieval.SearchMetrics{
+		searchMetrics := retrievalapp.SearchMetrics{
 			OriginalQuery:                  req.Query,
 			FinalQuery:                     req.Query,
 			QueryType:                      queryType,
@@ -1052,13 +952,13 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			StrategyVersion:                semanticCacheStrategyVersion,
 			ReleaseID:                      firstNonEmptyString(experimentDecision.ExperimentID),
 			CollectionVersion:              collection,
-			RetrieverVersion:               firstNonEmptyString(hit.RetrieverVersion, retrieval.DenseRetrieverVersion),
+			RetrieverVersion:               firstNonEmptyString(hit.RetrieverVersion, retrievalapp.DenseRetrieverVersion),
 			CandidateTopK:                  topK,
 			FinalTopK:                      len(hit.Response.Items),
 			TopKDecisionReason:             "semantic_cache_hit",
 			TopKPolicyVersion:              semanticCacheTopKPolicyVersion,
-			EmptyReason:                    retrieval.EmptyReasonNone,
-			EvidenceGateResult:             firstNonEmptyString(hit.Response.EvidenceGateResult, retrieval.EvidenceGateResultDisabled),
+			EmptyReason:                    retrievalapp.EmptyReasonNone,
+			EvidenceGateResult:             firstNonEmptyString(hit.Response.EvidenceGateResult, retrievalapp.EvidenceGateResultDisabled),
 			CitationSupported:              hit.Response.CitationCheck != nil && hit.Response.CitationCheck.Supported,
 			SemanticCacheEnabled:           semanticCacheEnabled,
 			SemanticCacheHit:               true,
@@ -1172,11 +1072,12 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			TimeoutMs:               retrieveTimeout.Milliseconds(),
 		}
 		enrichRetrieveLogWithPlatformContext(ctx, c, retrieveLog, "allowed")
-		retrieveLog.DebugTrace = encodeRetrievalDebugTraceResponse(buildRetrievalDebugTraceResponse(
-			retrieveLog,
+		retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
+			buildDebugTraceLogInput(retrieveLog),
 			searchMetrics,
 			hit.Response.Items,
 			nil,
+			buildDebugTraceThresholds(),
 		))
 		persistRetrieveLog(retrieveLog)
 		costTrace := buildRetrieveCostTrace(retrieveLog)
@@ -1217,51 +1118,27 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	}
 
 	start := time.Now()
-	var (
-		searchResult *retrieval.SearchResult
-		searchErr    error
-	)
-	if len(targets) == 1 {
-		searchResult, searchErr = searchKnowledgeBaseTarget(
-			retrieveCtx,
-			manager,
-			retriever,
-			useHybrid,
-			req.Query,
-			topK,
-			targets[0],
-			requestID,
-			queryType,
-			experimentDecision,
-		)
-	} else {
-		targetResults := make([]*retrieval.SearchResult, 0, len(targets))
-		for _, target := range targets {
-			result, err := searchKnowledgeBaseTarget(
-				retrieveCtx,
-				manager,
-				retriever,
-				useHybrid,
-				req.Query,
-				topK,
-				target,
-				requestID,
-				queryType,
-				experimentDecision,
-			)
-			if err != nil {
-				searchErr = err
-				break
-			}
-			targetResults = append(targetResults, result)
-		}
-		if searchErr == nil {
-			searchResult = mergeKnowledgeBaseSearchResults(targetResults, collection, topK, useHybrid)
+	executor := retrievalapp.NewRetrieveExecutor(manager, retriever)
+	executorTargets := make([]retrievalapp.RetrieveTargetSpec, len(targets))
+	for i, t := range targets {
+		executorTargets[i] = retrievalapp.RetrieveTargetSpec{
+			Collection: t.Collection,
+			KBIDs:      t.KBIDs,
 		}
 	}
+	searchResult, searchErr := executor.ExecuteSearch(retrieveCtx, retrievalapp.ExecuteSearchParams{
+		Query:              req.Query,
+		TopK:               topK,
+		RequestID:          requestID,
+		QueryType:          queryType,
+		UseHybrid:          useHybrid,
+		Targets:            executorTargets,
+		Collection:         collection,
+		ExperimentDecision: experimentDecision,
+	})
 	durationMs := time.Since(start).Milliseconds()
 	if searchResult == nil {
-		searchResult = &retrieval.SearchResult{}
+		searchResult = &retrievalapp.SearchResult{}
 	}
 	searchResult.Metrics.SemanticCacheEnabled = semanticCacheEnabled
 	searchResult.Metrics.SemanticCacheHit = semanticCacheTrace.Hit
@@ -1278,9 +1155,9 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	searchResult.Metrics.QueryType = queryType
 	searchResult.Metrics.ExperimentID = experimentDecision.ExperimentID
 	switch experimentDecision.Group {
-	case experiment.GroupCandidate, experiment.GroupShadow:
+	case retrievalapp.ExperimentGroupCandidate, retrievalapp.ExperimentGroupShadow:
 		searchResult.Metrics.StrategyVersion = firstNonEmptyString(experimentDecision.CandidateVersion, searchResult.Metrics.StrategyVersion)
-	case experiment.GroupBaseline:
+	case retrievalapp.ExperimentGroupBaseline:
 		searchResult.Metrics.StrategyVersion = firstNonEmptyString(experimentDecision.BaselineVersion, searchResult.Metrics.StrategyVersion)
 	}
 	searchResult.Metrics.ReleaseID = firstNonEmptyString(experimentDecision.ExperimentID, searchResult.Metrics.ReleaseID)
@@ -1288,15 +1165,15 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	searchResult.Metrics.CollectionVersion = firstNonEmptyString(searchResult.Metrics.CollectionVersion, collection)
 	if searchResult.Metrics.RetrieverVersion == "" {
 		if useHybrid {
-			searchResult.Metrics.RetrieverVersion = retrieval.HybridRetrieverVersion
+			searchResult.Metrics.RetrieverVersion = retrievalapp.HybridRetrieverVersion
 		} else {
-			searchResult.Metrics.RetrieverVersion = retrieval.DenseRetrieverVersion
+			searchResult.Metrics.RetrieverVersion = retrievalapp.DenseRetrieverVersion
 		}
 	}
 	if searchErr != nil {
 		metricsStatus, metricsErrorCode = classifyRetrieveError(searchErr, retrieveCtx)
 		metrics.ObserveRetrieveStrategy(searchResult.Metrics.Strategy, searchResult.Metrics.ReleaseStage, releaseDecision.Reason, metricsStatus)
-		metrics.ObserveRetrieveEmptyReason(searchResult.Metrics.Strategy, searchResult.Metrics.ReleaseStage, firstNonEmptyString(searchResult.Metrics.EmptyReason, retrieval.EmptyReasonAfterRetrieve))
+		metrics.ObserveRetrieveEmptyReason(searchResult.Metrics.Strategy, searchResult.Metrics.ReleaseStage, firstNonEmptyString(searchResult.Metrics.EmptyReason, retrievalapp.EmptyReasonAfterRetrieve))
 		errorStatus := classifyRetrieveResultStatus(metricsStatus)
 		retrieveLog := &model.KBRetrieveLog{
 			RequestID:               requestID,
@@ -1331,7 +1208,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			Routes:                  resolveRetrieveRoutes(useHybrid),
 			Collection:              collection,
 			RetrieverVersion:        searchResult.Metrics.RetrieverVersion,
-			EmptyReason:             firstNonEmptyString(searchResult.Metrics.EmptyReason, retrieval.EmptyReasonAfterRetrieve),
+			EmptyReason:             firstNonEmptyString(searchResult.Metrics.EmptyReason, retrievalapp.EmptyReasonAfterRetrieve),
 			ParentChildEnabled:      searchResult.Metrics.ParentChildEnabled,
 			ParentFillStrategy:      searchResult.Metrics.ParentFillStrategy,
 			ParentFillCount:         searchResult.Metrics.ParentFillCount,
@@ -1342,7 +1219,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			RefusalReason:           searchResult.Metrics.RefusalReason,
 			CitationSupported:       searchResult.Metrics.CitationSupported,
 			CitationSupportScore:    searchResult.Metrics.CitationSupportScore,
-			RewriteGainBucket:       classifyRewriteGainBucket(searchResult.Metrics, 0, errorStatus),
+			RewriteGainBucket:       retrievalapp.ClassifyRewriteGainBucket(searchResult.Metrics, 0, string(errorStatus)),
 			UnsupportedClaimCount:   searchResult.Metrics.UnsupportedClaimCount,
 			CitationCheckVersion:    searchResult.Metrics.CitationCheckVersion,
 			CitationCheckLatencyMs:  searchResult.Metrics.CitationCheckLatencyMs,
@@ -1381,11 +1258,12 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			TimeoutMs:               retrieveTimeout.Milliseconds(),
 		}
 		enrichRetrieveLogWithPlatformContext(ctx, c, retrieveLog, "allowed")
-		retrieveLog.DebugTrace = encodeRetrievalDebugTraceResponse(buildRetrievalDebugTraceResponse(
-			retrieveLog,
+		retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
+			buildDebugTraceLogInput(retrieveLog),
 			searchResult.Metrics,
 			nil,
 			searchResult.Debug,
+			buildDebugTraceThresholds(),
 		))
 		persistRetrieveLog(retrieveLog)
 		costTrace := buildRetrieveCostTrace(retrieveLog)
@@ -1399,7 +1277,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 
 	docs := searchResult.Documents
 	searchMetrics := searchResult.Metrics
-	annotateRetrieveDocs(docs, collection, searchMetrics.RetrieverVersion, useHybrid)
+	retrievalapp.AnnotateRetrieveDocs(docs, collection, searchMetrics.RetrieverVersion, useHybrid)
 	sortRetrieveDocsByDisplayScore(docs)
 
 	allowedKBs := make(map[uint64]struct{}, len(kbIDs))
@@ -1470,30 +1348,35 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		})
 	}
 
-	evidenceOutcome := resolveEvidenceGateOutcome(req.Query, docs, searchMetrics)
+	evidenceOutcome := retrievalapp.ResolveEvidenceGateOutcome(req.Query, docs, searchMetrics, retrievalapp.EvidenceGateConfig{
+		Enabled:             config.Global.RAG.FeatureFlags.EnableEvidenceRefusal,
+		MinRerankScore:      config.Global.RAG.Phase3.EvidenceMinRerankScore,
+		MinEvidenceDensity:  config.Global.RAG.Phase3.EvidenceMinDensity,
+		MinCitationCoverage: config.Global.RAG.Phase3.EvidenceMinCitationCoverage,
+	})
 	searchMetrics.EvidenceGateResult = evidenceOutcome.Result
 	searchMetrics.RefusalReason = evidenceOutcome.RefusalReason
 	searchMetrics.CitationSupportScore = evidenceOutcome.CitationSupportScore
 	searchMetrics.EvidenceGateError = evidenceOutcome.Error
-	citationCheck := buildCitationCheckResponse(searchMetrics)
-	refusal := buildStandardRefusalPayload(evidenceOutcome)
+	citationCheck := retrievalapp.BuildCitationCheckResponse(searchMetrics)
+	refusal := retrievalapp.BuildStandardRefusalPayload(evidenceOutcome)
 
 	resultStatus := model.RetrieveResultStatusSuccess
 	emptyReason := searchMetrics.EmptyReason
 	if refusal != nil {
 		items = []retrieveItem{}
 		resultStatus = model.RetrieveResultStatusFilteredOut
-		emptyReason = retrieval.EmptyReasonEvidenceRefusal
+		emptyReason = retrievalapp.EmptyReasonEvidenceRefusal
 	} else if len(items) == 0 {
 		if searchMetrics.HitCount > 0 {
 			resultStatus = model.RetrieveResultStatusFilteredOut
-			emptyReason = firstNonEmptyString(emptyReason, retrieval.EmptyReasonAfterFilter)
+			emptyReason = firstNonEmptyString(emptyReason, retrievalapp.EmptyReasonAfterFilter)
 		} else {
 			resultStatus = model.RetrieveResultStatusNoResult
-			emptyReason = firstNonEmptyString(emptyReason, retrieval.EmptyReasonAfterRetrieve)
+			emptyReason = firstNonEmptyString(emptyReason, retrievalapp.EmptyReasonAfterRetrieve)
 		}
 	} else {
-		emptyReason = firstNonEmptyString(emptyReason, retrieval.EmptyReasonNone)
+		emptyReason = firstNonEmptyString(emptyReason, retrievalapp.EmptyReasonNone)
 	}
 	searchMetrics.EmptyReason = emptyReason
 
@@ -1563,7 +1446,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		RefusalReason:           searchMetrics.RefusalReason,
 		CitationSupported:       searchMetrics.CitationSupported,
 		CitationSupportScore:    searchMetrics.CitationSupportScore,
-		RewriteGainBucket:       classifyRewriteGainBucket(searchMetrics, len(items), resultStatus),
+		RewriteGainBucket:       retrievalapp.ClassifyRewriteGainBucket(searchMetrics, len(items), string(resultStatus)),
 		UnsupportedClaimCount:   searchMetrics.UnsupportedClaimCount,
 		CitationCheckVersion:    searchMetrics.CitationCheckVersion,
 		CitationCheckLatencyMs:  searchMetrics.CitationCheckLatencyMs,
@@ -1589,11 +1472,12 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		TimeoutMs:               retrieveTimeout.Milliseconds(),
 	}
 	enrichRetrieveLogWithPlatformContext(ctx, c, retrieveLog, "allowed")
-	retrieveLog.DebugTrace = encodeRetrievalDebugTraceResponse(buildRetrievalDebugTraceResponse(
-		retrieveLog,
+	retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
+		buildDebugTraceLogInput(retrieveLog),
 		searchMetrics,
 		items,
 		searchResult.Debug,
+		buildDebugTraceThresholds(),
 	))
 	persistRetrieveLog(retrieveLog)
 	costTrace := buildRetrieveCostTrace(retrieveLog)
@@ -1766,34 +1650,9 @@ func getStringMetadataFromDocs(docs []*schema.Document, key string) string {
 	return ""
 }
 
-func classifyRewriteGainBucket(metrics retrieval.SearchMetrics, finalCount int, resultStatus model.RetrieveResultStatus) string {
-	if !metrics.RewriteApplied {
-		return "not_applied"
-	}
-	switch resultStatus {
-	case model.RetrieveResultStatusError, model.RetrieveResultStatusTimeout:
-		return "error"
-	case model.RetrieveResultStatusFilteredOut:
-		if strings.EqualFold(metrics.EvidenceGateResult, retrieval.EvidenceGateResultRefused) {
-			return "risk_refusal"
-		}
-		return "risk_filtered"
-	}
-	if finalCount <= 0 {
-		return "risk_no_result"
-	}
-	if metrics.ModelRewriteApplied {
-		return "model_gain_candidate"
-	}
-	if metrics.RouteRewriteDense != "" || metrics.RouteRewriteSparse != "" {
-		return "route_gain_candidate"
-	}
-	return "gain_candidate"
-}
-
 func buildRetrieveDebugTrace(
 	logEntry *model.KBRetrieveLog,
-	searchMetrics retrieval.SearchMetrics,
+	searchMetrics retrievalapp.SearchMetrics,
 	docs []*schema.Document,
 	items []retrieveItem,
 ) retrieveDebugTrace {
@@ -2178,6 +2037,15 @@ func getCurrentTenantID(c *app.RequestContext) uint64 {
 	return 0
 }
 
+// actorScope 从请求上下文构建操作者作用域，供 application 服务消费。
+// 保留 tenant legacy fallback 语义：tenantID 与 userID 由 getCurrentTenantID 和 middleware 提供。
+func actorScope(c *app.RequestContext) kbdomain.ActorScope {
+	return kbdomain.ActorScope{
+		TenantID: getCurrentTenantID(c),
+		UserID:   middleware.GetUserID(c),
+	}
+}
+
 func isKnowledgeBaseAccessibleToActor(kb *model.KBKnowledgeBase, tenantID uint64, userID uint) bool {
 	if kb == nil || userID == 0 {
 		return false
@@ -2496,21 +2364,6 @@ func getBoolMetadata(metadata map[string]interface{}, key string) bool {
 	}
 }
 
-func buildCitationCheckResponse(metrics retrieval.SearchMetrics) *citationCheckResponse {
-	if metrics.CitationCheckVersion == "" && metrics.CitationCheckLatencyMs == 0 && metrics.CitationCheckError == "" && metrics.UnsupportedClaimCount == 0 {
-		return nil
-	}
-	return &citationCheckResponse{
-		Supported:             metrics.CitationSupported,
-		SupportScore:          metrics.CitationSupportScore,
-		UnsupportedClaims:     append([]string(nil), metrics.UnsupportedClaims...),
-		UnsupportedClaimCount: metrics.UnsupportedClaimCount,
-		Version:               metrics.CitationCheckVersion,
-		LatencyMs:             metrics.CitationCheckLatencyMs,
-		Error:                 metrics.CitationCheckError,
-	}
-}
-
 func getStringMetadata(metadata map[string]interface{}, key string) string {
 	if metadata == nil {
 		return ""
@@ -2601,7 +2454,7 @@ func persistRetrieveLog(entry *model.KBRetrieveLog) {
 			log.Printf("[KB Retrieve Audit] failed to persist retrieve log request_id=%s err=%v", entry.RequestID, err)
 			metrics.IncError("retrieve_audit", "persist_failed")
 			traceID := firstNonEmptyString(entry.AuditTraceID, entry.RequestID)
-			governance.EnqueueCompensation(
+			governanceinfra.DefaultCompensationQueue().Enqueue(
 				"retrieve_audit",
 				traceID,
 				entry.RequestID,
@@ -2644,7 +2497,7 @@ func persistAuditEvent(entry *model.KBAuditEvent) {
 		if err := model.KBAuditEventDao.Create(entry); err != nil {
 			log.Printf("[KB Audit] failed to persist audit event audit_trace_id=%s action=%s err=%v", entry.AuditTraceID, entry.Action, err)
 			metrics.IncError("audit_event", "persist_failed")
-			governance.EnqueueCompensation(
+			governanceinfra.DefaultCompensationQueue().Enqueue(
 				"audit_event",
 				firstNonEmptyString(entry.AuditTraceID, entry.RequestID),
 				entry.RequestID,
@@ -2830,23 +2683,55 @@ func formatKBIDs(ids []uint64) string {
 	return strings.Join(parts, ",")
 }
 
-func annotateRetrieveDocs(docs []*schema.Document, collection, retrieverVersion string, useHybrid bool) {
-	for _, doc := range docs {
-		if doc == nil {
-			continue
-		}
-		if doc.MetaData == nil {
-			doc.MetaData = make(map[string]interface{})
-		}
-		doc.MetaData["collection"] = firstNonEmptyString(getStringMetadata(doc.MetaData, "collection"), collection)
-		doc.MetaData["retriever_version"] = firstNonEmptyString(getStringMetadata(doc.MetaData, "retriever_version"), retrieverVersion)
-		if getStringMetadata(doc.MetaData, "route") == "" {
-			if useHybrid {
-				doc.MetaData["route"] = "hybrid"
-			} else {
-				doc.MetaData["route"] = "dense"
-			}
-		}
+// buildDebugTraceLogInput 从 KBRetrieveLog 提取调试追踪所需的日志字段。
+// 避免 application 层直接依赖 model.KBRetrieveLog（GORM 模型）。
+func buildDebugTraceLogInput(logEntry *model.KBRetrieveLog) retrievalapp.DebugTraceLogInput {
+	if logEntry == nil {
+		return retrievalapp.DebugTraceLogInput{}
+	}
+	return retrievalapp.DebugTraceLogInput{
+		RequestID:               logEntry.RequestID,
+		FusionStrategy:          logEntry.FusionStrategy,
+		RRFK:                    logEntry.RRFK,
+		KBIDs:                   logEntry.KBIDs,
+		Query:                   logEntry.Query,
+		Rewrite:                 logEntry.Rewrite,
+		FinalQuery:              logEntry.FinalQuery,
+		RewriteStrategy:         logEntry.RewriteStrategy,
+		RewriteGainBucket:       logEntry.RewriteGainBucket,
+		TopKDecisionReason:      logEntry.TopKDecisionReason,
+		RefusalReason:           logEntry.RefusalReason,
+		SemanticCacheSimilarity: logEntry.SemanticCacheSimilarity,
+		SemanticCacheLookupMs:   logEntry.SemanticCacheLookupMs,
+		SemanticCacheReason:     logEntry.SemanticCacheReason,
+		SemanticCacheEntryID:    logEntry.SemanticCacheEntryID,
+		SemanticCacheHit:        logEntry.SemanticCacheHit,
+		SemanticCacheEnabled:    logEntry.SemanticCacheEnabled,
+		EmbeddingCacheEnabled:   logEntry.EmbeddingCacheEnabled,
+		EmbeddingCacheHit:       logEntry.EmbeddingCacheHit,
+		EmbeddingCacheLookupMs:  logEntry.EmbeddingCacheLookupMs,
+		EmbeddingCacheReason:    logEntry.EmbeddingCacheReason,
+		ParentFillStrategy:      logEntry.ParentFillStrategy,
+		ParentFillCount:         logEntry.ParentFillCount,
+		ParentFillFallback:      logEntry.ParentFillFallback,
+		ParentFillTokens:        logEntry.ParentFillTokens,
+		CreatedAt:               logEntry.CreatedAt,
+		EvidenceGateResult:      logEntry.EvidenceGateResult,
+		EvidenceGateError:       logEntry.EvidenceGateError,
+		CitationCheckVersion:    logEntry.CitationCheckVersion,
+		CitationCheckLatencyMs:  logEntry.CitationCheckLatencyMs,
+		CitationCheckError:      logEntry.CitationCheckError,
+		UnsupportedClaimCount:   logEntry.UnsupportedClaimCount,
+	}
+}
+
+// buildDebugTraceThresholds 从全局配置构建调试追踪阈值。
+func buildDebugTraceThresholds() retrievalapp.DebugTraceThresholds {
+	return retrievalapp.DebugTraceThresholds{
+		MinRerankScore:             config.Global.RAG.Phase3.EvidenceMinRerankScore,
+		MinDensity:                 config.Global.RAG.Phase3.EvidenceMinDensity,
+		MinCitationCoverage:        config.Global.RAG.Phase3.EvidenceMinCitationCoverage,
+		SemanticCacheSimilarityThreshold: config.Global.RAG.SemanticCache.SimilarityThreshold,
 	}
 }
 
@@ -3053,14 +2938,14 @@ func buildParentFillAppliedRateSeries(logs []*model.KBRetrieveLog, start time.Ti
 
 func buildEvidenceRefusalRateSeries(logs []*model.KBRetrieveLog, start time.Time, bucketSize time.Duration, bucketCount int) []metricsOverviewBucketRate {
 	return buildBucketRateSeries(logs, start, bucketSize, bucketCount, func(logEntry *model.KBRetrieveLog) bool {
-		return strings.EqualFold(logEntry.EvidenceGateResult, retrieval.EvidenceGateResultRefused)
+		return strings.EqualFold(logEntry.EvidenceGateResult, retrievalapp.EvidenceGateResultRefused)
 	})
 }
 
 func buildRouteSpecificRewriteGainRateSeries(logs []*model.KBRetrieveLog, start time.Time, bucketSize time.Duration, bucketCount int) []metricsOverviewBucketRate {
 	return buildBucketScopedRateSeries(logs, start, bucketSize, bucketCount,
 		func(logEntry *model.KBRetrieveLog) bool {
-			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrieval.RewriteStrategyRouteSpecific)
+			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrievalapp.RewriteStrategyRouteSpecific)
 		},
 		func(logEntry *model.KBRetrieveLog) bool {
 			bucket := strings.TrimSpace(strings.ToLower(logEntry.RewriteGainBucket))
@@ -3072,7 +2957,7 @@ func buildRouteSpecificRewriteGainRateSeries(logs []*model.KBRetrieveLog, start 
 func buildModelRewriteErrorRateSeries(logs []*model.KBRetrieveLog, start time.Time, bucketSize time.Duration, bucketCount int) []metricsOverviewBucketRate {
 	return buildBucketScopedRateSeries(logs, start, bucketSize, bucketCount,
 		func(logEntry *model.KBRetrieveLog) bool {
-			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrieval.RewriteStrategyModelAssistedShadow)
+			return strings.Contains(strings.ToLower(logEntry.RewriteStrategy), retrievalapp.RewriteStrategyModelAssistedShadow)
 		},
 		func(logEntry *model.KBRetrieveLog) bool {
 			bucket := strings.TrimSpace(strings.ToLower(logEntry.RewriteGainBucket))
@@ -3380,49 +3265,52 @@ func GetRetrieveDebugView(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	trace, err := decodeRetrievalDebugTraceResponse(logEntry.DebugTrace)
+	trace, err := retrievalapp.DecodeDebugTraceResponse(logEntry.DebugTrace)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewInternalError("failed to decode retrieve debug trace", err))
 		return
 	}
 	if trace == nil {
-		fallback := buildRetrievalDebugTraceResponse(logEntry, retrieval.SearchMetrics{
-			OriginalQuery:          logEntry.Query,
-			RewriteQuery:           logEntry.Rewrite,
-			FinalQuery:             logEntry.FinalQuery,
-			RewriteStrategy:        logEntry.RewriteStrategy,
-			RewriteApplied:         logEntry.RewriteApplied,
-			ParentChildEnabled:     logEntry.ParentChildEnabled,
-			ParentFillStrategy:     logEntry.ParentFillStrategy,
-			ParentFillCount:        logEntry.ParentFillCount,
-			ParentFillFallback:     logEntry.ParentFillFallback,
-			ParentFillTokens:       logEntry.ParentFillTokens,
-			TopKDecisionReason:     logEntry.TopKDecisionReason,
-			EvidenceGateResult:     logEntry.EvidenceGateResult,
-			RefusalReason:          logEntry.RefusalReason,
-			CitationSupported:      logEntry.CitationSupported,
-			CitationSupportScore:   logEntry.CitationSupportScore,
-			UnsupportedClaimCount:  logEntry.UnsupportedClaimCount,
-			CitationCheckVersion:   logEntry.CitationCheckVersion,
-			CitationCheckLatencyMs: logEntry.CitationCheckLatencyMs,
-			EvidenceGateError:      logEntry.EvidenceGateError,
-			CitationCheckError:     logEntry.CitationCheckError,
-			CandidateTopK:          logEntry.CandidateTopK,
-			FinalTopK:              logEntry.FinalTopK,
-			TokenBudget:            logEntry.TokenBudget,
-			TruncateReason:         logEntry.TruncateReason,
-			DenseHits:              logEntry.DenseHits,
-			SparseHits:             logEntry.SparseHits,
-			DenseParticipation:     logEntry.DenseParticipation,
-			SparseParticipation:    logEntry.SparseParticipation,
-			PrimaryDenseCount:      logEntry.PrimaryDenseCount,
-			PrimarySparseCount:     logEntry.PrimarySparseCount,
-			DualRouteFinalCount:    logEntry.DualRouteFinalCount,
-			DenseContribution:      logEntry.DenseContribution,
-			SparseContribution:     logEntry.SparseContribution,
-			SparseCandidateBefore:  logEntry.SparseCandidateBefore,
-			SparseCandidateAfter:   logEntry.SparseCandidateAfter,
-		}, nil, nil)
+		fallback := retrievalapp.BuildDebugTraceResponse(
+			buildDebugTraceLogInput(logEntry),
+			retrievalapp.SearchMetrics{
+				OriginalQuery:          logEntry.Query,
+				RewriteQuery:           logEntry.Rewrite,
+				FinalQuery:             logEntry.FinalQuery,
+				RewriteStrategy:        logEntry.RewriteStrategy,
+				RewriteApplied:         logEntry.RewriteApplied,
+				ParentChildEnabled:     logEntry.ParentChildEnabled,
+				ParentFillStrategy:     logEntry.ParentFillStrategy,
+				ParentFillCount:        logEntry.ParentFillCount,
+				ParentFillFallback:     logEntry.ParentFillFallback,
+				ParentFillTokens:       logEntry.ParentFillTokens,
+				TopKDecisionReason:     logEntry.TopKDecisionReason,
+				EvidenceGateResult:     logEntry.EvidenceGateResult,
+				RefusalReason:          logEntry.RefusalReason,
+				CitationSupported:      logEntry.CitationSupported,
+				CitationSupportScore:   logEntry.CitationSupportScore,
+				UnsupportedClaimCount:  logEntry.UnsupportedClaimCount,
+				CitationCheckVersion:   logEntry.CitationCheckVersion,
+				CitationCheckLatencyMs: logEntry.CitationCheckLatencyMs,
+				EvidenceGateError:      logEntry.EvidenceGateError,
+				CitationCheckError:     logEntry.CitationCheckError,
+				CandidateTopK:          logEntry.CandidateTopK,
+				FinalTopK:              logEntry.FinalTopK,
+				TokenBudget:            logEntry.TokenBudget,
+				TruncateReason:         logEntry.TruncateReason,
+				DenseHits:              logEntry.DenseHits,
+				SparseHits:             logEntry.SparseHits,
+				DenseParticipation:     logEntry.DenseParticipation,
+				SparseParticipation:    logEntry.SparseParticipation,
+				PrimaryDenseCount:      logEntry.PrimaryDenseCount,
+				PrimarySparseCount:     logEntry.PrimarySparseCount,
+				DualRouteFinalCount:    logEntry.DualRouteFinalCount,
+				DenseContribution:      logEntry.DenseContribution,
+				SparseContribution:     logEntry.SparseContribution,
+				SparseCandidateBefore:  logEntry.SparseCandidateBefore,
+				SparseCandidateAfter:   logEntry.SparseCandidateAfter,
+			}, nil, nil, buildDebugTraceThresholds(),
+		)
 		trace = &fallback
 	}
 	if trace.RequestID == "" {
@@ -3788,31 +3676,8 @@ func GetReleaseStatus(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	stage := config.Global.RAG.Release.Stage
-	strategy := release.StrategyPhase1
-	if config.Global.RAG.FeatureFlags.EnableHybridRetrieval {
-		strategy = release.StrategyPhase2
-	}
-	override := release.GetRuntimeOverride()
-	if override.Active {
-		stage = override.Stage
-		if release.NormalizeStage(stage) == release.StagePhase1 {
-			strategy = release.StrategyPhase1
-		}
-	} else if !config.Global.RAG.Release.Enabled {
-		stage = "legacy_full"
-	} else if release.NormalizeStage(stage) == release.StagePhase1 {
-		strategy = release.StrategyPhase1
-	}
-
-	response.Success(ctx, c, releaseStatusResponse{
-		Config:          config.Global.RAG.Release,
-		RuntimeOverride: override,
-		EffectiveStage:  stage,
-		CurrentStrategy: strategy,
-		StagePlan:       release.StagePlan(stage, config.Global.RAG.Release),
-		RollbackPlan:    release.RollbackPlan(),
-	})
+	svc := governanceinfra.NewReleaseGovernanceService()
+	response.Success(ctx, c, svc.GetReleaseStatus(ctx, config.Global.RAG))
 }
 
 func RollbackRelease(ctx context.Context, c *app.RequestContext) {
@@ -3822,13 +3687,10 @@ func RollbackRelease(ctx context.Context, c *app.RequestContext) {
 
 	userID := middleware.GetUserID(c)
 	reason := firstNonEmptyString(strings.TrimSpace(string(c.Query("reason"))), strings.TrimSpace(c.PostForm("reason")), "manual_rollback")
-	override := release.SetRuntimeOverride(release.StagePhase1, reason, userID)
-	metrics.ObserveReleaseRollback("rollback", release.StagePhase1)
-	response.Success(ctx, c, map[string]interface{}{
-		"rolled_back":      true,
-		"runtime_override": override,
-		"rollback_plan":    release.RollbackPlan(),
-	})
+	svc := governanceinfra.NewReleaseGovernanceService()
+	result := svc.RollbackRelease(ctx, reason, userID)
+	metrics.ObserveReleaseRollback("rollback", govapplication.ReleaseStagePhase1)
+	response.Success(ctx, c, result)
 }
 
 func ActivateRelease(ctx context.Context, c *app.RequestContext) {
@@ -3836,13 +3698,10 @@ func ActivateRelease(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	release.ClearRuntimeOverride()
-	metrics.ObserveReleaseRollback("resume", release.NormalizeStage(config.Global.RAG.Release.Stage))
-	response.Success(ctx, c, map[string]interface{}{
-		"rolled_back":      false,
-		"runtime_override": release.GetRuntimeOverride(),
-		"stage_plan":       release.StagePlan(config.Global.RAG.Release.Stage, config.Global.RAG.Release),
-	})
+	svc := governanceinfra.NewReleaseGovernanceService()
+	result := svc.ActivateRelease(ctx, config.Global.RAG)
+	metrics.ObserveReleaseRollback("resume", svc.NormalizeStage(config.Global.RAG.Release.Stage))
+	response.Success(ctx, c, result)
 }
 
 func GetReleaseSummary(ctx context.Context, c *app.RequestContext) {
@@ -3908,7 +3767,7 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 		summary.StrategyCounts[firstNonEmptyString(item.Strategy, "unknown")]++
 		summary.ReleaseStageCounts[firstNonEmptyString(item.ReleaseStage, "unknown")]++
 		summary.ResultStatusCounts[string(item.ResultStatus)]++
-		summary.EmptyReasonCounts[firstNonEmptyString(item.EmptyReason, retrieval.EmptyReasonNone)]++
+		summary.EmptyReasonCounts[firstNonEmptyString(item.EmptyReason, retrievalapp.EmptyReasonNone)]++
 		summary.RewriteGainBuckets[firstNonEmptyString(item.RewriteGainBucket, "unknown")]++
 		summary.RouteContribution["dense"] += item.DenseContribution
 		summary.RouteContribution["sparse"] += item.SparseContribution
@@ -3918,10 +3777,10 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 		if item.ParentFillCount > 0 {
 			parentFillRequests++
 		}
-		if strings.EqualFold(item.EvidenceGateResult, retrieval.EvidenceGateResultRefused) {
+		if strings.EqualFold(item.EvidenceGateResult, retrievalapp.EvidenceGateResultRefused) {
 			evidenceRefusals++
 		}
-		if strings.Contains(strings.ToLower(item.RewriteStrategy), retrieval.RewriteStrategyModelAssistedShadow) {
+		if strings.Contains(strings.ToLower(item.RewriteStrategy), retrievalapp.RewriteStrategyModelAssistedShadow) {
 			modelRewriteRequests++
 			if item.ResultStatus == model.RetrieveResultStatusError ||
 				item.ResultStatus == model.RetrieveResultStatusTimeout ||
@@ -3937,12 +3796,12 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 		if item.RerankMs > 0 {
 			rerankValues = append(rerankValues, item.RerankMs)
 		}
-		if item.Strategy == release.StrategyPhase2 {
+		if item.Strategy == govapplication.ReleaseStrategyPhase2 {
 			phase2Requests++
 			if item.ResultStatus == model.RetrieveResultStatusError || item.ResultStatus == model.RetrieveResultStatusTimeout {
 				phase2Failures++
 			}
-			if item.EmptyReason == retrieval.EmptyReasonAfterFilter {
+			if item.EmptyReason == retrievalapp.EmptyReasonAfterFilter {
 				phase2EmptyAfterFilter++
 			}
 		}

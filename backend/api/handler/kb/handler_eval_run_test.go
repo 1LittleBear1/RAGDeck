@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"interview-agents/internal/milvus/evaluation"
+	"interview-agents/internal/contexts/evaluation/domain"
 	"interview-agents/internal/model"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -17,33 +17,33 @@ import (
 )
 
 type fakeEvalRunExecutor struct {
-	report *evaluation.Report
+	report *domain.Report
 	err    error
 }
 
-func (f *fakeEvalRunExecutor) Execute(ctx context.Context, run *model.KBEvalRun, dataset []evaluation.DatasetCase) (*evaluation.Report, error) {
+func (f *fakeEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExecutionSpec, dataset []domain.DatasetCase) (*domain.Report, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 	if f.report != nil {
 		return f.report, nil
 	}
-	return &evaluation.Report{
+	return &domain.Report{
 		DatasetSize: len(dataset),
 		GeneratedAt: time.Now(),
-		Results: []evaluation.StrategyResult{
+		Results: []domain.StrategyResult{
 			{
-				Strategy: evaluation.StrategyProfile{Name: run.BaselineProfile, Baseline: true, Mode: "dense"},
-				Metrics:  evaluation.AggregateMetrics{RecallAtK: 0.5, MRR: 0.4, NDCG: 0.45, CitationAccuracy: 0.6, P50LatencyMS: 10, P95LatencyMS: 20},
+				Strategy: domain.StrategyProfile{Name: spec.BaselineProfile, Baseline: true, Mode: "dense"},
+				Metrics:  domain.AggregateMetrics{RecallAtK: 0.5, MRR: 0.4, NDCG: 0.45, CitationAccuracy: 0.6, P50LatencyMS: 10, P95LatencyMS: 20},
 			},
 			{
-				Strategy: evaluation.StrategyProfile{Name: run.CandidateProfile, Candidate: true, Mode: "hybrid"},
-				Metrics:  evaluation.AggregateMetrics{RecallAtK: 0.6, MRR: 0.5, NDCG: 0.55, CitationAccuracy: 0.7, P50LatencyMS: 12, P95LatencyMS: 24},
+				Strategy: domain.StrategyProfile{Name: spec.CandidateProfile, Candidate: true, Mode: "hybrid"},
+				Metrics:  domain.AggregateMetrics{RecallAtK: 0.6, MRR: 0.5, NDCG: 0.55, CitationAccuracy: 0.7, P50LatencyMS: 12, P95LatencyMS: 24},
 			},
 		},
-		Comparison: evaluation.ComparisonSummary{
-			Baseline:              run.BaselineProfile,
-			Candidate:             run.CandidateProfile,
+		Comparison: domain.ComparisonSummary{
+			Baseline:              spec.BaselineProfile,
+			Candidate:             spec.CandidateProfile,
 			RecallDelta:           0.1,
 			MRRDelta:              0.1,
 			NDCGDelta:             0.1,
@@ -51,12 +51,12 @@ func (f *fakeEvalRunExecutor) Execute(ctx context.Context, run *model.KBEvalRun,
 			P95LatencyDeltaMS:     4,
 			P95LatencyDeltaRatio:  0.2,
 		},
-		Gate: evaluation.GateResult{
+		Gate: domain.GateResult{
 			Passed: true,
-			Checks: []evaluation.GateCheck{},
+			Checks: []domain.GateCheck{},
 		},
-		Baseline:  run.BaselineProfile,
-		Candidate: run.CandidateProfile,
+		Baseline:  spec.BaselineProfile,
+		Candidate: spec.CandidateProfile,
 	}, nil
 }
 

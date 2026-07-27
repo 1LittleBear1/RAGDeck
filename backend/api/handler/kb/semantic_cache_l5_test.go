@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/release"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -28,7 +28,7 @@ func TestComputeSemanticCacheGate(t *testing.T) {
 	config.Global.RAG.FeatureFlags.EnableSemanticCache = true
 	config.Global.RAG.Release = config.RAGReleaseConfig{
 		Enabled:       true,
-		Stage:         release.StageSmall,
+		Stage:         govapplication.ReleaseStageSmall,
 		CanaryPercent: 10,
 		BatchPercent:  25,
 	}
@@ -264,7 +264,7 @@ func TestSemanticCacheAcceptanceEndpoint(t *testing.T) {
 	config.Global.RAG.FeatureFlags.EnableSemanticCache = true
 	config.Global.RAG.Release = config.RAGReleaseConfig{
 		Enabled:       true,
-		Stage:         release.StageBatch,
+		Stage:         govapplication.ReleaseStageBatch,
 		CanaryPercent: 10,
 		BatchPercent:  30,
 	}

@@ -41,7 +41,7 @@ rag:
       endpoint: ""
       timeout_ms: 30000
   auth:
-    dev_admin_bypass_enabled: true  # 仅 dev 环境可用
+    dev_admin_bypass_enabled: true  # �?dev 环境可用
     jwt_secret: "your-jwt-secret-key-here"
     access_token_ttl: "2h"
     refresh_token_ttl: "168h"
@@ -77,6 +77,8 @@ rag:
     enable_vector_ops: false
     enable_governance_alerts: false
     enable_semantic_cache: true
+    enable_cleaning: false
+    cleaner_shadow_mode: false
   semantic_cache:
     similarity_threshold: 0.92
     ttl_seconds: 900
@@ -102,7 +104,8 @@ rag:
     rewrite_timeout_ms: 120
     rewrite_max_expansions: 3
     rerank_timeout_ms: 250
-    rerank_model: "jaccard-v1"
+    rerank_model: "cross-encoder-v1"
+    rerank_server_address: "cross-encoder:50051"
   phase3:
     parent_child_fill_strategy: section_window
     parent_child_window_size: 1
@@ -124,6 +127,17 @@ rag:
     internal_roles: ["admin"]
     canary_percent: 5
     batch_percent: 25
+  cleaner:
+    remove_header_footer: false
+    merge_broken_lines: false
+    strip_html: true
+    strip_front_matter: true
+    max_consecutive_blank_lines: 3
+    min_valid_char_ratio: 0.3
+    enable_dedup: true
+    simhash_threshold: 4
+    enable_pii_redaction: true
+    verbose: false
     user_allowlist: []
 
 Embedding:

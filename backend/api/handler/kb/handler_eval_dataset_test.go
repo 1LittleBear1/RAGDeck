@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"interview-agents/internal/milvus/evaluation"
+	"interview-agents/internal/contexts/evaluation/domain"
 	"interview-agents/internal/model"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -154,9 +154,13 @@ func TestEvalDatasetL1Flow(t *testing.T) {
 	if err := os.WriteFile(exportPath, exportResp.Body(), 0o644); err != nil {
 		t.Fatalf("failed to write export file: %v", err)
 	}
-	exportedDataset, err := evaluation.LoadDataset(exportPath)
+	exportData, err := os.ReadFile(exportPath)
 	if err != nil {
-		t.Fatalf("export should be parseable by evaluation.LoadDataset: %v", err)
+		t.Fatalf("failed to read export file: %v", err)
+	}
+	var exportedDataset []domain.DatasetCase
+	if err := json.Unmarshal(exportData, &exportedDataset); err != nil {
+		t.Fatalf("export should be parseable as dataset cases: %v", err)
 	}
 	if len(exportedDataset) < 2 {
 		t.Fatalf("expected exported dataset size >= 2, got %d", len(exportedDataset))

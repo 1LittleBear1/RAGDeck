@@ -11,10 +11,10 @@ import (
 
 	semanticcache "interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/storage"
-	"interview-agents/internal/rag/experiment"
-	"interview-agents/internal/rag/release"
 	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -45,7 +45,7 @@ type semanticCacheLookupInput struct {
 	KBIDs              []uint64
 	QueryType          string
 	StrategyVersion    string
-	ExperimentDecision experiment.Decision
+	ExperimentDecision retrievalapp.ExperimentDecision
 	DebugRequested     bool
 }
 
@@ -231,17 +231,17 @@ func semanticCacheBypassReason(input semanticCacheLookupInput) string {
 	if strings.TrimSpace(input.QueryType) == "" || strings.TrimSpace(input.StrategyVersion) == "" {
 		return "contract_incomplete"
 	}
-	if strings.EqualFold(strings.TrimSpace(input.ExperimentDecision.Group), experiment.GroupShadow) {
+	if strings.EqualFold(strings.TrimSpace(input.ExperimentDecision.Group), retrievalapp.ExperimentGroupShadow) {
 		return "high_risk_experiment"
 	}
 	return ""
 }
 
-func resolveSemanticCacheStrategyVersion(experimentDecision experiment.Decision, releaseDecision release.Decision) string {
+func resolveSemanticCacheStrategyVersion(experimentDecision retrievalapp.ExperimentDecision, releaseDecision govapplication.ReleaseDecision) string {
 	switch experimentDecision.Group {
-	case experiment.GroupCandidate, experiment.GroupShadow:
+	case retrievalapp.ExperimentGroupCandidate, retrievalapp.ExperimentGroupShadow:
 		return firstNonEmptyString(experimentDecision.CandidateVersion, releaseDecision.Strategy)
-	case experiment.GroupBaseline:
+	case retrievalapp.ExperimentGroupBaseline:
 		return firstNonEmptyString(experimentDecision.BaselineVersion, releaseDecision.Strategy)
 	default:
 		return firstNonEmptyString(experimentDecision.BaselineVersion, experimentDecision.CandidateVersion, releaseDecision.Strategy)

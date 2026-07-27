@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"interview-agents/internal/milvus/evaluation"
+	"interview-agents/internal/contexts/evaluation/domain"
 	"interview-agents/internal/model"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -19,20 +19,20 @@ import (
 
 type detailedEvalRunExecutor struct{}
 
-func (d *detailedEvalRunExecutor) Execute(ctx context.Context, run *model.KBEvalRun, dataset []evaluation.DatasetCase) (*evaluation.Report, error) {
+func (d *detailedEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExecutionSpec, dataset []domain.DatasetCase) (*domain.Report, error) {
 	queryID := dataset[0].ID
 	queryText := dataset[0].Query
 	queryTags := dataset[0].Tags
 	queryType := dataset[0].QueryType
 
-	return &evaluation.Report{
+	return &domain.Report{
 		DatasetSize: len(dataset),
 		GeneratedAt: time.Now(),
-		Results: []evaluation.StrategyResult{
+		Results: []domain.StrategyResult{
 			{
-				Strategy: evaluation.StrategyProfile{Name: run.BaselineProfile, Baseline: true, Mode: "dense"},
-				Metrics:  evaluation.AggregateMetrics{RecallAtK: 1, MRR: 0.8, NDCG: 0.9, CitationAccuracy: 1, P50LatencyMS: 10, P95LatencyMS: 20, AvgLatencyMS: 15},
-				Queries: []evaluation.QueryMetrics{
+				Strategy: domain.StrategyProfile{Name: spec.BaselineProfile, Baseline: true, Mode: "dense"},
+				Metrics:  domain.AggregateMetrics{RecallAtK: 1, MRR: 0.8, NDCG: 0.9, CitationAccuracy: 1, P50LatencyMS: 10, P95LatencyMS: 20, AvgLatencyMS: 15},
+				Queries: []domain.QueryMetrics{
 					{
 						QueryID:          queryID,
 						Query:            queryText,
@@ -50,9 +50,9 @@ func (d *detailedEvalRunExecutor) Execute(ctx context.Context, run *model.KBEval
 				},
 			},
 			{
-				Strategy: evaluation.StrategyProfile{Name: run.CandidateProfile, Candidate: true, Mode: "hybrid"},
-				Metrics:  evaluation.AggregateMetrics{RecallAtK: 0, MRR: 0, NDCG: 0, CitationAccuracy: 0, P50LatencyMS: 12, P95LatencyMS: 25, AvgLatencyMS: 18},
-				Queries: []evaluation.QueryMetrics{
+				Strategy: domain.StrategyProfile{Name: spec.CandidateProfile, Candidate: true, Mode: "hybrid"},
+				Metrics:  domain.AggregateMetrics{RecallAtK: 0, MRR: 0, NDCG: 0, CitationAccuracy: 0, P50LatencyMS: 12, P95LatencyMS: 25, AvgLatencyMS: 18},
+				Queries: []domain.QueryMetrics{
 					{
 						QueryID:          queryID,
 						Query:            queryText,
@@ -70,18 +70,18 @@ func (d *detailedEvalRunExecutor) Execute(ctx context.Context, run *model.KBEval
 				},
 			},
 		},
-		Contribution: []evaluation.StrategyDelta{
+		Contribution: []domain.StrategyDelta{
 			{
-				Strategy:    run.CandidateProfile,
-				ComparedTo:  run.BaselineProfile,
+				Strategy:    spec.CandidateProfile,
+				ComparedTo:  spec.BaselineProfile,
 				RecallDelta: -1,
 				MRRDelta:    -0.8,
 				NDCGDelta:   -0.9,
 			},
 		},
-		Comparison: evaluation.ComparisonSummary{
-			Baseline:              run.BaselineProfile,
-			Candidate:             run.CandidateProfile,
+		Comparison: domain.ComparisonSummary{
+			Baseline:              spec.BaselineProfile,
+			Candidate:             spec.CandidateProfile,
 			RecallDelta:           -1,
 			MRRDelta:              -0.8,
 			NDCGDelta:             -0.9,
@@ -89,14 +89,14 @@ func (d *detailedEvalRunExecutor) Execute(ctx context.Context, run *model.KBEval
 			P95LatencyDeltaMS:     5,
 			P95LatencyDeltaRatio:  0.25,
 		},
-		Gate: evaluation.GateResult{
+		Gate: domain.GateResult{
 			Passed: false,
-			Checks: []evaluation.GateCheck{
+			Checks: []domain.GateCheck{
 				{Name: "recall_at_k_delta", Actual: -1, Expected: 0.08, Passed: false, Message: "candidate recall gain must stay above threshold"},
 			},
 		},
-		Baseline:  run.BaselineProfile,
-		Candidate: run.CandidateProfile,
+		Baseline:  spec.BaselineProfile,
+		Candidate: spec.CandidateProfile,
 	}, nil
 }
 
@@ -105,7 +105,7 @@ func TestEvalReportEndpoints(t *testing.T) {
 	dataset := seedReadyEvalDataset(t)
 
 	if err := model.KBRetrieveLogDao.Create(&model.KBRetrieveLog{
-		RequestID:    buildEvalRequestID("baseline-report", "ready-case"),
+		RequestID:    domain.BuildEvalRequestID("baseline-report", "ready-case"),
 		UserID:       7,
 		Query:        "golang interface nil",
 		ResultStatus: model.RetrieveResultStatusSuccess,
@@ -113,7 +113,7 @@ func TestEvalReportEndpoints(t *testing.T) {
 		t.Fatalf("failed to seed baseline retrieve log: %v", err)
 	}
 	if err := model.KBRetrieveLogDao.Create(&model.KBRetrieveLog{
-		RequestID:    buildEvalRequestID("candidate-report", "ready-case"),
+		RequestID:    domain.BuildEvalRequestID("candidate-report", "ready-case"),
 		UserID:       7,
 		Query:        "golang interface nil",
 		ResultStatus: model.RetrieveResultStatusSuccess,
@@ -158,8 +158,8 @@ func TestEvalReportEndpoints(t *testing.T) {
 		t.Fatalf("expected report 200, got %d", reportResp.StatusCode())
 	}
 	var reportPayload struct {
-		Code int               `json:"code"`
-		Data evaluation.Report `json:"data"`
+		Code int          `json:"code"`
+		Data domain.Report `json:"data"`
 	}
 	decodeJSONResponse(t, reportResp.Body(), &reportPayload)
 	if reportPayload.Code != 200 || reportPayload.Data.Baseline != "baseline-report" || reportPayload.Data.Candidate != "candidate-report" {
@@ -197,7 +197,7 @@ func TestEvalReportEndpoints(t *testing.T) {
 	if exportJSONResp.StatusCode() != http.StatusOK {
 		t.Fatalf("expected export json 200, got %d", exportJSONResp.StatusCode())
 	}
-	var exportedReport evaluation.Report
+	var exportedReport domain.Report
 	if err := json.Unmarshal(exportJSONResp.Body(), &exportedReport); err != nil {
 		t.Fatalf("failed to parse exported json report: %v", err)
 	}

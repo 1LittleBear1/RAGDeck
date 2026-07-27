@@ -4,8 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
-	"interview-agents/internal/rag/phase3"
+	govdomain "interview-agents/internal/contexts/governance/domain"
 )
 
 func baseValidRAGConfig() *Config {
@@ -634,13 +635,13 @@ func TestRAGFeatureFlagsPhase3StrategyFlags(t *testing.T) {
 	}
 
 	got := flags.Phase3StrategyFlags()
-	if len(got) != len(phase3.ManagedFeatureFlags()) {
-		t.Fatalf("Phase3StrategyFlags len = %d, want %d", len(got), len(phase3.ManagedFeatureFlags()))
+	if len(got) != len(govdomain.ManagedFeatureFlags()) {
+		t.Fatalf("Phase3StrategyFlags len = %d, want %d", len(got), len(govdomain.ManagedFeatureFlags()))
 	}
-	if !got[phase3.FlagParentChildRetrieval] || !got[phase3.FlagStrategicTopK] || !got[phase3.FlagCitationConsistency] {
+	if !got[govdomain.FlagParentChildRetrieval] || !got[govdomain.FlagStrategicTopK] || !got[govdomain.FlagCitationConsistency] {
 		t.Fatalf("Phase3StrategyFlags missing enabled flags: %+v", got)
 	}
-	if got[phase3.FlagEvidenceRefusal] || got[phase3.FlagDomainTerms] || got[phase3.FlagModelAssistedRewrite] {
+	if got[govdomain.FlagEvidenceRefusal] || got[govdomain.FlagDomainTerms] || got[govdomain.FlagModelAssistedRewrite] {
 		t.Fatalf("Phase3StrategyFlags unexpected enabled flags: %+v", got)
 	}
 }
@@ -648,12 +649,12 @@ func TestRAGFeatureFlagsPhase3StrategyFlags(t *testing.T) {
 func TestRAGFeatureFlagsGetAndSetPhase3StrategyFlag(t *testing.T) {
 	var flags RAGFeatureFlags
 
-	if ok := flags.SetPhase3StrategyFlag(phase3.FlagModelAssistedRewrite, true); !ok {
+	if ok := flags.SetPhase3StrategyFlag(govdomain.FlagModelAssistedRewrite, true); !ok {
 		t.Fatal("SetPhase3StrategyFlag should accept managed flag")
 	}
-	value, ok := flags.GetPhase3StrategyFlag(phase3.FlagModelAssistedRewrite)
+	value, ok := flags.GetPhase3StrategyFlag(govdomain.FlagModelAssistedRewrite)
 	if !ok || !value {
-		t.Fatalf("GetPhase3StrategyFlag(%q) = (%t, %t), want (true, true)", phase3.FlagModelAssistedRewrite, value, ok)
+		t.Fatalf("GetPhase3StrategyFlag(%q) = (%t, %t), want (true, true)", govdomain.FlagModelAssistedRewrite, value, ok)
 	}
 
 	if ok := flags.SetPhase3StrategyFlag("RAG_UNKNOWN_FLAG", true); ok {
@@ -770,5 +771,193 @@ func TestSemanticCacheContract(t *testing.T) {
 	}
 	if len(contract.BypassReasons) != 4 {
 		t.Fatalf("expected 4 bypass reasons, got %d", len(contract.BypassReasons))
+	}
+}
+
+// ValidateAuthProductionSafety 是生产环境上线前的最后一道权限安全闸门，
+// 任何回归（如误开放 dev 旁路、占位 JWT secret、bootstrap 残留）都会导致生产环境被未授权访问。
+// 以下用例固化每一条规则的边界，确保该闸门不会被无声破坏。
+func TestValidateAuthProductionSafety_NonProdSkipped(t *testing.T) {
+	// 非 prod 环境即使存在危险配置也应直接放行，避免阻塞开发/预发
+	cfg := &Config{RAG: RAGConfig{Environment: "dev", Auth: AuthConfig{DevAdminBypassEnabled: true}}}
+	if err := cfg.ValidateAuthProductionSafety(); err != nil {
+		t.Fatalf("expected nil in non-prod, got %v", err)
+	}
+}
+
+func TestValidateAuthProductionSafety_NilConfig(t *testing.T) {
+	var cfg *Config
+	if err := cfg.ValidateAuthProductionSafety(); err == nil {
+		t.Fatal("expected error when config is nil")
+	}
+}
+
+func TestValidateAuthProductionSafety_ProdDevBypassEnabled(t *testing.T) {
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{DevAdminBypassEnabled: true, JWTSecret: "strong-secret"}}}
+	if err := cfg.ValidateAuthProductionSafety(); err == nil {
+		t.Fatal("expected error when dev admin bypass enabled in prod")
+	}
+}
+
+func TestValidateAuthProductionSafety_ProdEmptyJWTSecret(t *testing.T) {
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: ""}}}
+	if err := cfg.ValidateAuthProductionSafety(); err == nil {
+		t.Fatal("expected error when jwt secret is empty in prod")
+	}
+}
+
+func TestValidateAuthProductionSafety_ProdPlaceholderJWTSecret(t *testing.T) {
+	// 占位符 secret 必须被识别为不安全，防止示例配置直接进入生产
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: "your-jwt-secret-key-here"}}}
+	if err := cfg.ValidateAuthProductionSafety(); err == nil {
+		t.Fatal("expected error when jwt secret is default placeholder in prod")
+	}
+}
+
+func TestValidateAuthProductionSafety_ProdBootstrapEnabled(t *testing.T) {
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: "strong-secret", BootstrapEnabled: true}}}
+	if err := cfg.ValidateAuthProductionSafety(); err == nil {
+		t.Fatal("expected error when bootstrap enabled in prod")
+	}
+}
+
+func TestValidateAuthProductionSafety_ProdValid(t *testing.T) {
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: "strong-secret"}}}
+	if err := cfg.ValidateAuthProductionSafety(); err != nil {
+		t.Fatalf("expected nil for valid prod config, got %v", err)
+	}
+}
+
+// GetAccessTokenTTL / GetRefreshTokenTTL 负责解析用户可配置的 token 过期时间，
+// 非法输入必须安全回退到默认值，否则会导致 token 永不过期或立即失效。
+func TestAuthConfig_GetAccessTokenTTL(t *testing.T) {
+	cases := []struct {
+		name string
+		ttl  string
+		want time.Duration
+	}{
+		{"empty falls back to 2h", "", 2 * time.Hour},
+		{"valid duration", "30m", 30 * time.Minute},
+		{"invalid falls back to 2h", "not-a-duration", 2 * time.Hour},
+		{"whitespace trimmed", "  1h  ", time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := AuthConfig{AccessTokenTTL: tc.ttl}
+			if got := auth.GetAccessTokenTTL(); got != tc.want {
+				t.Fatalf("GetAccessTokenTTL() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAuthConfig_GetRefreshTokenTTL(t *testing.T) {
+	cases := []struct {
+		name string
+		ttl  string
+		want time.Duration
+	}{
+		{"empty falls back to 168h", "", 168 * time.Hour},
+		{"valid duration", "24h", 24 * time.Hour},
+		{"invalid falls back to 168h", "abc", 168 * time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := AuthConfig{RefreshTokenTTL: tc.ttl}
+			if got := auth.GetRefreshTokenTTL(); got != tc.want {
+				t.Fatalf("GetRefreshTokenTTL() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// normalizePhase4Aliases 维护 Phase4 治理开关之间的双向别名归一化，
+// 错误的归一化会导致功能开关在某一别名下被误启用/关闭，影响成本治理与审计可见性。
+func TestNormalizePhase4Aliases_NilSafe(t *testing.T) {
+	var flags *RAGFeatureFlags
+	flags.normalizePhase4Aliases() // 不应 panic
+}
+
+func TestNormalizePhase4Aliases_CostGovernanceBidirectional(t *testing.T) {
+	// EnableCostGovernance -> EnableCostDashboard
+	governance := &RAGFeatureFlags{EnableCostGovernance: true}
+	governance.normalizePhase4Aliases()
+	if !governance.EnableCostDashboard {
+		t.Fatal("EnableCostGovernance should normalize EnableCostDashboard to true")
+	}
+
+	// EnableCostDashboard -> EnableCostGovernance
+	dashboard := &RAGFeatureFlags{EnableCostDashboard: true}
+	dashboard.normalizePhase4Aliases()
+	if !dashboard.EnableCostGovernance {
+		t.Fatal("EnableCostDashboard should normalize EnableCostGovernance to true")
+	}
+}
+
+func TestNormalizePhase4Aliases_AuditCenterBidirectional(t *testing.T) {
+	audit := &RAGFeatureFlags{EnableAuditCenter: true}
+	audit.normalizePhase4Aliases()
+	if !audit.EnableComplianceAudit {
+		t.Fatal("EnableAuditCenter should normalize EnableComplianceAudit to true")
+	}
+
+	compliance := &RAGFeatureFlags{EnableComplianceAudit: true}
+	compliance.normalizePhase4Aliases()
+	if !compliance.EnableAuditCenter {
+		t.Fatal("EnableComplianceAudit should normalize EnableAuditCenter to true")
+	}
+}
+
+func TestNormalizePhase4Aliases_VectorOpsTransitiveClosure(t *testing.T) {
+	// 正向：EnableVectorOps 应同时点亮三个子开关
+	vec := &RAGFeatureFlags{EnableVectorOps: true}
+	vec.normalizePhase4Aliases()
+	if !vec.EnableMilvusOpsTooling || !vec.EnableIndexLifecycle || !vec.EnableCollectionSwitchGuard {
+		t.Fatalf("EnableVectorOps should normalize all sub-flags to true, got %+v", vec)
+	}
+
+	// 反向：任一子开关为 true 都应点亮 EnableVectorOps。
+	// 注意：归一化按代码顺序分两步单向执行（vector_ops→子开关 在前，子开关→vector_ops 在后），
+	// 并非传递闭包——仅设一个子开关时不会反向点亮其余子开关。此处固化该边界语义，
+	// 防止未来误改为传递闭包而改变治理开关的可见性行为。
+	for name, setup := range map[string]func(*RAGFeatureFlags){
+		"milvus_ops_tooling": func(f *RAGFeatureFlags) { f.EnableMilvusOpsTooling = true },
+		"index_lifecycle":    func(f *RAGFeatureFlags) { f.EnableIndexLifecycle = true },
+		"collection_switch":  func(f *RAGFeatureFlags) { f.EnableCollectionSwitchGuard = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			flags := &RAGFeatureFlags{}
+			setup(flags)
+			flags.normalizePhase4Aliases()
+			if !flags.EnableVectorOps {
+				t.Fatalf("%s=true should normalize EnableVectorOps to true", name)
+			}
+		})
+	}
+}
+
+func TestNormalizePhase4Aliases_GovernanceAlertsBidirectional(t *testing.T) {
+	alerts := &RAGFeatureFlags{EnableGovernanceAlerts: true}
+	alerts.normalizePhase4Aliases()
+	if !alerts.EnableExperimentPlatform {
+		t.Fatal("EnableGovernanceAlerts should normalize EnableExperimentPlatform to true")
+	}
+
+	exp := &RAGFeatureFlags{EnableExperimentPlatform: true}
+	exp.normalizePhase4Aliases()
+	if !exp.EnableGovernanceAlerts {
+		t.Fatal("EnableExperimentPlatform should normalize EnableGovernanceAlerts to true")
+	}
+}
+
+func TestNormalizePhase4Aliases_NoOpWhenAllDisabled(t *testing.T) {
+	flags := &RAGFeatureFlags{}
+	flags.normalizePhase4Aliases()
+	if flags.EnableCostGovernance || flags.EnableCostDashboard ||
+		flags.EnableAuditCenter || flags.EnableComplianceAudit ||
+		flags.EnableVectorOps || flags.EnableMilvusOpsTooling ||
+		flags.EnableIndexLifecycle || flags.EnableCollectionSwitchGuard ||
+		flags.EnableGovernanceAlerts || flags.EnableExperimentPlatform {
+		t.Fatalf("no flag should be enabled when all are disabled, got %+v", flags)
 	}
 }

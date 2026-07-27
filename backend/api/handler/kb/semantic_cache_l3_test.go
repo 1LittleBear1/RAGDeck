@@ -5,9 +5,8 @@ import (
 	"testing"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/milvus/retrieval"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
 )
 
 func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
@@ -26,7 +25,7 @@ func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
 		KBIDs:              []uint64{1},
 		QueryType:          "general",
 		StrategyVersion:    "phase1",
-		ExperimentDecision: experiment.Decision{Group: experiment.GroupBaseline},
+		ExperimentDecision: retrievalapp.ExperimentDecision{Group: retrievalapp.ExperimentGroupBaseline},
 		ResultStatus:       model.RetrieveResultStatusSuccess,
 		Response: retrieveResponse{
 			Items: []retrieveItem{
@@ -36,7 +35,7 @@ func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
 	}
 
 	refused := base
-	refused.Response.Refusal = &refusalPayload{Reason: "No-Retrieval-Hit"}
+	refused.Response.Refusal = &retrievalapp.RefusalPayload{Reason: "No-Retrieval-Hit"}
 	if reason := shouldSemanticCacheBackfill(refused); reason != "evidence_refusal" {
 		t.Fatalf("refusal reason = %q, want evidence_refusal", reason)
 	}
@@ -49,7 +48,7 @@ func TestShouldSemanticCacheBackfillRejectsUnsafeResults(t *testing.T) {
 
 	filtered := base
 	filtered.ResultStatus = model.RetrieveResultStatusFilteredOut
-	filtered.Response.EvidenceGateResult = retrieval.EvidenceGateResultRefused
+	filtered.Response.EvidenceGateResult = retrievalapp.EvidenceGateResultRefused
 	if reason := shouldSemanticCacheBackfill(filtered); reason != "evidence_refusal" {
 		t.Fatalf("filtered reason = %q, want evidence_refusal", reason)
 	}
@@ -75,7 +74,7 @@ func TestBackfillSemanticCacheWritesEntry(t *testing.T) {
 		KBIDs:              []uint64{3, 1},
 		QueryType:          "general",
 		StrategyVersion:    "phase1",
-		ExperimentDecision: experiment.Decision{Group: experiment.GroupBaseline},
+		ExperimentDecision: retrievalapp.ExperimentDecision{Group: retrievalapp.ExperimentGroupBaseline},
 		RetrieverVersion:   "phase1-dense-v1",
 		ResultStatus:       model.RetrieveResultStatusSuccess,
 		Response: retrieveResponse{

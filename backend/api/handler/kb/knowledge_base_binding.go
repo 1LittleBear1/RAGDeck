@@ -4,25 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"os"
 	"sort"
-	"strconv"
 	"strings"
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	"interview-agents/internal/contexts/kb/application"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
+	retrievalinfra "interview-agents/internal/contexts/retrieval/infrastructure"
+	kbdto "interview-agents/internal/contexts/kb/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
-	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
-	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/cloudwego/hertz/pkg/app"
-	"gorm.io/gorm"
 )
 
 type kbRetrieveTarget struct {
@@ -122,18 +119,22 @@ func buildKnowledgeBaseRetrieveTargets(kbIDs []uint64) ([]kbRetrieveTarget, stri
 	return targets, label, nil
 }
 
+// searchKnowledgeBaseTarget 是旧路径回滚函数（当前未被调用）。
+// Wave 6：参数从 *retrieval.RetrieverService 改为 *retrievalinfra.DenseRetrieverAdapter，
+// 返回类型从 *retrieval.SearchResult 改为 *retrievalapp.SearchResult，
+// 通过 adapter 做类型转换，handler 不再直接引用 internal/milvus/retrieval 数据类型。
 func searchKnowledgeBaseTarget(
 	ctx context.Context,
 	manager *milvus.MilvusManager,
-	retrieverService *retrieval.RetrieverService,
+	denseAdapter *retrievalinfra.DenseRetrieverAdapter,
 	useHybrid bool,
 	query string,
 	topK int,
 	target kbRetrieveTarget,
 	requestID string,
 	queryType string,
-	experimentDecision experiment.Decision,
-) (*retrieval.SearchResult, error) {
+	experimentDecision retrievalapp.ExperimentDecision,
+) (*retrievalapp.SearchResult, error) {
 	expr := buildKBFilterExpr(target.KBIDs)
 	activeKBID := uint64(0)
 	if len(target.KBIDs) == 1 {
@@ -141,7 +142,7 @@ func searchKnowledgeBaseTarget(
 	}
 
 	if useHybrid {
-		searchOpts := &retrieval.RetrieveOptions{
+		searchOpts := &retrievalapp.RetrieveOptions{
 			TopK:             topK,
 			Collection:       target.Collection,
 			Expr:             expr,
@@ -160,21 +161,30 @@ func searchKnowledgeBaseTarget(
 				searchOpts.CandidateTopK = experimentDecision.Override.CandidateTopK
 			}
 		}
-		return manager.GetHybridRetriever().SearchWithMetrics(ctx, query, searchOpts)
+		hybridAdapter := retrievalinfra.NewHybridRetrieverAdapter(manager.GetHybridRetriever())
+		result, err := hybridAdapter.SearchRaw(ctx, query, retrievalapp.RetrieveOptionsFromApp(searchOpts))
+		if err != nil {
+			return nil, err
+		}
+		return retrievalapp.SearchResultToApp(result), nil
 	}
 
-	searchOpts := &retrieval.RetrieveOptions{
+	searchOpts := &retrievalapp.RetrieveOptions{
 		TopK:             topK,
 		Collection:       target.Collection,
 		Expr:             expr,
 		KBScope:          "global",
 		ActiveGlobalKBID: activeKBID,
 	}
-	return retrieverService.RetrieveWithOptionsAndMetrics(ctx, query, searchOpts)
+	result, err := denseAdapter.SearchRaw(ctx, query, retrievalapp.RetrieveOptionsFromApp(searchOpts))
+	if err != nil {
+		return nil, err
+	}
+	return retrievalapp.SearchResultToApp(result), nil
 }
 
-func mergeKnowledgeBaseSearchResults(results []*retrieval.SearchResult, collectionLabel string, topK int, useHybrid bool) *retrieval.SearchResult {
-	merged := &retrieval.SearchResult{
+func mergeKnowledgeBaseSearchResults(results []*retrievalapp.SearchResult, collectionLabel string, topK int, useHybrid bool) *retrievalapp.SearchResult {
+	merged := &retrievalapp.SearchResult{
 		Documents: []*schema.Document{},
 	}
 	if len(results) == 0 {
@@ -248,9 +258,9 @@ func mergeKnowledgeBaseSearchResults(results []*retrieval.SearchResult, collecti
 	merged.Metrics.SparseContribution = finalSummary.PrimarySparseCount
 	if merged.Metrics.RetrieverVersion == "" {
 		if useHybrid {
-			merged.Metrics.RetrieverVersion = retrieval.HybridRetrieverVersion
+			merged.Metrics.RetrieverVersion = retrievalapp.HybridRetrieverVersion
 		} else {
-			merged.Metrics.RetrieverVersion = retrieval.DenseRetrieverVersion
+			merged.Metrics.RetrieverVersion = retrievalapp.DenseRetrieverVersion
 		}
 	}
 	return merged
@@ -321,112 +331,28 @@ func DeleteKnowledgeBase(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	kb, err := mustKnowledgeBaseExistForActor(c, kbID)
+	factory := getKBFactory()
+	if factory == nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("KB factory not initialized", nil))
+		return
+	}
+
+	result, err := factory.KBService().Delete(ctx, kbID, actorScope(c), getOperationReason(c))
 	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
+		switch {
+		case errors.Is(err, application.ErrKBNotFound):
+			response.ErrorFromErr(ctx, c, myerrors.NewNotFoundError("knowledge base"))
+		case errors.Is(err, application.ErrKBHasActiveJobs):
+			response.BadRequest(ctx, c, "knowledge base has active ingest jobs, cancel or wait for them first")
+		default:
+			response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to delete knowledge base", err))
+		}
 		return
 	}
 
-	collection, err := ensureKnowledgeBaseCollectionAssigned(kb)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to resolve knowledge base collection", err))
-		return
-	}
-
-	activeStatuses := []model.KBIngestJobStatus{
-		model.KBIngestJobStatusPending,
-		model.KBIngestJobStatusProcessing,
-		model.KBIngestJobStatusRetrying,
-	}
-	var activeJobs int64
-	if err := repository.GetDB().
-		Model(&model.KBIngestJob{}).
-		Where("kb_id = ? AND status IN ?", kbID, activeStatuses).
-		Count(&activeJobs).Error; err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to inspect knowledge base jobs", err))
-		return
-	}
-	if activeJobs > 0 {
-		response.BadRequest(ctx, c, "knowledge base has active ingest jobs, cancel or wait for them first")
-		return
-	}
-
-	docs := make([]*model.KBDocument, 0)
-	if err := repository.GetDB().Where("kb_id = ?", kbID).Find(&docs).Error; err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to load knowledge base documents", err))
-		return
-	}
-
-	jobIDs := make([]uint64, 0)
-	if err := repository.GetDB().Model(&model.KBIngestJob{}).Where("kb_id = ?", kbID).Pluck("id", &jobIDs).Error; err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to load knowledge base jobs", err))
-		return
-	}
-
-	if err := repository.GetDB().Transaction(func(tx *gorm.DB) error {
-		if len(jobIDs) > 0 {
-			if err := tx.Where("job_id IN ?", jobIDs).Delete(&model.KBJobOperationLog{}).Error; err != nil {
-				return err
-			}
-		}
-		if err := tx.Where("kb_id = ?", kbID).Delete(&model.KBIngestJob{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&model.KBDocument{}).
-			Where("kb_id = ?", kbID).
-			Updates(map[string]interface{}{
-				"deleted":   1,
-				"status":    model.KBDocumentStatusFailed,
-				"error_msg": "knowledge base deleted",
-			}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("id = ?", kbID).Delete(&model.KBKnowledgeBase{}).Error; err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to delete knowledge base", err))
-		return
-	}
-
-	for _, doc := range docs {
-		if doc == nil || strings.TrimSpace(doc.StoragePath) == "" {
-			continue
-		}
-		if err := os.Remove(doc.StoragePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("[KB Delete] failed to remove source file: kb_id=%d document_id=%d path=%s err=%v", kbID, doc.ID, doc.StoragePath, err)
-		}
-	}
-
-	if config.Global.RAG.Enabled {
-		if manager, getErr := milvus.GetMilvusManager(); getErr == nil && manager.GetClient() != nil && collection != "" {
-			if exists, existsErr := manager.GetClient().HasCollection(ctx, collection); existsErr != nil {
-				log.Printf("[KB Delete] failed to inspect collection: kb_id=%d collection=%s err=%v", kbID, collection, existsErr)
-			} else if exists {
-				if err := manager.GetClient().DropCollection(ctx, collection); err != nil {
-					log.Printf("[KB Delete] failed to drop collection: kb_id=%d collection=%s err=%v", kbID, collection, err)
-				}
-			}
-		}
-	}
-
-	persistAuditEvent(&model.KBAuditEvent{
-		AuditTraceID: fmt.Sprintf("audit-kb-delete-%d", kbID),
-		OperatorID:   userID,
-		UserID:       userID,
-		KBID:         kbID,
-		Action:       "knowledge_base_delete",
-		ResourceType: "knowledge_base",
-		ResourceID:   strconv.FormatUint(kbID, 10),
-		Result:       "deleted",
-		Reason:       getOperationReason(c),
-		AfterData:    fmt.Sprintf(`{"vector_collection":"%s"}`, collection),
-	})
-
-	response.Success(ctx, c, map[string]interface{}{
-		"kb_id":             kbID,
-		"deleted":           true,
-		"vector_collection": collection,
+	response.Success(ctx, c, kbdto.DeleteKBResponse{
+		KBID:             result.KBID,
+		Deleted:          true,
+		VectorCollection: result.VectorCollection,
 	})
 }

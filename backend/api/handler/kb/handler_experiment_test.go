@@ -7,7 +7,10 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/rag/experiment"
+	govdomain "interview-agents/internal/contexts/governance/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -29,14 +32,14 @@ func TestExperimentHandlersLifecycle(t *testing.T) {
 
 	saveResp := performJSONRequest(t, h, http.MethodPost, "/api/admin/kb/experiments", map[string]interface{}{
 		"experiment_name":    "rewrite shadow",
-		"strategy_type":      experiment.StrategyTypeRewrite,
+		"strategy_type":      governanceinfra.StrategyTypeRewrite,
 		"baseline_version":   "rewrite_on",
 		"candidate_version":  "rewrite_off",
 		"traffic_ratio":      20,
-		"target_environment": experiment.EnvAll,
+		"target_environment": governanceinfra.EnvAll,
 		"shadow_mode":        true,
 		"owner":              "admin",
-		"status":             experiment.StatusRunning,
+		"status":             governanceinfra.StatusRunning,
 		"start_time":         time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
 		"end_time":           time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
 	})
@@ -51,7 +54,7 @@ func TestExperimentHandlersLifecycle(t *testing.T) {
 	var listPayload struct {
 		Code int `json:"code"`
 		Data struct {
-			Items []experiment.ConfigRecord `json:"items"`
+			Items []govinterfaces.ExperimentRecordDTO `json:"items"`
 		} `json:"data"`
 	}
 	decodeJSONResponse(t, listResp.Body(), &listPayload)
@@ -70,14 +73,15 @@ func TestExperimentHandlersLifecycle(t *testing.T) {
 func TestExperimentDecideTopKCandidate(t *testing.T) {
 	resetExperimentHandlerState(t)
 
-	_, err := experiment.Save(experiment.ConfigRecord{
+	svc := governanceinfra.NewExperimentGovernanceService(&config.Global)
+	_, err := svc.SaveExperiment(context.Background(), govdomain.ExperimentRecord{
 		ExperimentName:    "topk candidate",
-		StrategyType:      experiment.StrategyTypeCandidateTopK,
+		StrategyType:      governanceinfra.StrategyTypeCandidateTopK,
 		BaselineVersion:   "topk:5",
 		CandidateVersion:  "topk:11",
 		TrafficRatio:      100,
-		TargetEnvironment: experiment.EnvAll,
-		Status:            experiment.StatusRunning,
+		TargetEnvironment: governanceinfra.EnvAll,
+		Status:            governanceinfra.StatusRunning,
 		StartTime:         time.Now().UTC().Add(-time.Hour),
 		EndTime:           time.Now().UTC().Add(time.Hour),
 	})
@@ -85,8 +89,9 @@ func TestExperimentDecideTopKCandidate(t *testing.T) {
 		t.Fatalf("save experiment failed: %v", err)
 	}
 
-	decision := experiment.Decide(&config.Global, 12, "user", []uint64{1}, "how does topk work", "req-topk", 5)
-	if !decision.Matched || decision.Group != experiment.GroupCandidate {
+	adapter := governanceinfra.NewExperimentAdapter(&config.Global)
+	decision := adapter.Decide(context.Background(), &config.Global, 12, "user", []uint64{1}, "how does topk work", "req-topk", 5)
+	if !decision.Matched || decision.Group != retrievalapp.ExperimentGroupCandidate {
 		t.Fatalf("unexpected decision: %+v", decision)
 	}
 	if decision.Override.CandidateTopK != 11 {

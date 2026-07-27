@@ -513,26 +513,41 @@ func TestCrossEncoderReranker(t *testing.T) {
 
 #### 步骤 1: 启动所有服务
 
+**推荐方式：Docker Compose（一键启动所有依赖）**
 ```bash
-# 终端 1: Cross-Encoder
+# 在项目根目录
+docker-compose up -d
+```
+
+**或者：本地开发模式（需要先启动 Docker 服务）**
+```bash
+# 终端 1: Cross-Encoder (Docker)
 cd backend/services/cross-encoder
 docker run -p 50051:50051 cross-encoder
 
-# 终端 2: Go 后端
+# 终端 2: Go 后端 (需要 MySQL/Redis/Milvus 先运行)
 cd backend
-make run
+go run ./cmd/rag-server
 ```
+
+**重要说明**:
+- 直接运行 `go run ./cmd/rag-server` 需要 MySQL、Redis、Milvus 都已在本地运行
+- 如果只想快速测试，推荐使用 `docker-compose up -d`
 
 #### 步骤 2: 测试检索
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/retrieve \
+curl -X POST http://localhost:8899/api/v1/retrieve \
   -H "Content-Type: application/json" \
   -d '{
-    "kb_id": "test-kb",
+    "kb_id": "test-kb-id",
     "query": "什么是 RAG？"
   }'
 ```
+
+**注意**:
+- 端口是 `8899`，不是 `8080`
+- 需要先创建知识库 `kb_id`（在 Docker 环境下通过管理后台创建）
 
 **预期**: 返回的结果应该比之前更相关！
 

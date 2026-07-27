@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"interview-agents/internal/config"
-	"interview-agents/internal/rag/phase3"
-	"interview-agents/internal/rag/phase3admin"
+	govdomain "interview-agents/internal/contexts/governance/domain"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -27,17 +27,17 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 	var flagsPayload struct {
 		Code int `json:"code"`
 		Data struct {
-			Items []phase3admin.FlagState `json:"items"`
+			Items []govinterfaces.FlagStateDTO `json:"items"`
 		} `json:"data"`
 	}
 	decodeJSONResponse(t, flagsResp.Body(), &flagsPayload)
-	if len(flagsPayload.Data.Items) != len(phase3.ManagedFeatureFlags()) {
-		t.Fatalf("flags len = %d, want %d", len(flagsPayload.Data.Items), len(phase3.ManagedFeatureFlags()))
+	if len(flagsPayload.Data.Items) != len(govdomain.ManagedFeatureFlags()) {
+		t.Fatalf("flags len = %d, want %d", len(flagsPayload.Data.Items), len(govdomain.ManagedFeatureFlags()))
 	}
 
-	updateShadowResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+phase3.FlagModelAssistedRewrite, map[string]interface{}{
+	updateShadowResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+govdomain.FlagModelAssistedRewrite, map[string]interface{}{
 		"enabled":            true,
-		"status":             phase3.StatusShadow,
+		"status":             govdomain.FlagStatusShadow,
 		"rollout_percentage": 10,
 		"reason":             "shadow rollout",
 	})
@@ -45,14 +45,14 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 		t.Fatalf("expected shadow update 200, got %d body=%s", updateShadowResp.StatusCode(), string(updateShadowResp.Body()))
 	}
 
-	versionsResp := ut.PerformRequest(h.Engine, http.MethodGet, "/api/admin/kb/strategy/versions?flag_key="+phase3.FlagModelAssistedRewrite, nil).Result()
+	versionsResp := ut.PerformRequest(h.Engine, http.MethodGet, "/api/admin/kb/strategy/versions?flag_key="+govdomain.FlagModelAssistedRewrite, nil).Result()
 	if versionsResp.StatusCode() != http.StatusOK {
 		t.Fatalf("expected list versions 200, got %d", versionsResp.StatusCode())
 	}
 	var versionsPayload struct {
 		Code int `json:"code"`
 		Data struct {
-			Items []phase3admin.VersionRecord `json:"items"`
+			Items []govinterfaces.VersionRecordDTO `json:"items"`
 			Total int                         `json:"total"`
 		} `json:"data"`
 	}
@@ -68,16 +68,16 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 	}
 	var versionDetailPayload struct {
 		Code int                       `json:"code"`
-		Data phase3admin.VersionRecord `json:"data"`
+		Data govinterfaces.VersionRecordDTO `json:"data"`
 	}
 	decodeJSONResponse(t, versionDetailResp.Body(), &versionDetailPayload)
 	if versionDetailPayload.Data.VersionID != targetVersionID {
 		t.Fatalf("version detail id = %q, want %q", versionDetailPayload.Data.VersionID, targetVersionID)
 	}
 
-	updateEnabledResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+phase3.FlagModelAssistedRewrite, map[string]interface{}{
+	updateEnabledResp := performJSONRequest(t, h, http.MethodPatch, "/api/admin/kb/strategy/flags/"+govdomain.FlagModelAssistedRewrite, map[string]interface{}{
 		"enabled":            true,
-		"status":             phase3.StatusEnabled,
+		"status":             govdomain.FlagStatusEnabled,
 		"rollout_percentage": 100,
 		"reason":             "promote to enabled",
 	})
@@ -96,7 +96,7 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 		Code int `json:"code"`
 		Data struct {
 			Status       string                  `json:"status"`
-			ChangedFlags []phase3admin.FlagState `json:"changed_flags"`
+			ChangedFlags []govinterfaces.FlagStateDTO `json:"changed_flags"`
 		} `json:"data"`
 	}
 	decodeJSONResponse(t, rollbackResp.Body(), &rollbackPayload)
@@ -106,7 +106,7 @@ func TestStrategyHandlersLifecycle(t *testing.T) {
 	if len(rollbackPayload.Data.ChangedFlags) != 1 {
 		t.Fatalf("changed flags len = %d, want 1", len(rollbackPayload.Data.ChangedFlags))
 	}
-	if rollbackPayload.Data.ChangedFlags[0].Status != phase3.StatusShadow || rollbackPayload.Data.ChangedFlags[0].RolloutPercentage != 10 {
+	if rollbackPayload.Data.ChangedFlags[0].Status != govdomain.FlagStatusShadow || rollbackPayload.Data.ChangedFlags[0].RolloutPercentage != 10 {
 		t.Fatalf("changed flag = %#v, want shadow/10", rollbackPayload.Data.ChangedFlags[0])
 	}
 }

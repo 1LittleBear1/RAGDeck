@@ -7,10 +7,12 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	govapplication "interview-agents/internal/contexts/governance/application"
+	govdomain "interview-agents/internal/contexts/governance/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/experiment"
-	"interview-agents/internal/rag/governance"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -37,18 +39,28 @@ type rollbackExperimentRequest struct {
 }
 
 type experimentListResponse struct {
-	Items []experiment.ConfigRecord `json:"items"`
+	Items []govinterfaces.ExperimentRecordDTO `json:"items"`
 }
 
 type experimentSummaryResponse struct {
-	Items []experiment.Summary `json:"items"`
+	Items []govinterfaces.ExperimentSummaryDTO `json:"items"`
 }
 
 func ListExperiments(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
 	}
-	response.Success(ctx, c, experimentListResponse{Items: experiment.List()})
+	svc := governanceinfra.NewExperimentGovernanceService(&config.Global)
+	records, err := svc.ListExperiments(ctx)
+	if err != nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list experiments", err))
+		return
+	}
+	items := make([]govinterfaces.ExperimentRecordDTO, 0, len(records))
+	for _, r := range records {
+		items = append(items, govinterfaces.ToExperimentRecordDTO(r))
+	}
+	response.Success(ctx, c, experimentListResponse{Items: items})
 }
 
 func SaveExperiment(ctx context.Context, c *app.RequestContext) {
@@ -73,7 +85,8 @@ func SaveExperiment(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	record, err := experiment.Save(experiment.ConfigRecord{
+	svc := governanceinfra.NewExperimentGovernanceService(&config.Global)
+	record, err := svc.SaveExperiment(ctx, govdomain.ExperimentRecord{
 		ExperimentID:      strings.TrimSpace(req.ExperimentID),
 		ExperimentName:    strings.TrimSpace(req.ExperimentName),
 		StrategyType:      strings.TrimSpace(req.StrategyType),
@@ -95,14 +108,14 @@ func SaveExperiment(ctx context.Context, c *app.RequestContext) {
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-experiment-" + record.ExperimentID,
-		Action:       governance.ActionExperimentUpdate,
+		Action:       govdomain.ActionExperimentUpdate,
 		ResourceType: "experiment",
 		ResourceID:   record.ExperimentID,
 		AfterData:    record.CandidateVersion,
 		Result:       record.Status,
 		Reason:       strings.TrimSpace(req.Owner),
 	})
-	response.Success(ctx, c, record)
+	response.Success(ctx, c, govinterfaces.ToExperimentRecordDTO(record))
 }
 
 func RollbackExperiment(ctx context.Context, c *app.RequestContext) {
@@ -119,21 +132,22 @@ func RollbackExperiment(ctx context.Context, c *app.RequestContext) {
 		response.BadRequest(ctx, c, "invalid request: "+err.Error())
 		return
 	}
-	record, err := experiment.Rollback(ctx, &config.Global, experimentID, strings.TrimSpace(req.Reason))
+	svc := governanceinfra.NewExperimentGovernanceService(&config.Global)
+	record, err := svc.RollbackExperiment(ctx, experimentID, strings.TrimSpace(req.Reason))
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
 	}
 	persistAuditEvent(&model.KBAuditEvent{
 		AuditTraceID: "audit-experiment-rollback-" + record.ExperimentID,
-		Action:       governance.ActionExperimentRollback,
+		Action:       govdomain.ActionExperimentRollback,
 		ResourceType: "experiment",
 		ResourceID:   record.ExperimentID,
 		AfterData:    record.Status,
 		Result:       record.Status,
 		Reason:       strings.TrimSpace(req.Reason),
 	})
-	response.Success(ctx, c, record)
+	response.Success(ctx, c, govinterfaces.ToExperimentRecordDTO(record))
 }
 
 func GetExperimentSummaries(ctx context.Context, c *app.RequestContext) {
@@ -148,14 +162,24 @@ func GetExperimentSummaries(ctx context.Context, c *app.RequestContext) {
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to load retrieve logs", err))
 		return
 	}
-	items := make([]experiment.RetrieveLogLike, 0, len(logs))
+	items := make([]govapplication.RetrieveLogLike, 0, len(logs))
 	for _, item := range logs {
 		if item != nil {
 			items = append(items, retrieveLogAdapter{item})
 		}
 	}
+	svc := governanceinfra.NewExperimentGovernanceService(&config.Global)
+	summaries, err := svc.BuildSummary(ctx, items)
+	if err != nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to build experiment summaries", err))
+		return
+	}
+	summaryItems := make([]govinterfaces.ExperimentSummaryDTO, 0, len(summaries))
+	for _, s := range summaries {
+		summaryItems = append(summaryItems, govinterfaces.ToExperimentSummaryDTO(s))
+	}
 	response.Success(ctx, c, experimentSummaryResponse{
-		Items: experiment.BuildSummary(items),
+		Items: summaryItems,
 	})
 }
 

@@ -46,8 +46,9 @@ func BootstrapAdmin(cfg *config.Config, db *gorm.DB) error {
 	userRepo := repository.NewRAGUserRepository(db)
 
 	// 检查是否已有同邮箱用户
-	existingUser, _ := userRepo.GetByEmail(email)
-	if existingUser != nil {
+	// 注意：GetByEmail 返回 &user（永远非 nil），必须通过 error 判断是否存在
+	existingUser, err := userRepo.GetByEmail(email)
+	if err == nil && existingUser.ID > 0 {
 		log.Printf("[Bootstrap] User already exists: email=%s, user_id=%d, tenant_id=%d",
 			email, existingUser.ID, existingUser.TenantID)
 		return nil

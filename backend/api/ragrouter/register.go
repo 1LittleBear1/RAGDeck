@@ -9,7 +9,6 @@ import (
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
 	"interview-agents/internal/middleware"
-	"interview-agents/internal/rag/phase3"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/route"
@@ -117,8 +116,8 @@ func registerKBGroup(group *route.RouterGroup, adminOnly bool) {
 	group.DELETE("/documents/:document_id", kb.DeleteDocument)
 	group.POST("/retrieve", kb.Retrieve)
 	group.GET("/retrieve/audit/:request_id", kb.GetRetrieveAuditLog)
-	group.GET(phase3.LegacyRetrievalDebugRoute, kb.GetRetrieveDebugView)
-	group.GET(phase3.RetrievalDebugRoute, kb.GetRetrieveDebugView)
+	group.GET(LegacyRetrievalDebugRoute, kb.GetRetrieveDebugView)
+	group.GET(RetrievalDebugRoute, kb.GetRetrieveDebugView)
 	group.GET("/retrieve/audit", kb.ListRetrieveAuditLogs)
 	group.GET("/metrics/overview", kb.GetMetricsOverview)
 	group.GET("/logs/ingest", kb.ListIngestLogs)

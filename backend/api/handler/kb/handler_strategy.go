@@ -6,18 +6,18 @@ import (
 
 	"interview-agents/api/response"
 	"interview-agents/internal/config"
+	govdomain "interview-agents/internal/contexts/governance/domain"
+	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
+	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
-	"interview-agents/internal/rag/governance"
-	"interview-agents/internal/rag/phase3"
-	"interview-agents/internal/rag/phase3admin"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
 type strategyFlagListResponse struct {
-	Items []phase3admin.FlagState `json:"items"`
+	Items []govinterfaces.FlagStateDTO `json:"items"`
 }
 
 type updateStrategyFlagRequest struct {
@@ -28,10 +28,10 @@ type updateStrategyFlagRequest struct {
 }
 
 type strategyVersionListResponse struct {
-	Items    []phase3admin.VersionRecord `json:"items"`
-	Total    int                         `json:"total"`
-	Page     int                         `json:"page"`
-	PageSize int                         `json:"page_size"`
+	Items    []govinterfaces.VersionRecordDTO `json:"items"`
+	Total    int                              `json:"total"`
+	Page     int                              `json:"page"`
+	PageSize int                              `json:"page_size"`
 }
 
 type rollbackStrategyRequest struct {
@@ -45,8 +45,18 @@ func ListStrategyFlags(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	flags, err := svc.ListFlags(ctx)
+	if err != nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list strategy flags", err))
+		return
+	}
+	items := make([]govinterfaces.FlagStateDTO, 0, len(flags))
+	for _, f := range flags {
+		items = append(items, govinterfaces.ToFlagStateDTO(f))
+	}
 	response.Success(ctx, c, strategyFlagListResponse{
-		Items: phase3admin.ListFlags(&config.Global),
+		Items: items,
 	})
 }
 
@@ -67,16 +77,15 @@ func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	state, err := phase3admin.UpdateFlag(
-		ctx,
-		&config.Global,
-		flagKey,
-		req.Enabled,
-		strings.TrimSpace(req.Status),
-		req.RolloutPercentage,
-		strings.TrimSpace(req.Reason),
-		middleware.GetUserID(c),
-	)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	state, err := svc.UpdateFlag(ctx, govdomain.UpdateFlagRequest{
+		FlagKey:           flagKey,
+		Enabled:           req.Enabled,
+		Status:            strings.TrimSpace(req.Status),
+		RolloutPercentage: req.RolloutPercentage,
+		Reason:            strings.TrimSpace(req.Reason),
+		OperatorID:        middleware.GetUserID(c),
+	})
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -85,7 +94,7 @@ func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-strategy-" + flagKey,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionStrategyFlagUpdate,
+		Action:       govdomain.ActionStrategyFlagUpdate,
 		ResourceType: "strategy_flag",
 		ResourceID:   flagKey,
 		AfterData:    state.StrategyVersion,
@@ -93,7 +102,7 @@ func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 		Reason:       strings.TrimSpace(req.Reason),
 	})
 
-	response.Success(ctx, c, state)
+	response.Success(ctx, c, govinterfaces.ToFlagStateDTO(state))
 }
 
 func ListStrategyVersions(ctx context.Context, c *app.RequestContext) {
@@ -103,13 +112,18 @@ func ListStrategyVersions(ctx context.Context, c *app.RequestContext) {
 
 	page, pageSize := getPagination(c)
 	flagKey := strings.TrimSpace(string(c.Query("flag_key")))
-	if flagKey != "" && !phase3.IsManagedFeatureFlag(flagKey) {
+	if flagKey != "" && !govdomain.IsManagedFeatureFlag(flagKey) {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError("unsupported flag_key: "+flagKey))
 		return
 	}
 
-	items := phase3admin.ListVersions(&config.Global, flagKey)
-	total := len(items)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	versions, err := svc.ListVersions(ctx, flagKey)
+	if err != nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list strategy versions", err))
+		return
+	}
+	total := len(versions)
 	start := (page - 1) * pageSize
 	if start > total {
 		start = total
@@ -118,9 +132,13 @@ func ListStrategyVersions(ctx context.Context, c *app.RequestContext) {
 	if end > total {
 		end = total
 	}
+	items := make([]govinterfaces.VersionRecordDTO, 0, end-start)
+	for i := start; i < end; i++ {
+		items = append(items, govinterfaces.ToVersionRecordDTO(versions[i]))
+	}
 
 	response.Success(ctx, c, strategyVersionListResponse{
-		Items:    items[start:end],
+		Items:    items,
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
@@ -138,13 +156,18 @@ func GetStrategyVersion(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	record, ok := phase3admin.GetVersion(&config.Global, versionID)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	record, ok, err := svc.GetVersion(ctx, versionID)
+	if err != nil {
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to get strategy version", err))
+		return
+	}
 	if !ok {
 		response.NotFound(ctx, c, "strategy version not found")
 		return
 	}
 
-	response.Success(ctx, c, record)
+	response.Success(ctx, c, govinterfaces.ToVersionRecordDTO(record))
 }
 
 func RollbackStrategy(ctx context.Context, c *app.RequestContext) {
@@ -160,17 +183,16 @@ func RollbackStrategy(ctx context.Context, c *app.RequestContext) {
 
 	targetVersion := strings.TrimSpace(req.TargetVersion)
 	if targetVersion == "" {
-		targetVersion = phase3.StrategyTargetPhase2Baseline
+		targetVersion = govdomain.StrategyTargetPhase2Baseline
 	}
 
-	result, err := phase3admin.Rollback(
-		ctx,
-		&config.Global,
-		targetVersion,
-		req.FlagKeys,
-		strings.TrimSpace(req.Reason),
-		middleware.GetUserID(c),
-	)
+	svc := governanceinfra.NewStrategyGovernanceService(&config.Global)
+	result, err := svc.Rollback(ctx, govdomain.RollbackRequest{
+		TargetVersion: targetVersion,
+		FlagKeys:      req.FlagKeys,
+		Reason:        strings.TrimSpace(req.Reason),
+		OperatorID:    middleware.GetUserID(c),
+	})
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewValidationError(err.Error()))
 		return
@@ -179,7 +201,7 @@ func RollbackStrategy(ctx context.Context, c *app.RequestContext) {
 		AuditTraceID: "audit-strategy-rollback-" + targetVersion,
 		OperatorID:   middleware.GetUserID(c),
 		UserID:       middleware.GetUserID(c),
-		Action:       governance.ActionStrategyRollback,
+		Action:       govdomain.ActionStrategyRollback,
 		ResourceType: "strategy_flag",
 		ResourceID:   targetVersion,
 		AfterData:    result.Status,
@@ -187,5 +209,5 @@ func RollbackStrategy(ctx context.Context, c *app.RequestContext) {
 		Reason:       strings.TrimSpace(req.Reason),
 	})
 
-	response.Success(ctx, c, result)
+	response.Success(ctx, c, govinterfaces.ToRollbackResultDTO(result))
 }
