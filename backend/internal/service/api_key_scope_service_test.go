@@ -81,6 +81,41 @@ func TestAPIKeyScopeServiceValidateRejectsInvalidScopeBeforeRepository(t *testin
 	}
 }
 
+func TestAPIKeyScopeServiceValidateAcceptsDiagnosisReadAndDeduplicates(t *testing.T) {
+	repo := &apiKeyScopeKBRepoStub{items: map[uint64]map[uint64]*model.KBKnowledgeBase{
+		1: {7: {ID: 7, TenantID: 1}},
+	}}
+	svc := NewAPIKeyScopeService(repo)
+
+	permissions, kbIDs, err := svc.Validate(
+		1,
+		[]string{" retrieve ", "diagnosis:read", "retrieve", "diagnosis:read"},
+		[]uint64{7},
+	)
+	if err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if !reflect.DeepEqual(permissions, []string{"retrieve", "diagnosis:read"}) {
+		t.Fatalf("permissions = %v, want [retrieve diagnosis:read]", permissions)
+	}
+	if !reflect.DeepEqual(kbIDs, []uint64{7}) {
+		t.Fatalf("kbIDs = %v, want [7]", kbIDs)
+	}
+}
+
+func TestAPIKeyScopeServiceValidateRequiresRetrieveAlongsideDiagnosisRead(t *testing.T) {
+	repo := &apiKeyScopeKBRepoStub{}
+	svc := NewAPIKeyScopeService(repo)
+
+	_, _, err := svc.Validate(1, []string{"diagnosis:read"}, []uint64{7})
+	if !errors.Is(err, ErrAPIKeyScopeInvalid) {
+		t.Fatalf("Validate() error = %v, want ErrAPIKeyScopeInvalid", err)
+	}
+	if len(repo.calls) != 0 {
+		t.Fatalf("invalid scope should not query repository, calls=%v", repo.calls)
+	}
+}
+
 func TestAPIKeyScopeServiceValidateMapsTenantMissToNotFound(t *testing.T) {
 	svc := NewAPIKeyScopeService(&apiKeyScopeKBRepoStub{items: map[uint64]map[uint64]*model.KBKnowledgeBase{
 		2: {7: {ID: 7, TenantID: 2}},

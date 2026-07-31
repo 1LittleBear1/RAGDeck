@@ -1,0 +1,41 @@
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "request_id": "req_diag_contract_001",
+    "trace_version": "trace-v2",
+    "diagnostic_version": "retrieval-diagnosis-v1",
+    "status": "warning",
+    "confidence": 0.8,
+    "findings": [
+      {
+        "code": "TOPK_TRUNCATION_RISK",
+        "stage": "topk",
+        "severity": "warning",
+        "summary": "相关候选可能在 TopK 边界被截断",
+        "evidence": [
+          "候选数为 20，最终仅保留 5 条",
+          "第 5 与第 6 名候选分差为 0.03"
+        ],
+        "suggestions": [
+          "提高 candidate_top_k 后运行 Baseline/Candidate 评测",
+          "复核 Reranker 的边界排序"
+        ],
+        "confidence": 0.8
+      }
+    ],
+    "summary": {
+      "original_query": "试用期员工如何审批？",
+      "rewritten_query": "试用期员工审批流程",
+      "candidate_top_k": 20,
+      "final_top_k": 5,
+      "evidence_gate_result": "pass",
+      "degraded": false,
+      "stage_durations_ms": {
+        "rewrite": 12,
+        "retrieval": 48,
+        "rerank": 35
+      }
+    }
+  }
+}

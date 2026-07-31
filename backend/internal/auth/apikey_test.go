@@ -137,3 +137,33 @@ func TestLegacyAPIKeyWithoutScopeIsDeniedByScopeHelper(t *testing.T) {
 		t.Fatal("legacy key without kb scope must be denied")
 	}
 }
+
+func TestAPIKeyDiagnosisReadPermissionEncoding(t *testing.T) {
+	encoded := EncodeAPIKeyPermissions([]string{"retrieve", "diagnosis:read"}, []uint64{7})
+
+	if got := ExternalAPIKeyPermissions(encoded); !reflect.DeepEqual(got, []string{"retrieve", "diagnosis:read"}) {
+		t.Fatalf("external permissions = %v", got)
+	}
+	if got := APIKeyKBIDs(encoded); !reflect.DeepEqual(got, []uint64{7}) {
+		t.Fatalf("kb_ids = %v", got)
+	}
+
+	parsed := ParsePermissions(encoded)
+	if !HasAPIKeyPermission(parsed, "retrieve") || !HasAPIKeyPermission(parsed, "diagnosis:read") {
+		t.Fatalf("permission helpers mismatch: %v", parsed)
+	}
+	if !HasAPIKeyKBReadScope(parsed, 7) {
+		t.Fatalf("kb scope helper mismatch: %v", parsed)
+	}
+}
+
+func TestLegacyRetrieveKeyHasNoDiagnosisReadPermission(t *testing.T) {
+	parsed := ParsePermissions(EncodeAPIKeyPermissions([]string{"retrieve"}, []uint64{7}))
+
+	if !HasAPIKeyPermission(parsed, "retrieve") {
+		t.Fatal("legacy key must keep retrieve permission")
+	}
+	if HasAPIKeyPermission(parsed, "diagnosis:read") {
+		t.Fatal("legacy key must not gain diagnosis:read")
+	}
+}
