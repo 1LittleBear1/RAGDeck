@@ -8,7 +8,10 @@ import (
 	rag "interview-agents/api/handler/rag"
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
+	retrievalinfra "interview-agents/internal/contexts/retrieval/infrastructure"
 	"interview-agents/internal/middleware"
+	"interview-agents/internal/service"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/route"
@@ -93,6 +96,8 @@ func registerRAGPublicRoutes(r *route.RouterGroup) {
 		// /v1/retrieve 支持多种认证：API Key > JWT > Legacy app_id
 		// 使用 OptionalAuth 中间件，不强制认证，让 handler 内部判断
 		v1.POST("/retrieve", rag.Retrieve)
+		// 只读检索诊断接口，仅支持 API Key 认证，且要求 diagnosis:read 权限
+		v1.GET("/retrieve/:request_id/diagnosis", rag.GetRetrieveDiagnosis)
 	}
 }
 
@@ -100,6 +105,21 @@ func registerRAGPublicRoutes(r *route.RouterGroup) {
 func InitAuthHandler(db *gorm.DB, cfg *config.Config) {
 	authhandler.InitAuthHandler(db, cfg)
 	authhandler.InitAPIKeyHandler(db)
+}
+
+// InitRetrievalDiagnosisHandler 组装检索诊断接口依赖，是该接口的组合根。
+// 在数据库就绪后调用：db 为空时不注入依赖，Handler 返回 503 SERVICE_UNAVAILABLE。
+func InitRetrievalDiagnosisHandler(db *gorm.DB) {
+	traces, audit, available := retrievalinfra.NewDiagnosisPorts(db)
+	if !available {
+		log.Println("[RAG] database is not ready, skip retrieval diagnosis wiring")
+		rag.InitDiagnosisHandler(nil, nil)
+		return
+	}
+	rag.InitDiagnosisHandler(
+		service.NewAPIKeyAuthServiceFromDB(db),
+		retrievalapp.NewDiagnosisService(traces, audit),
+	)
 }
 
 func registerKBGroup(group *route.RouterGroup, adminOnly bool) {

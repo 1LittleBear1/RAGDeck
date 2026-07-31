@@ -66,12 +66,25 @@ func (s *APIKeyScopeService) Validate(tenantID uint64, permissions []string, kbI
 	return normalizedPermissions, normalizedKBIDs, nil
 }
 
+// 外部 API Key 允许的权限白名单。
+// diagnosis:read 用于只读检索诊断接口；创建 Key 时仍必须包含 retrieve。
+const (
+	APIKeyPermissionRetrieve      = "retrieve"
+	APIKeyPermissionDiagnosisRead = "diagnosis:read"
+)
+
+// allowedAPIKeyPermissions 外部 API Key 允许的权限集合。
+var allowedAPIKeyPermissions = map[string]struct{}{
+	APIKeyPermissionRetrieve:      {},
+	APIKeyPermissionDiagnosisRead: {},
+}
+
 func normalizeAPIKeyPermissions(permissions []string) ([]string, error) {
 	normalized := make([]string, 0, len(permissions))
 	seen := make(map[string]struct{}, len(permissions))
 	for _, permission := range permissions {
 		permission = strings.TrimSpace(permission)
-		if permission != "retrieve" {
+		if _, allowed := allowedAPIKeyPermissions[permission]; !allowed {
 			return nil, ErrAPIKeyScopeInvalid
 		}
 		if _, exists := seen[permission]; exists {
@@ -80,7 +93,7 @@ func normalizeAPIKeyPermissions(permissions []string) ([]string, error) {
 		seen[permission] = struct{}{}
 		normalized = append(normalized, permission)
 	}
-	if !authpkg.HasAPIKeyPermission(normalized, "retrieve") {
+	if !authpkg.HasAPIKeyPermission(normalized, APIKeyPermissionRetrieve) {
 		return nil, ErrAPIKeyScopeInvalid
 	}
 	return normalized, nil

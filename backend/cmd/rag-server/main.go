@@ -131,6 +131,8 @@ func main() {
 	// 初始化 Auth Handler 依赖
 	ragrouter.InitAuthHandler(repository.GetDB(), cfg)
 	ragrouter.SetJWTManager(jwtMgr)
+	// 检索诊断接口的 Repository、审计适配器和应用服务只在组合根创建。
+	ragrouter.InitRetrievalDiagnosisHandler(repository.GetDB())
 	// 生产适配器只在组合根创建，Handler 仅持有应用服务接口。
 	kbhandler.InitAnswerHandler(answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{
 		RAGEnabled:                  cfg.RAG.Enabled,
