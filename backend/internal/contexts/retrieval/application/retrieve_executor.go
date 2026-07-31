@@ -195,12 +195,51 @@ func (e *RetrieveExecutor) mergeResults(results []*SearchResult, collectionLabel
 	merged.Documents = docs
 	merged.Metrics.CandidateTopK = candidateTopK
 	merged.Metrics.FinalTopK = len(docs)
+	merged.Debug = mergeDebugTraces(results)
 	finalSummary := summarizeMergedKnowledgeBaseRoutes(docs)
 	merged.Metrics.DenseParticipation = finalSummary.DenseParticipation
 	merged.Metrics.SparseParticipation = finalSummary.SparseParticipation
 	merged.Metrics.PrimaryDenseCount = finalSummary.PrimaryDenseCount
 	merged.Metrics.PrimarySparseCount = finalSummary.PrimarySparseCount
 	merged.Metrics.DualRouteFinalCount = finalSummary.DualRouteFinalCount
+	return merged
+}
+
+// mergeDebugTraces 合并多个知识库目标的调试链路，避免多 KB 检索直接丢失 Trace。
+// 只合并可以跨目标相加的事实：路由命中、去重与过滤数量、真实降级信息。
+// 跨目标合并后重新排序会让单目标的 Rerank 前后排名失去意义，因此 Rerank 前后数组一律留空，
+// 由诊断规则按"排名事实缺失"处理，不做跨目标猜测。
+func mergeDebugTraces(results []*SearchResult) *DebugTrace {
+	merged := &DebugTrace{StageDurations: map[string]int64{}}
+	found := false
+	for _, result := range results {
+		if result == nil || result.Debug == nil {
+			continue
+		}
+		found = true
+		merged.RouteHits = append(merged.RouteHits, result.Debug.RouteHits...)
+		merged.Dedupe.BeforeCount += result.Debug.Dedupe.BeforeCount
+		merged.Dedupe.AfterCount += result.Debug.Dedupe.AfterCount
+		merged.Filter.BeforeCount += result.Debug.Filter.BeforeCount
+		merged.Filter.AfterCount += result.Debug.Filter.AfterCount
+		if merged.Filter.TruncateReason == "" {
+			merged.Filter.TruncateReason = result.Debug.Filter.TruncateReason
+		}
+		merged.Fusion.After = append(merged.Fusion.After, result.Debug.Fusion.After...)
+		merged.Rerank.Fallback = merged.Rerank.Fallback || result.Debug.Rerank.Fallback
+		if merged.Rerank.Reason == "" {
+			merged.Rerank.Reason = result.Debug.Rerank.Reason
+		}
+		if result.Debug.Degradation.Enabled {
+			merged.Degradation = result.Debug.Degradation
+		}
+		for key, value := range result.Debug.StageDurations {
+			merged.StageDurations[key] += value
+		}
+	}
+	if !found {
+		return nil
+	}
 	return merged
 }
 

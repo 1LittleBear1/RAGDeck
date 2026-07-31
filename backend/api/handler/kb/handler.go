@@ -1072,11 +1072,18 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			TimeoutMs:               retrieveTimeout.Milliseconds(),
 		}
 		enrichRetrieveLogWithPlatformContext(ctx, c, retrieveLog, "allowed")
+		// 语义缓存命中同样要保存可诊断的 Trace：本次没有执行召回与重排，
+		// 因此只记录缓存查找与被复用的最终上下文，不伪造未发生的阶段事实。
 		retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
 			buildDebugTraceLogInput(retrieveLog),
 			searchMetrics,
 			hit.Response.Items,
-			nil,
+			retrievalapp.BuildSemanticCacheDebugTrace(retrievalapp.SemanticCacheTraceInput{
+				Query:       req.Query,
+				Items:       toDebugDocuments(hit.Response.Items),
+				EmbeddingMs: hit.EmbeddingMs,
+				LookupMs:    semanticCacheTrace.LookupMs,
+			}),
 			buildDebugTraceThresholds(),
 		))
 		persistRetrieveLog(retrieveLog)
@@ -2444,29 +2451,78 @@ func computeSnippetOffset(content, queryLower string) int {
 	return -1
 }
 
+// toDebugDocuments 把公共检索结果转换为 Debug Trace 文档快照。
+// 只保留排名诊断需要的引用与分数，不写入正文，避免 Trace 携带完整候选内容。
+func toDebugDocuments(items []retrieveItem) []retrievalapp.DebugDocument {
+	if len(items) == 0 {
+		return nil
+	}
+	documents := make([]retrievalapp.DebugDocument, 0, len(items))
+	for _, item := range items {
+		documents = append(documents, retrievalapp.DebugDocument{
+			DocumentID: item.Citation.DocumentID,
+			ChunkID:    item.Citation.ChunkID,
+			FileName:   item.Citation.FileName,
+			Route:      item.Source.Route,
+			Score:      item.Score,
+			Collection: item.Source.Collection,
+		})
+	}
+	return documents
+}
+
+// retrieveLogPersistTimeout 同步写入检索日志的最长等待时间。
+// 数据库卡顿时不能无限阻塞 /v1/retrieve：超时后立即返回，写入仍在后台继续，
+// 同时记录超时并进入补偿队列。测试可覆盖该变量。
+var retrieveLogPersistTimeout = 800 * time.Millisecond
+
+// persistRetrieveLog 同步持久化检索日志（含 Debug Trace），并带明确超时。
+// 必须在 /v1/retrieve 返回 request_id 之前完成写入：否则外部 Agent 紧接着调用
+// GET /v1/retrieve/{request_id}/diagnosis 会因为记录尚未落库而收到 404，
+// 而契约规定该窗口只能是 200 或 409 TRACE_NOT_READY。
+// 写入失败或超时都不影响检索响应，但 error 必须被检查并进入补偿队列。
 func persistRetrieveLog(entry *model.KBRetrieveLog) {
 	if repository.GetDB() == nil {
 		log.Printf("[KB Retrieve Audit] skip persist because db is not initialized request_id=%s", entry.RequestID)
 		return
 	}
+	done := make(chan error, 1)
 	go func() {
-		if err := model.KBRetrieveLogDao.Create(entry); err != nil {
-			log.Printf("[KB Retrieve Audit] failed to persist retrieve log request_id=%s err=%v", entry.RequestID, err)
-			metrics.IncError("retrieve_audit", "persist_failed")
-			traceID := firstNonEmptyString(entry.AuditTraceID, entry.RequestID)
-			governanceinfra.DefaultCompensationQueue().Enqueue(
-				"retrieve_audit",
-				traceID,
-				entry.RequestID,
-				"persist_retrieve_log_failed",
-				map[string]interface{}{
-					"request_id":       entry.RequestID,
-					"audit_trace_id":   entry.AuditTraceID,
-					"strategy_version": entry.StrategyVersion,
-				},
-			)
-		}
+		done <- model.KBRetrieveLogDao.Create(entry)
 	}()
+	timer := time.NewTimer(retrieveLogPersistTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			log.Printf("[KB Retrieve Audit] failed to persist retrieve log request_id=%s err=%v", entry.RequestID, err)
+			enqueueRetrieveLogCompensation(entry, "persist_retrieve_log_failed")
+		}
+	case <-timer.C:
+		log.Printf(
+			"[KB Retrieve Audit] persist retrieve log timeout request_id=%s timeout=%s",
+			entry.RequestID,
+			retrieveLogPersistTimeout,
+		)
+		enqueueRetrieveLogCompensation(entry, "persist_retrieve_log_timeout")
+	}
+}
+
+// enqueueRetrieveLogCompensation 记录检索日志写入异常并进入补偿队列。
+func enqueueRetrieveLogCompensation(entry *model.KBRetrieveLog, reason string) {
+	metrics.IncError("retrieve_audit", reason)
+	traceID := firstNonEmptyString(entry.AuditTraceID, entry.RequestID)
+	governanceinfra.DefaultCompensationQueue().Enqueue(
+		"retrieve_audit",
+		traceID,
+		entry.RequestID,
+		reason,
+		map[string]interface{}{
+			"request_id":       entry.RequestID,
+			"audit_trace_id":   entry.AuditTraceID,
+			"strategy_version": entry.StrategyVersion,
+		},
+	)
 }
 
 func persistCostTrace(entry *model.KBCostTrace) {
