@@ -41,6 +41,7 @@ func computeMRR(relevantIDs, resultIDs []string, k int) float64 {
 	return 0
 }
 
+// computeNDCG 计算 NDCG（Normalized Discounted Cumulative Gain）：衡量排序质量的归一化指标。
 func computeNDCG(relevantIDs, resultIDs []string, k int) float64 {
 	if len(relevantIDs) == 0 || k <= 0 {
 		return 0
@@ -69,6 +70,7 @@ func computeNDCG(relevantIDs, resultIDs []string, k int) float64 {
 	return dcg / idcg
 }
 
+// percentileLatency 计算延迟分位数（P50/P95 等），返回值单位为毫秒。
 func percentileLatency(latencies []time.Duration, percentile float64) float64 {
 	if len(latencies) == 0 {
 		return 0
@@ -99,6 +101,7 @@ func averageLatency(latencies []time.Duration) float64 {
 	return float64(total.Microseconds()) / 1000.0 / float64(len(latencies))
 }
 
+// min 返回两个 int 值中的较小者。
 func min(a, b int) int {
 	if a < b {
 		return a

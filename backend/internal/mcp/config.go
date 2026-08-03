@@ -1,3 +1,4 @@
+// Package mcp 提供 MCP Server 的配置加载、校验和传输模式管理。
 package mcp
 
 import (
@@ -17,6 +18,7 @@ const (
 	defaultUpstreamTimeout = 5 * time.Second
 )
 
+// Config MCP Server 运行配置，涵盖传输模式、监听地址、上游 RAG 连接、安全策略和超时控制等。
 type Config struct {
 	Enabled             bool
 	AppEnv              string
@@ -35,6 +37,8 @@ type Config struct {
 	RequireOriginHeader bool
 }
 
+// LoadConfigFromEnv 从环境变量加载 MCP Server 配置，解析完成后自动执行校验。
+// 环境变量缺失或格式非法时返回描述性 error。
 func LoadConfigFromEnv() (Config, error) {
 	timeout := defaultUpstreamTimeout
 	if raw := strings.TrimSpace(os.Getenv("MCP_UPSTREAM_TIMEOUT_MS")); raw != "" {
@@ -86,6 +90,8 @@ func LoadConfigFromEnv() (Config, error) {
 	return cfg, nil
 }
 
+// Validate 校验配置合法性，包括传输模式、生产环境安全约束、上游 URL 格式和端口范围等。
+// 校验失败时返回描述性 error。
 func (c Config) Validate() error {
 	if !c.Enabled {
 		return fmt.Errorf("MCP_ENABLED is false")
@@ -132,22 +138,27 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// ListenAddress 返回 HTTP 传输模式下的监听地址，格式为 "host:port"。
 func (c Config) ListenAddress() string {
 	return fmt.Sprintf("%s:%d", c.Host, c.Port)
 }
 
+// UpstreamReadyURL 返回上游 RAG 服务的就绪检查 URL。
 func (c Config) UpstreamReadyURL() string {
 	return joinURLPath(c.RAGBaseURL, "/readyz")
 }
 
+// UpstreamHealthURL 返回上游 RAG 服务的健康检查 URL。
 func (c Config) UpstreamHealthURL() string {
 	return joinURLPath(c.RAGBaseURL, "/healthz")
 }
 
+// isProd 判断当前是否为生产环境（APP_ENV=prod，忽略大小写）。
 func (c Config) isProd() bool {
 	return strings.EqualFold(strings.TrimSpace(c.AppEnv), "prod")
 }
 
+// defaultStringEnv 读取环境变量，为空时返回 fallback 默认值。
 func defaultStringEnv(name, fallback string) string {
 	value := strings.TrimSpace(os.Getenv(name))
 	if value == "" {
@@ -156,6 +167,7 @@ func defaultStringEnv(name, fallback string) string {
 	return value
 }
 
+// readBoolEnv 读取布尔类型环境变量，解析失败或为空时返回 fallback 默认值。
 func readBoolEnv(name string, fallback bool) bool {
 	value := strings.TrimSpace(os.Getenv(name))
 	if value == "" {
@@ -168,6 +180,7 @@ func readBoolEnv(name string, fallback bool) bool {
 	return parsed
 }
 
+// parseCSVEnv 读取逗号分隔的环境变量，去重并去空后返回字符串切片。
 func parseCSVEnv(name string) []string {
 	value := strings.TrimSpace(os.Getenv(name))
 	if value == "" {
@@ -190,6 +203,7 @@ func parseCSVEnv(name string) []string {
 	return result
 }
 
+// normalizeEndpoint 标准化 endpoint 路径，确保以 "/" 开头，为空时返回默认值。
 func normalizeEndpoint(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -201,6 +215,7 @@ func normalizeEndpoint(value string) string {
 	return value
 }
 
+// joinURLPath 拼接 base URL 和 path，去除重复的 "/" 分隔符。
 func joinURLPath(base, path string) string {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	path = "/" + strings.TrimLeft(strings.TrimSpace(path), "/")

@@ -8,7 +8,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-// SparseIndexConfig controls the explicit BM25 inverted index.
+// SparseIndexConfig 控制 BM25 显式倒排索引。
 type SparseIndexConfig struct {
 	K1       float64
 	B        float64
@@ -21,7 +21,7 @@ type sparsePosting struct {
 	tf    int
 }
 
-// SparseSearchHit is a ranked hit returned by the sparse BM25 index.
+// SparseSearchHit 是稀疏 BM25 索引返回的排序命中结果。
 type SparseSearchHit struct {
 	DocID    string
 	Document *schema.Document
@@ -40,7 +40,7 @@ type SparseTermExplain struct {
 	IDF float64 `json:"idf"`
 }
 
-// SparseInvertedIndex stores postings and document statistics for BM25 ranking.
+// SparseInvertedIndex 存储 BM25 排序所需的倒排表和文档统计信息。
 type SparseInvertedIndex struct {
 	postings     map[string][]sparsePosting
 	documents    map[string]*schema.Document
@@ -50,7 +50,7 @@ type SparseInvertedIndex struct {
 	config       SparseIndexConfig
 }
 
-// BuildSparseInvertedIndex builds an explicit inverted index from sparse candidates.
+// BuildSparseInvertedIndex 从稀疏候选构建显式倒排索引。
 func BuildSparseInvertedIndex(docs []*schema.Document, cfg *SparseIndexConfig) *SparseInvertedIndex {
 	indexCfg := SparseIndexConfig{
 		K1:       1.2,
@@ -132,7 +132,7 @@ func BuildSparseInvertedIndex(docs []*schema.Document, cfg *SparseIndexConfig) *
 	return index
 }
 
-// Search ranks query terms against the inverted index with BM25.
+// Search 用 BM25 算法对查询词在倒排索引中排序。
 func (idx *SparseInvertedIndex) Search(queryTerms []string, topK int) []SparseSearchHit {
 	if idx == nil || idx.totalDocs == 0 || len(queryTerms) == 0 {
 		return []SparseSearchHit{}

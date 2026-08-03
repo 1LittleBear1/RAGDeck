@@ -17,49 +17,56 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
+// governanceAlertResponse 治理告警响应体，描述单条告警的完整信息
 type governanceAlertResponse struct {
-	ID             string     `json:"id"`
-	Title          string     `json:"title"`
-	Category       string     `json:"category"`
-	Severity       string     `json:"severity"`
-	Status         string     `json:"status"`
-	KBID           *uint64    `json:"kb_id,omitempty"`
-	TargetType     string     `json:"target_type,omitempty"`
-	TargetID       string     `json:"target_id,omitempty"`
-	Summary        string     `json:"summary,omitempty"`
-	MetricKey      string     `json:"metric_key,omitempty"`
-	MetricValue    *float64   `json:"metric_value,omitempty"`
-	Threshold      *float64   `json:"threshold,omitempty"`
-	RequestID      string     `json:"request_id,omitempty"`
-	TraceID        string     `json:"trace_id,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
-	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`
-	ContractGaps   []string   `json:"contract_gaps,omitempty"`
+	ID             string     `json:"id"` // 告警唯一标识
+	Title          string     `json:"title"` // 告警标题
+	Category       string     `json:"category"` // 告警类别（如 cost/audit/capacity）
+	Severity       string     `json:"severity"` // 严重级别（如 high/medium/low）
+	Status         string     `json:"status"` // 告警状态（如 open/acknowledged/resolved）
+	KBID           *uint64    `json:"kb_id,omitempty"` // 关联的知识库 ID，可为空
+	TargetType     string     `json:"target_type,omitempty"` // 告警目标类型（如 governance_gate）
+	TargetID       string     `json:"target_id,omitempty"` // 告警目标标识
+	Summary        string     `json:"summary,omitempty"` // 告警摘要说明
+	MetricKey      string     `json:"metric_key,omitempty"` // 触发告警的指标键名
+	MetricValue    *float64   `json:"metric_value,omitempty"` // 指标当前值
+	Threshold      *float64   `json:"threshold,omitempty"` // 指标阈值
+	RequestID      string     `json:"request_id,omitempty"` // 关联的请求 ID
+	TraceID        string     `json:"trace_id,omitempty"` // 关联的链路追踪 ID
+	CreatedAt      time.Time  `json:"created_at"` // 告警创建时间
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"` // 告警确认时间
+	ResolvedAt     *time.Time `json:"resolved_at,omitempty"` // 告警解决时间
+	ContractGaps   []string   `json:"contract_gaps,omitempty"` // 契约缺失字段列表
 }
 
+// governanceAlertListResponse 治理告警列表响应体（含分页信息）
 type governanceAlertListResponse struct {
-	Items    []governanceAlertResponse `json:"items"`
-	Total    int                       `json:"total"`
-	Page     int                       `json:"page"`
-	PageSize int                       `json:"page_size"`
+	Items    []governanceAlertResponse `json:"items"` // 告警列表
+	Total    int                       `json:"total"` // 总记录数
+	Page     int                       `json:"page"` // 当前页码
+	PageSize int                       `json:"page_size"` // 每页条数
 }
 
+// alertMutationRequest 告警状态变更请求参数
 type alertMutationRequest struct {
-	Reason string `json:"reason"`
+	Reason string `json:"reason"` // 状态变更原因说明
 }
 
+// alertStateRecord 告警状态记录（内存态，用于追踪告警的确认/解决状态）
 type alertStateRecord struct {
-	Status         string
-	AcknowledgedAt *time.Time
-	ResolvedAt     *time.Time
+	Status         string     // 告警状态（open/acknowledged/resolved）
+	AcknowledgedAt *time.Time // 确认时间
+	ResolvedAt     *time.Time // 解决时间
 }
 
 var (
-	alertStateMu sync.Mutex
-	alertStates  = map[string]alertStateRecord{}
+	alertStateMu sync.Mutex                    // 告警状态读写互斥锁，保护 alertStates 并发访问
+	alertStates  = map[string]alertStateRecord{} // 告警状态映射表，key 为告警 ID
 )
 
+// ListAlerts 列出治理告警，支持按状态、严重级别、类别过滤并分页。
+// 处理 GET 请求，通过 deriveGovernanceAlerts 派生告警列表，
+// 按 status/severity/category 查询参数过滤后分页返回 governanceAlertListResponse。
 func ListAlerts(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -103,14 +110,21 @@ func ListAlerts(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// AckAlert 确认指定告警，将状态置为 acknowledged。
+// 处理 POST 请求，委托 mutateAlertState 完成状态变更与审计记录。
 func AckAlert(ctx context.Context, c *app.RequestContext) {
 	mutateAlertState(ctx, c, "acknowledged", govdomain.ActionAlertAck)
 }
 
+// ResolveAlert 解决指定告警，将状态置为 resolved。
+// 处理 POST 请求，委托 mutateAlertState 完成状态变更与审计记录。
 func ResolveAlert(ctx context.Context, c *app.RequestContext) {
 	mutateAlertState(ctx, c, "resolved", govdomain.ActionAlertResolve)
 }
 
+// mutateAlertState 变更告警状态的内部通用实现。
+// 从路径参数 alert_id 获取告警 ID，绑定 alertMutationRequest 请求体，
+// 更新内存中的告警状态（acknowledged/resolved），并通过 persistAuditEvent 记录审计事件。
 func mutateAlertState(ctx context.Context, c *app.RequestContext, nextStatus string, action string) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -155,6 +169,9 @@ func mutateAlertState(ctx context.Context, c *app.RequestContext, nextStatus str
 	})
 }
 
+// deriveGovernanceAlerts 派生当前治理告警列表。
+// 当数据库可用时评估阶段4验收门禁，生成成本/审计/容量类告警；
+// 并从治理补偿任务队列快照生成待处理任务告警，最后合并应用内存中的状态。
 func deriveGovernanceAlerts() []governanceAlertResponse {
 	now := time.Now().UTC()
 	alerts := make([]governanceAlertResponse, 0, 8)
@@ -199,10 +216,13 @@ func deriveGovernanceAlerts() []governanceAlertResponse {
 	return alerts
 }
 
+// safeToComputeGovernanceGate 判断当前是否可安全计算治理门禁（依赖数据库已初始化）
 func safeToComputeGovernanceGate() bool {
 	return repository.GetDB() != nil
 }
 
+// newDerivedAlert 构造一条派生告警响应体。
+// 根据传入的指标键值与阈值生成告警，状态由 resolveAlertStatus 根据内存态决定。
 func newDerivedAlert(id, title, category, severity string, createdAt time.Time, metricKey string, metricValue float64, threshold float64, targetType string, targetID string) governanceAlertResponse {
 	return governanceAlertResponse{
 		ID:          id,
@@ -219,6 +239,7 @@ func newDerivedAlert(id, title, category, severity string, createdAt time.Time, 
 	}
 }
 
+// resolveAlertStatus 解析指定告警的当前状态，未记录则返回 "open"
 func resolveAlertStatus(id string) string {
 	alertStateMu.Lock()
 	defer alertStateMu.Unlock()
@@ -229,6 +250,7 @@ func resolveAlertStatus(id string) string {
 	return "open"
 }
 
+// applyAlertState 将内存中保存的告警状态应用到响应对象上
 func applyAlertState(item *governanceAlertResponse) {
 	if item == nil {
 		return

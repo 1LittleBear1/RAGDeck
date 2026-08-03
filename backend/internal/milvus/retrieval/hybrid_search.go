@@ -21,6 +21,7 @@ const (
 	hybridRetrieverVersion = HybridRetrieverVersion
 )
 
+// HybridSearchRequest 混合检索请求，包含查询文本、改写信息、检索参数和实验配置。
 type HybridSearchRequest struct {
 	Query                 string
 	OriginalQuery         string
@@ -54,6 +55,8 @@ type HybridSearchRequest struct {
 	ReleaseID             string
 }
 
+// HybridRetriever 混合检索器，协调 dense 和 sparse 两路检索并执行融合、重排、过滤等后处理。
+// 内部持有向量检索器、稀疏检索器、重排序器、查询改写器、父子填充器和引用一致性检查器。
 type HybridRetriever struct {
 	retriever       *RetrieverService
 	sparseRetriever *SparseRetriever
@@ -64,6 +67,7 @@ type HybridRetriever struct {
 	config          *HybridRetrieverConfig
 }
 
+// HybridRetrieverConfig 混合检索器配置，包含候选 TopK、融合策略、重排序器、父子填充等参数。
 type HybridRetrieverConfig struct {
 	CandidateTopK   int
 	FusionStrategy  string
@@ -79,8 +83,16 @@ type HybridRetrieverConfig struct {
 	ParentChild     ParentChildConfig
 	EvidenceGate    EvidenceGateConfig
 	CitationCheck   CitationConsistencyConfig
+	// DenseTimeoutMS dense 路独立超时（毫秒），0 表示不附加超时、继承父 context
+	DenseTimeoutMS int
+	// SparseTimeoutMS sparse 路独立超时（毫秒），0 表示不附加超时、继承父 context
+	SparseTimeoutMS int
 }
 
+// NewHybridRetriever 创建混合检索器实例，注入向量检索服务和配置。
+// 入参 retriever 为已初始化的 RetrieverService（必填），config 为可选配置。
+// 自动初始化稀疏检索器、重排序器（默认 Jaccard）、父子填充器和引用检查器。
+// 返回初始化完成的 HybridRetriever 或创建过程中的错误。
 func NewHybridRetriever(retriever *RetrieverService, config *HybridRetrieverConfig) (*HybridRetriever, error) {
 	if retriever == nil {
 		return nil, fmt.Errorf("retriever service is nil")
@@ -131,6 +143,53 @@ func NewHybridRetriever(retriever *RetrieverService, config *HybridRetrieverConf
 	return hr, nil
 }
 
+// routeDenseTimeout 返回 dense 路独立超时时长，未配置或 nil receiver 时返回 0
+func (h *HybridRetriever) routeDenseTimeout() time.Duration {
+	if h == nil || h.config == nil {
+		return 0
+	}
+	return time.Duration(h.config.DenseTimeoutMS) * time.Millisecond
+}
+
+// routeSparseTimeout 返回 sparse 路独立超时时长，未配置或 nil receiver 时返回 0
+func (h *HybridRetriever) routeSparseTimeout() time.Duration {
+	if h == nil || h.config == nil {
+		return 0
+	}
+	return time.Duration(h.config.SparseTimeoutMS) * time.Millisecond
+}
+
+// deriveRouteContexts 为 dense/sparse 两路检索分别派生独立超时的子 context（RET-02）。
+//
+// 语义：
+//   - denseTimeout>0 时用 context.WithTimeout 派生 denseCtx，否则用 context.WithCancel 派生可取消子 context（不附加超时，继承父 context 行为）
+//   - sparseTimeout>0 时用 context.WithTimeout 派生 sparseCtx，否则用 context.WithCancel 派生可取消子 context
+//   - 两路子 context 相互独立：单路超时或主动取消不会波及另一路
+//   - 父 context 取消会同时传播到两路（WithTimeout/WithCancel 均基于 parent 派生）
+//
+// 调用方需在函数返回后分别调用 denseCancel / sparseCancel 释放资源。
+func deriveRouteContexts(parent context.Context, denseTimeout, sparseTimeout time.Duration) (context.Context, context.Context, context.CancelFunc, context.CancelFunc) {
+	var denseCtx, sparseCtx context.Context
+	var denseCancel, sparseCancel context.CancelFunc
+
+	if denseTimeout > 0 {
+		denseCtx, denseCancel = context.WithTimeout(parent, denseTimeout)
+	} else {
+		// 0 超时时不附加 deadline，但仍派生可取消子 context，保证 denseCancel 可独立取消且不影响 sparse
+		denseCtx, denseCancel = context.WithCancel(parent)
+	}
+
+	if sparseTimeout > 0 {
+		sparseCtx, sparseCancel = context.WithTimeout(parent, sparseTimeout)
+	} else {
+		sparseCtx, sparseCancel = context.WithCancel(parent)
+	}
+
+	return denseCtx, sparseCtx, denseCancel, sparseCancel
+}
+
+// Search 执行混合检索，使用默认配置返回文档列表。
+// 入参 query 为检索文本，opts 为可选检索选项，返回匹配的文档列表或错误。
 func (h *HybridRetriever) Search(ctx context.Context, query string, opts *RetrieveOptions) ([]*schema.Document, error) {
 	result, err := h.SearchWithMetrics(ctx, query, opts)
 	if err != nil {
@@ -139,6 +198,8 @@ func (h *HybridRetriever) Search(ctx context.Context, query string, opts *Retrie
 	return result.Documents, nil
 }
 
+// SearchWithMetrics 执行混合检索，返回包含文档和完整性能指标的检索结果。
+// 从 RetrieveOptions 构建 HybridSearchRequest，委托 SearchWithRequestAndMetrics 执行。
 func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, opts *RetrieveOptions) (*SearchResult, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("query is empty")
@@ -210,6 +271,8 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 	return h.SearchWithRequestAndMetrics(ctx, req)
 }
 
+// SearchWithRequest 使用完整的混合检索请求执行检索，返回文档列表。
+// 入参 req 包含查询文本、改写信息、检索参数等完整上下文。
 func (h *HybridRetriever) SearchWithRequest(ctx context.Context, req *HybridSearchRequest) ([]*schema.Document, error) {
 	result, err := h.SearchWithRequestAndMetrics(ctx, req)
 	if err != nil {
@@ -218,6 +281,10 @@ func (h *HybridRetriever) SearchWithRequest(ctx context.Context, req *HybridSear
 	return result.Documents, nil
 }
 
+// SearchWithRequestAndMetrics 混合检索核心方法，执行完整的检索流水线。
+// 流程：查询改写 → 动态 TopK 决策 → 并发 dense/sparse 检索 → 融合 → 去重 → 标题匹配加权 →
+// 重排 → 策略性 TopK → 分数断崖保护 → 父子填充 → Token 预算截断 → 引用一致性检查 → 证据门控。
+// 返回完整的 SearchResult 包含文档列表、性能指标和调试追踪信息。
 func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *HybridSearchRequest) (*SearchResult, error) {
 	if req == nil {
 		return nil, fmt.Errorf("hybrid search request is nil")
@@ -262,6 +329,11 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		duration time.Duration
 	}
 
+	// RET-02: 为 dense/sparse 两路分别派生独立超时的子 context，单路超时不取消另一路
+	denseCtx, sparseCtx, denseCancel, sparseCancel := deriveRouteContexts(ctx, h.routeDenseTimeout(), h.routeSparseTimeout())
+	defer denseCancel()
+	defer sparseCancel()
+
 	resultCh := make(chan routeResult, 2)
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -269,7 +341,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	go func() {
 		defer wg.Done()
 		routeStart := time.Now()
-		denseResult, err := h.searchDenseWithMetrics(ctx, req)
+		denseResult, err := h.searchDenseWithMetrics(denseCtx, req)
 		routeRes := routeResult{route: routeDense, err: err, duration: time.Since(routeStart)}
 		if denseResult != nil {
 			routeRes.docs = denseResult.Documents
@@ -281,7 +353,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	go func() {
 		defer wg.Done()
 		routeStart := time.Now()
-		docs, sparseStats, err := h.sparseRetriever.Search(ctx, req)
+		docs, sparseStats, err := h.sparseRetriever.Search(sparseCtx, req)
 		resultCh <- routeResult{
 			route:    routeSparse,
 			docs:     docs,

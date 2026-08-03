@@ -10,13 +10,19 @@ import (
 	"github.com/milvus-io/milvus-sdk-go/v2/entity"
 )
 
-// RetrieverService wraps the Milvus retriever and direct SDK search helpers.
+// RetrieverService 封装 Milvus 向量检索能力，提供直接 SDK 检索和高级检索接口。
+// 内部持有 Eino Milvus Retriever 和原始 Milvus SDK Client，支持向量相似度检索、
+// 过滤表达式构建、知识库范围限定等场景。
 type RetrieverService struct {
 	retriever *milvus.Retriever
 	config    *milvus.RetrieverConfig
 	client    milvusClient.Client
 }
 
+// NewRetrieverService 创建 RetrieverService 实例，注入 Milvus 检索配置。
+// 入参 config 必须包含 Client、Collection、Embedding 等必填字段，否则返回错误。
+// 若未指定 VectorField、OutputFields、TopK、Sp 等可选字段，将使用默认值。
+// 返回初始化完成的 RetrieverService 或配置/创建过程中的错误。
 func NewRetrieverService(ctx context.Context, config *milvus.RetrieverConfig) (*RetrieverService, error) {
 	if config == nil {
 		return nil, fmt.Errorf("config is nil")
@@ -77,6 +83,8 @@ func NewRetrieverService(ctx context.Context, config *milvus.RetrieverConfig) (*
 	}, nil
 }
 
+// Retrieve 执行向量相似度检索，使用默认配置返回文档列表。
+// 入参 query 为检索文本，返回匹配的文档列表或错误。
 func (s *RetrieverService) Retrieve(ctx context.Context, query string) ([]*schema.Document, error) {
 	result, err := s.RetrieveWithOptionsAndMetrics(ctx, query, nil)
 	if err != nil {
@@ -85,6 +93,8 @@ func (s *RetrieverService) Retrieve(ctx context.Context, query string) ([]*schem
 	return result.Documents, nil
 }
 
+// RetrieveWithOptions 执行带自定义选项的向量检索，支持 TopK、过滤表达式、知识库范围等参数。
+// 入参 opts 为 nil 时使用默认配置，返回匹配的文档列表或错误。
 func (s *RetrieverService) RetrieveWithOptions(ctx context.Context, query string, opts *RetrieveOptions) ([]*schema.Document, error) {
 	result, err := s.RetrieveWithOptionsAndMetrics(ctx, query, opts)
 	if err != nil {
@@ -93,6 +103,9 @@ func (s *RetrieverService) RetrieveWithOptions(ctx context.Context, query string
 	return result.Documents, nil
 }
 
+// RetrieveWithOptionsAndMetrics 执行带自定义选项的向量检索，返回完整检索结果（含文档和性能指标）。
+// 入参 query 为空时返回错误，opts 为 nil 时使用默认 TopK 和 Collection。
+// 返回 SearchResult 包含文档列表和 SearchMetrics，或检索过程中的错误。
 func (s *RetrieverService) RetrieveWithOptionsAndMetrics(ctx context.Context, query string, opts *RetrieveOptions) (*SearchResult, error) {
 	if query == "" {
 		return nil, fmt.Errorf("query is empty")
@@ -115,6 +128,9 @@ func (s *RetrieverService) RetrieveWithOptionsAndMetrics(ctx context.Context, qu
 	return SearchWithExprAndMetrics(ctx, s.client, s.config, query, expr, opts)
 }
 
+// RetrieveWithDatabaseAndCollection 在指定数据库和集合上执行向量检索。
+// 入参 database 为目标数据库名（当前未使用），collection 为目标集合名（必填）。
+// opts 中的过滤条件和知识库范围会被继承到实际检索参数中，返回匹配的文档列表或错误。
 func (s *RetrieverService) RetrieveWithDatabaseAndCollection(
 	ctx context.Context,
 	query string,
@@ -153,10 +169,14 @@ func (s *RetrieverService) RetrieveWithDatabaseAndCollection(
 	return result.Documents, nil
 }
 
+// GetConfig 返回当前 RetrieverService 使用的 Milvus 检索配置。
 func (s *RetrieverService) GetConfig() *milvus.RetrieverConfig {
 	return s.config
 }
 
+// RetrieveKnowledge 在全局知识库范围内执行向量检索，返回文档列表。
+// 入参 activeGlobalKBID 为当前激活的全局知识库 ID（必填），topK 限制返回数量（1~20）。
+// 入参 collection 为空时使用默认集合名，返回匹配的文档列表或错误。
 func (s *RetrieverService) RetrieveKnowledge(ctx context.Context, query string, activeGlobalKBID uint64, topK int, collection string) ([]*schema.Document, error) {
 	result, err := s.RetrieveKnowledgeWithMetrics(ctx, query, activeGlobalKBID, topK, collection)
 	if err != nil {
@@ -165,6 +185,9 @@ func (s *RetrieverService) RetrieveKnowledge(ctx context.Context, query string, 
 	return result.Documents, nil
 }
 
+// RetrieveKnowledgeWithMetrics 在全局知识库范围内执行向量检索，返回包含文档和性能指标的完整结果。
+// 入参 activeGlobalKBID 为必填项，topK 自动钳制到 [1, 20] 范围。
+// 返回 SearchResult 或 query 为空、activeGlobalKBID 为 0 时的错误。
 func (s *RetrieverService) RetrieveKnowledgeWithMetrics(ctx context.Context, query string, activeGlobalKBID uint64, topK int, collection string) (*SearchResult, error) {
 	if query == "" {
 		return nil, fmt.Errorf("query is empty")

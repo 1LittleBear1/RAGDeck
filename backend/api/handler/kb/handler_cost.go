@@ -1,3 +1,4 @@
+// Package kb（成本模块）提供成本追踪的汇总、时序、分组和高成本查询 Handler。
 package kb
 
 import (
@@ -14,96 +15,107 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
+// costSummaryResponse 成本汇总响应体，聚合指定时间窗口内的各项成本指标。
 type costSummaryResponse struct {
-	Range              string    `json:"range"`
-	TotalEstimatedCost *float64  `json:"total_estimated_cost,omitempty"`
-	TotalTokens        *int      `json:"total_tokens,omitempty"`
-	TokensPer1KQueries *float64  `json:"tokens_per_1k_queries,omitempty"`
-	AvgTokensPerQuery  *float64  `json:"avg_tokens_per_query,omitempty"`
-	Currency           string    `json:"currency,omitempty"`
-	CostPer1KQueries   *float64  `json:"cost_per_1k_queries,omitempty"`
-	EmbeddingCost      *float64  `json:"embedding_cost,omitempty"`
-	LLMCost            *float64  `json:"llm_cost,omitempty"`
-	RerankCost         *float64  `json:"rerank_cost,omitempty"`
-	VectorStorageCost  *float64  `json:"vector_storage_cost,omitempty"`
-	IndexRebuildCost   *float64  `json:"index_rebuild_cost,omitempty"`
-	AvgContextTokens   *float64  `json:"avg_context_tokens,omitempty"`
-	AvgCandidateCount  *float64  `json:"avg_candidate_count,omitempty"`
-	HighCostQueryCount *int      `json:"high_cost_query_count,omitempty"`
-	ContractGaps       []string  `json:"contract_gaps,omitempty"`
-	GeneratedAt        time.Time `json:"generated_at"`
+	Range              string    `json:"range"`                           // 时间范围（1h/24h/7d/30d）
+	TotalEstimatedCost *float64  `json:"total_estimated_cost,omitempty"`  // 总预估成本（USD）
+	TotalTokens        *int      `json:"total_tokens,omitempty"`          // 总 token 数
+	TokensPer1KQueries *float64  `json:"tokens_per_1k_queries,omitempty"` // 每千次查询 token 数
+	AvgTokensPerQuery  *float64  `json:"avg_tokens_per_query,omitempty"`  // 平均每次查询 token 数
+	Currency           string    `json:"currency,omitempty"`              // 货币单位
+	CostPer1KQueries   *float64  `json:"cost_per_1k_queries,omitempty"`   // 每千次查询成本
+	EmbeddingCost      *float64  `json:"embedding_cost,omitempty"`        // 向量化成本
+	LLMCost            *float64  `json:"llm_cost,omitempty"`              // LLM 调用成本
+	RerankCost         *float64  `json:"rerank_cost,omitempty"`           // 重排成本
+	VectorStorageCost  *float64  `json:"vector_storage_cost,omitempty"`   // 向量存储成本
+	IndexRebuildCost   *float64  `json:"index_rebuild_cost,omitempty"`    // 索引重建成本
+	AvgContextTokens   *float64  `json:"avg_context_tokens,omitempty"`    // 平均上下文 token 数
+	AvgCandidateCount  *float64  `json:"avg_candidate_count,omitempty"`   // 平均候选数
+	HighCostQueryCount *int      `json:"high_cost_query_count,omitempty"` // 高成本查询数（>=0.01 USD）
+	ContractGaps       []string  `json:"contract_gaps,omitempty"`         // 契约缺口标记
+	GeneratedAt        time.Time `json:"generated_at"`                    // 生成时间
 }
 
+// costTimeseriesPointResponse 成本时序单点数据。
 type costTimeseriesPointResponse struct {
-	Bucket             time.Time `json:"bucket"`
-	TotalEstimatedCost float64   `json:"total_estimated_cost"`
-	TotalTokens        int       `json:"total_tokens"`
-	TokensPer1KQueries float64   `json:"tokens_per_1k_queries"`
-	AvgTokensPerQuery  float64   `json:"avg_tokens_per_query"`
-	CostPer1KQueries   float64   `json:"cost_per_1k_queries"`
-	EmbeddingCost      float64   `json:"embedding_cost"`
-	LLMCost            float64   `json:"llm_cost"`
-	RerankCost         float64   `json:"rerank_cost"`
-	VectorStorageCost  float64   `json:"vector_storage_cost"`
-	AvgContextTokens   float64   `json:"avg_context_tokens"`
-	AvgCandidateCount  float64   `json:"avg_candidate_count"`
+	Bucket             time.Time `json:"bucket"`               // 时间桶起点
+	TotalEstimatedCost float64   `json:"total_estimated_cost"` // 总预估成本
+	TotalTokens        int       `json:"total_tokens"`         // 总 token 数
+	TokensPer1KQueries float64   `json:"tokens_per_1k_queries"` // 每千次查询 token 数
+	AvgTokensPerQuery  float64   `json:"avg_tokens_per_query"`  // 平均每次查询 token 数
+	CostPer1KQueries   float64   `json:"cost_per_1k_queries"`   // 每千次查询成本
+	EmbeddingCost      float64   `json:"embedding_cost"`        // 向量化成本
+	LLMCost            float64   `json:"llm_cost"`              // LLM 调用成本
+	RerankCost         float64   `json:"rerank_cost"`           // 重排成本
+	VectorStorageCost  float64   `json:"vector_storage_cost"`   // 向量存储成本
+	AvgContextTokens   float64   `json:"avg_context_tokens"`    // 平均上下文 token 数
+	AvgCandidateCount  float64   `json:"avg_candidate_count"`   // 平均候选数
 }
 
+// costTimeseriesResponse 成本时序响应体。
 type costTimeseriesResponse struct {
-	Range        string                        `json:"range"`
-	Bucket       string                        `json:"bucket"`
-	Items        []costTimeseriesPointResponse `json:"items"`
-	ContractGaps []string                      `json:"contract_gaps,omitempty"`
+	Range        string                        `json:"range"`                   // 时间范围
+	Bucket       string                        `json:"bucket"`                  // 时间桶粒度标签
+	Items        []costTimeseriesPointResponse `json:"items"`                   // 时序数据点列表
+	ContractGaps []string                      `json:"contract_gaps,omitempty"` // 契约缺口标记
 }
 
+// costBreakdownItemResponse 成本分组明细条目。
 type costBreakdownItemResponse struct {
-	Key                string  `json:"key"`
-	Label              string  `json:"label"`
-	TotalEstimatedCost float64 `json:"total_estimated_cost"`
-	CostPer1KQueries   float64 `json:"cost_per_1k_queries"`
-	RequestCount       int     `json:"request_count"`
-	Share              float64 `json:"share"`
+	Key                string  `json:"key"`                 // 分组键（KB ID/策略版本/模型名）
+	Label              string  `json:"label"`               // 显示标签
+	TotalEstimatedCost float64 `json:"total_estimated_cost"` // 总预估成本
+	CostPer1KQueries   float64 `json:"cost_per_1k_queries"` // 每千次查询成本
+	RequestCount       int     `json:"request_count"`       // 请求数
+	Share              float64 `json:"share"`               // 成本占比（0~1）
 }
 
+// costBreakdownListResponse 成本分组列表响应体。
 type costBreakdownListResponse struct {
-	Range        string                      `json:"range"`
-	Items        []costBreakdownItemResponse `json:"items"`
-	ContractGaps []string                    `json:"contract_gaps,omitempty"`
+	Range        string                      `json:"range"`                   // 时间范围
+	Items        []costBreakdownItemResponse `json:"items"`                   // 分组明细列表
+	ContractGaps []string                    `json:"contract_gaps,omitempty"` // 契约缺口标记
 }
 
+// highCostQueryItemResponse 高成本查询条目。
 type highCostQueryItemResponse struct {
-	RequestID       string    `json:"request_id"`
-	KBID            uint64    `json:"kb_id,omitempty"`
-	QueryType       string    `json:"query_type,omitempty"`
-	StrategyVersion string    `json:"strategy_version,omitempty"`
-	ExperimentID    string    `json:"experiment_id,omitempty"`
-	ModelName       string    `json:"model_name,omitempty"`
-	EstimatedCost   float64   `json:"estimated_cost"`
-	Currency        string    `json:"currency"`
-	ContextTokens   int       `json:"context_tokens,omitempty"`
-	CandidateCount  int       `json:"candidate_count,omitempty"`
-	FinalCount      int       `json:"final_count,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
+	RequestID       string    `json:"request_id"`              // 请求 ID
+	KBID            uint64    `json:"kb_id,omitempty"`         // 知识库 ID
+	QueryType       string    `json:"query_type,omitempty"`    // 查询类型
+	StrategyVersion string    `json:"strategy_version,omitempty"` // 策略版本
+	ExperimentID    string    `json:"experiment_id,omitempty"` // 实验 ID
+	ModelName       string    `json:"model_name,omitempty"`    // 模型名称
+	EstimatedCost   float64   `json:"estimated_cost"`          // 预估成本（USD）
+	Currency        string    `json:"currency"`                // 货币单位
+	ContextTokens   int       `json:"context_tokens,omitempty"` // 上下文 token 数
+	CandidateCount  int       `json:"candidate_count,omitempty"` // 候选数
+	FinalCount      int       `json:"final_count,omitempty"`   // 最终结果数
+	CreatedAt       time.Time `json:"created_at"`              // 创建时间
 }
 
+// highCostQueryListResponse 高成本查询列表响应体。
 type highCostQueryListResponse struct {
-	Items        []highCostQueryItemResponse `json:"items"`
-	Total        int                         `json:"total"`
-	Page         int                         `json:"page"`
-	PageSize     int                         `json:"page_size"`
-	ContractGaps []string                    `json:"contract_gaps,omitempty"`
+	Items        []highCostQueryItemResponse `json:"items"`                   // 高成本查询列表
+	Total        int                         `json:"total"`                   // 总条数
+	Page         int                         `json:"page"`                    // 当前页码
+	PageSize     int                         `json:"page_size"`               // 每页条数
+	ContractGaps []string                    `json:"contract_gaps,omitempty"` // 契约缺口标记
 }
 
+// costQueryFilter 成本查询过滤条件。
 type costQueryFilter struct {
-	kbID            *uint64
-	strategyVersion string
-	experimentID    string
-	modelName       string
-	queryType       string
+	kbID            *uint64 // 知识库 ID 过滤
+	strategyVersion string  // 策略版本过滤
+	experimentID    string  // 实验 ID 过滤
+	modelName       string  // 模型名称过滤
+	queryType       string  // 查询类型过滤
 }
 
 const defaultCostTimezone = "Asia/Shanghai"
 
+// GetCostSummary 处理获取成本汇总的请求。
+// 请求：需管理员权限，查询参数 range（1h/24h/7d/30d）和可选 kb_id/strategy_version 等过滤条件；
+// 按时间窗口加载成本追踪记录，聚合各类成本指标，返回 costSummaryResponse。
 func GetCostSummary(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -129,6 +141,9 @@ func GetCostSummary(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, summary)
 }
 
+// GetCostTimeseries 处理获取成本时序数据的请求。
+// 请求：需管理员权限，查询参数 range/bucket/start_time/end_time 确定时间窗口和桶粒度；
+// 按时间桶聚合成本追踪记录，返回 costTimeseriesResponse。
 func GetCostTimeseries(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -162,6 +177,8 @@ func GetCostTimeseries(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, resp)
 }
 
+// GetCostByKB 处理按知识库分组获取成本明细的请求。
+// 请求：需管理员权限；按 KB ID 分组聚合成本，返回 costBreakdownListResponse。
 func GetCostByKB(ctx context.Context, c *app.RequestContext) {
 	getCostBreakdown(ctx, c, func(trace *model.KBCostTrace) (string, string) {
 		if trace == nil || trace.KBID == 0 {
@@ -172,6 +189,8 @@ func GetCostByKB(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetCostByStrategy 处理按策略版本分组获取成本明细的请求。
+// 请求：需管理员权限；按策略版本分组聚合成本，返回 costBreakdownListResponse。
 func GetCostByStrategy(ctx context.Context, c *app.RequestContext) {
 	getCostBreakdown(ctx, c, func(trace *model.KBCostTrace) (string, string) {
 		if trace == nil || strings.TrimSpace(trace.StrategyVersion) == "" {
@@ -182,6 +201,8 @@ func GetCostByStrategy(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetCostByModel 处理按模型名称分组获取成本明细的请求。
+// 请求：需管理员权限；按 LLM 模型分组聚合成本，返回 costBreakdownListResponse。
 func GetCostByModel(ctx context.Context, c *app.RequestContext) {
 	getCostBreakdown(ctx, c, func(trace *model.KBCostTrace) (string, string) {
 		if trace == nil || strings.TrimSpace(trace.LLMModel) == "" {
@@ -192,6 +213,9 @@ func GetCostByModel(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// ListHighCostQueries 处理分页列出高成本查询记录的请求。
+// 请求：需管理员权限，查询参数 range 和分页参数；按成本降序排列，
+// 返回 highCostQueryListResponse。
 func ListHighCostQueries(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

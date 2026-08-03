@@ -7,8 +7,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// KBAuditEventDao 审计事件的全局 DAO 实例。
 var KBAuditEventDao _KBAuditEvent
 
+// KBAuditEventListFilter 审计事件列表过滤条件，支持按操作、资源类型、操作者、知识库、请求 ID、文档 ID 与时间区间筛选并分页。
 type KBAuditEventListFilter struct {
 	Action       *string
 	ResourceType *string
@@ -23,7 +25,9 @@ type KBAuditEventListFilter struct {
 }
 
 type (
+	// _KBAuditEvent 审计事件的 DAO 类型，封装 kb_audit_event 表的读写。
 	_KBAuditEvent struct{}
+	// KBAuditEvent 审计事件模型，记录操作者、资源、前后数据、结果与请求上下文，用于安全审计。
 	KBAuditEvent  struct {
 		ID                    uint64    `json:"id" gorm:"primaryKey;autoIncrement"`
 		AuditTraceID          string    `json:"audit_trace_id" gorm:"size:128;index;not null"`
@@ -48,10 +52,12 @@ type (
 	}
 )
 
+// TableName 指定 KBAuditEvent 对应的数据库表名。
 func (KBAuditEvent) TableName() string {
 	return "kb_audit_event"
 }
 
+// Create 写入一条审计事件记录。
 func (d *_KBAuditEvent) Create(record *KBAuditEvent) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -59,6 +65,7 @@ func (d *_KBAuditEvent) Create(record *KBAuditEvent) error {
 	return getDB().Create(record).Error
 }
 
+// List 查询最近的审计事件，按创建时间倒序返回，limit 为返回条数上限（<=0 时取默认 100）。
 func (d *_KBAuditEvent) List(limit int) ([]*KBAuditEvent, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -71,6 +78,7 @@ func (d *_KBAuditEvent) List(limit int) ([]*KBAuditEvent, error) {
 	return records, err
 }
 
+// ListWithFilter 按过滤条件分页查询审计事件，返回列表与总数。
 func (d *_KBAuditEvent) ListWithFilter(filter KBAuditEventListFilter) ([]*KBAuditEvent, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -99,6 +107,7 @@ func (d *_KBAuditEvent) ListWithFilter(filter KBAuditEventListFilter) ([]*KBAudi
 	return records, total, nil
 }
 
+// GetByID 按主键 ID 查询单条审计事件记录。
 func (d *_KBAuditEvent) GetByID(id uint64) (*KBAuditEvent, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")

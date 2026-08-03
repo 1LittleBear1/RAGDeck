@@ -23,6 +23,7 @@ type RAGAPIKey struct {
 	User   *RAGUser   `json:"user,omitempty" gorm:"foreignKey:UserID"`
 }
 
+// TableName 指定 RAGAPIKey 对应的数据库表名。
 func (RAGAPIKey) TableName() string {
 	return "rag_api_key"
 }

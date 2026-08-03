@@ -112,3 +112,64 @@ func TestBootstrapAdmin_SkipsWhenUserExists(t *testing.T) {
 		t.Errorf("expected 1 user with admin@example.com, got %d", count)
 	}
 }
+
+// TestBootstrapAdmin_UpdatesPasswordWhenMismatch 验证当用户已存在但密码不匹配时，
+// BootstrapAdmin 会更新密码为当前配置的值（修复 401 问题）
+func TestBootstrapAdmin_UpdatesPasswordWhenMismatch(t *testing.T) {
+	db := setupBootstrapTestDB(t)
+
+	// 第一次用密码 A 创建用户
+	cfgA := &config.Config{
+		RAG: config.RAGConfig{
+			Environment: "dev",
+			Auth: config.AuthConfig{
+				BootstrapEnabled:       true,
+				BootstrapAdminEmail:    "admin@example.com",
+				BootstrapAdminPassword: "Admin@123456",
+				BootstrapAdminName:     "Admin",
+				BootstrapTenantName:    "Default",
+			},
+		},
+	}
+	if err := BootstrapAdmin(cfgA, db); err != nil {
+		t.Fatalf("first BootstrapAdmin call failed: %v", err)
+	}
+
+	// 验证密码 A 可用
+	userRepo := repository.NewRAGUserRepository(db)
+	user, _ := userRepo.GetByEmail("admin@example.com")
+	if !CheckPassword("Admin@123456", user.PasswordHash) {
+		t.Fatal("password A should work after initial bootstrap")
+	}
+
+	// 第二次用密码 B 调用（模拟 config.yaml 修改了密码）
+	cfgB := &config.Config{
+		RAG: config.RAGConfig{
+			Environment: "dev",
+			Auth: config.AuthConfig{
+				BootstrapEnabled:       true,
+				BootstrapAdminEmail:    "admin@example.com",
+				BootstrapAdminPassword: "NewPass@123456",
+				BootstrapAdminName:     "Admin",
+				BootstrapTenantName:    "Default",
+			},
+		},
+	}
+	if err := BootstrapAdmin(cfgB, db); err != nil {
+		t.Fatalf("second BootstrapAdmin call failed: %v", err)
+	}
+
+	// 验证密码已更新为 B
+	user2, _ := userRepo.GetByEmail("admin@example.com")
+	if !CheckPassword("NewPass@123456", user2.PasswordHash) {
+		t.Error("password should be updated to new value after bootstrap with mismatched password")
+	}
+	// 旧密码应失效
+	if CheckPassword("Admin@123456", user2.PasswordHash) {
+		t.Error("old password should no longer work after update")
+	}
+	// 仍是同一个用户
+	if user.ID != user2.ID {
+		t.Errorf("user ID should not change, got %d vs %d", user.ID, user2.ID)
+	}
+}

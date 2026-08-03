@@ -12,22 +12,23 @@ import (
 )
 
 const (
-	RewriteStrategyNone                = "none"
-	RewriteStrategyBlacklist           = "blacklist"
-	RewriteStrategyRuleBased           = "rule_based"
-	RewriteStrategyTimeout             = "timeout_fallback"
-	RewriteStrategyDomainTerms         = "domain_terms"
-	RewriteStrategyRouteSpecific       = "route_specific"
-	RewriteStrategyModelAssistedShadow = "model_assisted_shadow"
-	defaultDomainDictionaryVersion     = "term-dict-v1"
-	defaultModelRewriteShadowRatio     = 0.1
-	defaultDomainTermTimeout           = 120 * time.Millisecond
-	defaultModelRewriteTimeout         = 150 * time.Millisecond
-	modelRewriteRiskLow                = "low"
-	modelRewriteRiskMedium             = "medium"
-	modelRewriteRiskHigh               = "high"
+	RewriteStrategyNone                = "none"                   // 未应用改写策略
+	RewriteStrategyBlacklist           = "blacklist"              // 查询命中黑名单，跳过改写
+	RewriteStrategyRuleBased           = "rule_based"             // 基于规则的查询改写
+	RewriteStrategyTimeout             = "timeout_fallback"       // 改写超时，使用原始查询
+	RewriteStrategyDomainTerms         = "domain_terms"           // 基于领域术语词典的改写
+	RewriteStrategyRouteSpecific       = "route_specific"         // 路由特定的查询改写（dense/sparse 分路改写）
+	RewriteStrategyModelAssistedShadow = "model_assisted_shadow"  // 模型辅助改写（影子模式）
+	defaultDomainDictionaryVersion     = "term-dict-v1"           // 默认领域术语词典版本
+	defaultModelRewriteShadowRatio     = 0.1                      // 模型辅助改写的默认影子采样比例
+	defaultDomainTermTimeout           = 120 * time.Millisecond   // 领域术语解析默认超时
+	defaultModelRewriteTimeout         = 150 * time.Millisecond   // 模型辅助改写默认超时
+	modelRewriteRiskLow                = "low"                    // 模型改写低风险级别
+	modelRewriteRiskMedium             = "medium"                 // 模型改写中风险级别
+	modelRewriteRiskHigh               = "high"                   // 模型改写高风险级别
 )
 
+// QueryRewriteRequest 查询改写请求，包含原始查询及其上下文信息。
 type QueryRewriteRequest struct {
 	Query         string
 	KBID          uint64
@@ -39,6 +40,7 @@ type QueryRewriteRequest struct {
 	CandidateTopK int
 }
 
+// QueryRewriteResult 查询改写结果，包含改写后的查询文本、应用的策略、扩展词和校正词等信息。
 type QueryRewriteResult struct {
 	OriginalQuery         string
 	RewriteQuery          string
@@ -62,10 +64,12 @@ type QueryRewriteResult struct {
 	ModelRewriteTerms     []string
 }
 
+// QueryRewriter 查询改写器接口，定义查询改写的核心能力。
 type QueryRewriter interface {
 	Rewrite(ctx context.Context, request QueryRewriteRequest) QueryRewriteResult
 }
 
+// QueryRewriterConfig 查询改写器配置，控制改写策略的各项参数。
 type QueryRewriterConfig struct {
 	MaxExpansions              int
 	EnableDomainTerms          bool
@@ -78,10 +82,12 @@ type QueryRewriterConfig struct {
 	ModelAssistant             ModelRewriteAssistant
 }
 
+// DomainTermProvider 领域术语提供者接口，负责解析查询中的领域术语并返回扩展词。
 type DomainTermProvider interface {
 	Resolve(ctx context.Context, request QueryRewriteRequest) DomainTermResolution
 }
 
+// DomainTermResolution 领域术语解析结果，包含词典版本、命中术语和扩展词映射。
 type DomainTermResolution struct {
 	Scope    string
 	Version  string
@@ -89,10 +95,12 @@ type DomainTermResolution struct {
 	HitTerms []string
 }
 
+// ModelRewriteAssistant 模型辅助改写接口，提供基于 LLM 的查询改写建议。
 type ModelRewriteAssistant interface {
 	Assist(ctx context.Context, request ModelRewriteRequest) (ModelRewriteSuggestion, error)
 }
 
+// ModelRewriteRequest 模型辅助改写请求，包含查询上下文和已有的扩展词列表。
 type ModelRewriteRequest struct {
 	Query           string
 	Context         QueryRewriteRequest
@@ -100,6 +108,7 @@ type ModelRewriteRequest struct {
 	ExpansionBudget int
 }
 
+// ModelRewriteSuggestion 模型辅助改写建议，包含归一化术语、别名、缩写和风险级别。
 type ModelRewriteSuggestion struct {
 	NormalizedTerms []string
 	Aliases         []string
@@ -108,6 +117,8 @@ type ModelRewriteSuggestion struct {
 	RiskLevel       string
 }
 
+// ControlledQueryRewriter 受控查询改写器，支持规则改写、领域术语、模型辅助等多种改写策略。
+// 内部维护缩写词典、别名词典、拼写纠正表和黑名单，按优先级依次应用各改写策略。
 type ControlledQueryRewriter struct {
 	config          QueryRewriterConfig
 	abbreviations   map[string][]string
@@ -118,6 +129,9 @@ type ControlledQueryRewriter struct {
 	modelAssistant  ModelRewriteAssistant
 }
 
+// NewControlledQueryRewriter 创建受控查询改写器实例。
+// 入参 cfg 为可选配置，为 nil 时使用默认值（MaxExpansions=3、超时 120ms/150ms 等）。
+// 自动初始化缩写词典、别名词典、拼写纠正表和黑名单。
 func NewControlledQueryRewriter(cfg *QueryRewriterConfig) *ControlledQueryRewriter {
 	config := QueryRewriterConfig{
 		MaxExpansions:           3,
@@ -217,6 +231,9 @@ func NewControlledQueryRewriter(cfg *QueryRewriterConfig) *ControlledQueryRewrit
 	}
 }
 
+// Rewrite 执行受控查询改写，按优先级依次应用各改写策略。
+// 处理流程：黑名单检查 → 规则改写（缩写/别名/拼写纠正） → 领域术语解析 → 模型辅助改写 → 路由特定改写。
+// 返回 QueryRewriteResult 包含 dense/sparse 分路查询、改写策略、扩展词等完整信息。
 func (r *ControlledQueryRewriter) Rewrite(ctx context.Context, request QueryRewriteRequest) QueryRewriteResult {
 	trimmed := strings.TrimSpace(request.Query)
 	result := QueryRewriteResult{
@@ -449,6 +466,8 @@ func (r *ControlledQueryRewriter) Rewrite(ctx context.Context, request QueryRewr
 	return result
 }
 
+// shouldApplyModelAssist 判断是否应该应用模型辅助改写。
+// 条件：模型辅助已启用、查询非高风险、通过影子采样、token 数 < 10、且规则改写未产生扩展。
 func (r *ControlledQueryRewriter) shouldApplyModelAssist(
 	request QueryRewriteRequest,
 	tokens []string,
@@ -472,6 +491,8 @@ func (r *ControlledQueryRewriter) shouldApplyModelAssist(
 	return len(correctedTerms) == 0 || (len(expansions) == 0 && len(domainResolution.HitTerms) == 0)
 }
 
+// tokenizeRewriteTerms 将查询文本分词，支持中英文混合分词。
+// CJK 字符和拉丁字母分别处理，自动去重并归一化。
 func tokenizeRewriteTerms(text string) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
@@ -534,6 +555,7 @@ func normalizeRewriteTerm(term string) string {
 	return trimmed
 }
 
+// formatRewriteStrategy 格式化改写策略为可读字符串，包含策略名、路由策略、术语词典等信息。
 func formatRewriteStrategy(result QueryRewriteResult) string {
 	if result.Strategy == "" {
 		return RewriteStrategyNone
@@ -614,6 +636,8 @@ func formatRouteStrategyPairs(values map[string]string) string {
 	return strings.Join(pairs, "|")
 }
 
+// sampleModelRewriteShadow 基于查询哈希的确定性采样，决定是否触发模型辅助改写。
+// 使用 SHA1 哈希将查询映射到 [0, 10000) 区间，与 ratio*10000 比较决定是否采样。
 func sampleModelRewriteShadow(request QueryRewriteRequest, ratio float64) bool {
 	if ratio <= 0 {
 		return false

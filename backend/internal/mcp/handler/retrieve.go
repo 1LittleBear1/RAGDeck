@@ -1,3 +1,4 @@
+// Package handler 提供 MCP 工具调用的请求处理逻辑，负责输入校验、上游调用和结果格式化。
 package handler
 
 import (
@@ -23,20 +24,24 @@ const (
 	maxMetadataFilterDepth = 8
 )
 
+// Retriever 检索执行器接口，封装 RAG 服务的 retrieve 调用能力。
 type Retriever interface {
 	Retrieve(context.Context, ragclient.RetrieveRequest) (*ragclient.RetrieveResponse, error)
 }
 
+// RetrieverFactory 检索器工厂接口，根据 MCP 请求上下文创建对应的 Retriever 实例（如携带不同鉴权信息）。
 type RetrieverFactory interface {
 	RetrieverFor(*mcp.CallToolRequest) (Retriever, error)
 }
 
+// RetrieverFactoryFunc 将普通函数适配为 RetrieverFactory 接口的函数适配器。
 type RetrieverFactoryFunc func(*mcp.CallToolRequest) (Retriever, error)
 
 func (f RetrieverFactoryFunc) RetrieverFor(req *mcp.CallToolRequest) (Retriever, error) {
 	return f(req)
 }
 
+// RetrieveKnowledgeInput retrieve_knowledge 工具的入参，包含查询文本、知识库 ID、TopK、策略档案和元数据过滤器。
 type RetrieveKnowledgeInput struct {
 	Query           string                 `json:"query"`
 	KBIDs           []uint64               `json:"kb_ids,omitempty"`
@@ -46,6 +51,7 @@ type RetrieveKnowledgeInput struct {
 	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
 }
 
+// RetrieveKnowledgeOutput retrieve_knowledge 工具的结构化输出，包含检索结果和策略元数据。
 type RetrieveKnowledgeOutput struct {
 	RequestID          string                   `json:"request_id"`
 	Items              []ragclient.RetrieveItem `json:"items"`
@@ -57,14 +63,19 @@ type RetrieveKnowledgeOutput struct {
 	EvidenceGateResult string                   `json:"evidence_gate_result,omitempty"`
 }
 
+// RetrieveHandler MCP retrieve_knowledge 工具的请求处理器。
 type RetrieveHandler struct {
 	retrieverFactory RetrieverFactory
 }
 
+// NewRetrieveHandler 创建 RetrieveHandler 实例，注入检索器工厂依赖。
 func NewRetrieveHandler(retrieverFactory RetrieverFactory) *RetrieveHandler {
 	return &RetrieveHandler{retrieverFactory: retrieverFactory}
 }
 
+// Handle 处理 retrieve_knowledge 工具调用：校验输入 → 获取检索器 → 调用 RAG 服务 → 格式化输出。
+// 入参：ctx 为上下文，request 为 MCP 原始请求，input 为工具输入参数。
+// 返回值：MCP 工具调用结果、结构化输出；输入校验失败或上游错误时通过 IsError 标记返回。
 func (h *RetrieveHandler) Handle(
 	ctx context.Context,
 	request *mcp.CallToolRequest,
@@ -108,6 +119,7 @@ func (h *RetrieveHandler) Handle(
 	return result, output, nil
 }
 
+// normalizeInput 校验并标准化工具输入，包括查询非空、长度限制、KB ID 去重、TopK 范围和元数据过滤器校验。
 func normalizeInput(input RetrieveKnowledgeInput) (ragclient.RetrieveRequest, error) {
 	query := strings.TrimSpace(input.Query)
 	if query == "" {
@@ -178,6 +190,7 @@ func validateMetadataFilter(filter map[string]interface{}) error {
 	return nil
 }
 
+// valueDepth 递归计算 JSON 值的嵌套深度。
 func valueDepth(value interface{}) int {
 	switch typed := value.(type) {
 	case map[string]interface{}:
@@ -201,6 +214,7 @@ func valueDepth(value interface{}) int {
 	}
 }
 
+// formatReadableResult 将检索响应格式化为人类可读的文本，包含分数、来源和内容摘要。
 func formatReadableResult(response *ragclient.RetrieveResponse) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "Retrieved %d item(s).", len(response.Items))
@@ -226,6 +240,7 @@ func formatReadableResult(response *ragclient.RetrieveResponse) string {
 	return builder.String()
 }
 
+// mapToolError 将上游错误映射为 MCP 工具调用错误结果，同时上报对应指标。
 func mapToolError(err error, startedAt time.Time) *mcp.CallToolResult {
 	upstreamErr, ok := err.(*ragclient.UpstreamError)
 	if !ok {
@@ -262,6 +277,7 @@ func mapToolError(err error, startedAt time.Time) *mcp.CallToolResult {
 	}
 }
 
+// toolErrorResult 将输入校验错误转换为 MCP 工具调用错误结果。
 func toolErrorResult(err error) *mcp.CallToolResult {
 	message := strings.TrimSpace(err.Error())
 	code, detail := splitErrorCode(message)
@@ -292,6 +308,7 @@ func splitErrorCode(message string) (string, string) {
 	return code, detail
 }
 
+// fallback 返回非空值或默认值。
 func fallback(value, defaultValue string) string {
 	if strings.TrimSpace(value) == "" {
 		return defaultValue

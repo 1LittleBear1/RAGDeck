@@ -8,6 +8,7 @@ import (
 	"interview-agents/internal/model"
 )
 
+// evalCaseRepo 评估用例仓储实现，实现 domain.EvalCaseRepository 接口。
 type evalCaseRepo struct{}
 
 // NewEvalCaseRepository 创建评估用例仓储实现。
@@ -15,12 +16,14 @@ func NewEvalCaseRepository() domain.EvalCaseRepository {
 	return &evalCaseRepo{}
 }
 
+// Create 创建评估用例记录，自动标准化 PO 字段。
 func (r *evalCaseRepo) Create(ctx context.Context, evalCase *domain.EvalCase) error {
 	po := EvalCaseDomainToPO(evalCase)
 	normalizeEvalCasePO(po)
 	return model.GetDB().Create(po).Error
 }
 
+// GetByID 根据 ID 获取评估用例。
 func (r *evalCaseRepo) GetByID(ctx context.Context, id uint64) (*domain.EvalCase, error) {
 	var po EvalCasePO
 	if err := model.GetDB().Where("id = ?", id).First(&po).Error; err != nil {
@@ -29,6 +32,7 @@ func (r *evalCaseRepo) GetByID(ctx context.Context, id uint64) (*domain.EvalCase
 	return EvalCasePOToDomain(&po), nil
 }
 
+// ListAllByDatasetID 列出指定数据集下的所有评估用例，按创建时间升序排列。
 func (r *evalCaseRepo) ListAllByDatasetID(ctx context.Context, datasetID uint64) ([]*domain.EvalCase, error) {
 	var list []*EvalCasePO
 	if err := model.GetDB().Where("dataset_id = ?", datasetID).
@@ -46,6 +50,7 @@ func (r *evalCaseRepo) ListAllByDatasetID(ctx context.Context, datasetID uint64)
 	return result, nil
 }
 
+// ListWithFilter 按筛选条件分页查询评估用例列表，支持按查询类型、验证状态、关键词、标签过滤。
 func (r *evalCaseRepo) ListWithFilter(ctx context.Context, filter domain.EvalCaseFilter) ([]*domain.EvalCase, int64, error) {
 	if filter.Page <= 0 {
 		filter.Page = 1
@@ -112,6 +117,7 @@ func (r *evalCaseRepo) ListWithFilter(ctx context.Context, filter domain.EvalCas
 	return result, total, nil
 }
 
+// CountByDatasetID 统计指定数据集下的评估用例数量。
 func (r *evalCaseRepo) CountByDatasetID(ctx context.Context, datasetID uint64) (int64, error) {
 	var count int64
 	if err := model.GetDB().Model(&EvalCasePO{}).Where("dataset_id = ?", datasetID).Count(&count).Error; err != nil {
@@ -120,6 +126,7 @@ func (r *evalCaseRepo) CountByDatasetID(ctx context.Context, datasetID uint64) (
 	return count, nil
 }
 
+// ExistsByDatasetIDAndCaseKey 检查指定数据集下是否存在指定 case_key 的用例。
 func (r *evalCaseRepo) ExistsByDatasetIDAndCaseKey(ctx context.Context, datasetID uint64, caseKey string) (bool, error) {
 	var count int64
 	if err := model.GetDB().Model(&EvalCasePO{}).
@@ -130,6 +137,7 @@ func (r *evalCaseRepo) ExistsByDatasetIDAndCaseKey(ctx context.Context, datasetI
 	return count > 0, nil
 }
 
+// UpdateValidation 更新评估用例的验证状态和验证错误信息。
 func (r *evalCaseRepo) UpdateValidation(ctx context.Context, datasetID uint64, caseID uint64, status string, errors []string) error {
 	if errors == nil {
 		errors = []string{}

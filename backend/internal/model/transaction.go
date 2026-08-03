@@ -37,6 +37,8 @@ func WithTransaction(ctx context.Context, fn func(tx *gorm.DB) error) (err error
 				log.Printf("[WithTransaction] rollback error after panic: %v", rbErr)
 			}
 			log.Printf("[WithTransaction] panic, transaction rolled back: %v", r)
+			// 重新抛出原始 panic，交由上层 Recovery 中间件处理，避免调用方收到 nil error 误认为事务提交成功
+			panic(r)
 		}
 	}()
 

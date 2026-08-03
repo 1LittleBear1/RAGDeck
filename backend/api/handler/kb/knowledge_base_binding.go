@@ -1,3 +1,4 @@
+// Package kb（知识库绑定模块）提供知识库检索目标绑定、多 collection 合并和知识库删除 Handler。
 package kb
 
 import (
@@ -22,9 +23,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
+// kbRetrieveTarget 知识库检索目标，按 collection 分组的 KB ID 列表。
 type kbRetrieveTarget struct {
-	Collection string
-	KBIDs      []uint64
+	Collection string   // Milvus collection 名称
+	KBIDs      []uint64 // 属于该 collection 的知识库 ID 列表
 }
 
 func ensureKnowledgeBaseCollectionAssigned(kb *model.KBKnowledgeBase) (string, error) {
@@ -266,6 +268,7 @@ func mergeKnowledgeBaseSearchResults(results []*retrievalapp.SearchResult, colle
 	return merged
 }
 
+// mergedRouteSummary 合并检索结果的路由参与统计摘要。
 type mergedRouteSummary struct {
 	DenseParticipation  int
 	SparseParticipation int
@@ -318,6 +321,9 @@ func sortRetrieveDocsByDisplayScore(docs []*schema.Document) {
 	})
 }
 
+// DeleteKnowledgeBase 处理删除知识库的请求。
+// 请求：需登录，路径参数 kb_id；校验 actor 访问权限后调用 KBService().Delete，
+// 有活跃任务返回 400，成功返回 DeleteKBResponse（含 vector_collection 信息）。
 func DeleteKnowledgeBase(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {

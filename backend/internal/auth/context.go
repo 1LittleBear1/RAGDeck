@@ -33,11 +33,37 @@ func WithIdentity(ctx context.Context, identity *Identity) context.Context {
 }
 
 // GetIdentity 从 context 获取身份信息
+//
+// Deprecated: 在 context 无 Identity 时本函数返回 &Identity{}（零值），
+// 调用方难以区分"未认证"与"已认证但字段恰好为零值"。新代码请使用 GetIdentityOk，
+// 它能显式返回 (identity, ok) 以避免下游误用零值身份（如 TenantID=0 被当作合法租户）。
+// 保留本函数仅为向后兼容存量调用点，后续迭代应逐步迁移。
 func GetIdentity(ctx context.Context) *Identity {
 	if v, ok := ctx.Value(contextKey{}).(*Identity); ok {
 		return v
 	}
 	return &Identity{}
+}
+
+// GetIdentityOk 从 context 获取身份信息，并返回是否真实存在
+// ISO-04 修复：补齐此前缺失的实现，避免下游误把零值 Identity 当作合法身份（TenantID=0 等）。
+//
+// 行为约定：
+//   - context 无 Identity（key 未注入）时返回 (nil, false)
+//   - context 注入 nil Identity（上游错误调用 WithIdentity(ctx, nil)）时返回 (nil, false)，防御性处理
+//   - context 注入非 nil Identity 时返回 (identity, true)，返回原指针而非拷贝，完整保留所有字段
+//
+// 调用方应优先使用本函数以显式区分"未认证"与"已认证"两种状态。
+func GetIdentityOk(ctx context.Context) (*Identity, bool) {
+	v := ctx.Value(contextKey{})
+	if v == nil {
+		return nil, false
+	}
+	identity, ok := v.(*Identity)
+	if !ok || identity == nil {
+		return nil, false
+	}
+	return identity, true
 }
 
 // GetUserID 从 context 获取 user_id（向后兼容）

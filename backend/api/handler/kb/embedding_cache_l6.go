@@ -38,6 +38,7 @@ type embeddingCacheBenefitSummary struct {
 	ObservabilityHealthy bool    `json:"observability_healthy"`
 }
 
+// embeddingCacheReportResponse Embedding Cache L6-L9 综合报告响应。
 type embeddingCacheReportResponse struct {
 	GeneratedAt           time.Time                          `json:"generated_at"`
 	Phase                 string                             `json:"phase"`
@@ -54,6 +55,9 @@ type embeddingCacheReportResponse struct {
 	NextActions           []string                           `json:"next_actions"`
 }
 
+// GetEmbeddingCacheReport 处理获取 Embedding Cache L6-L9 综合报告的请求。
+// 请求：需管理员权限；汇总 Gate 结果、发布摘要、实施流程、测试覆盖和收益数据，
+// 返回 embeddingCacheReportResponse。
 func GetEmbeddingCacheReport(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

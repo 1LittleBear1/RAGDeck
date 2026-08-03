@@ -12,14 +12,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// KBPermissionService 知识库权限业务服务，封装租户-知识库权限的授予/撤销/校验/查询。
+// 依赖 RAGTenantKBPermissionRepository 完成持久化，权限级别按 read < write < admin 递进。
 type KBPermissionService struct {
 	repo *repository.RAGTenantKBPermissionRepository
 }
 
+// NewKBPermissionService 构造 KBPermissionService 实例，注入权限仓储 repo。
 func NewKBPermissionService(repo *repository.RAGTenantKBPermissionRepository) *KBPermissionService {
 	return &KBPermissionService{repo: repo}
 }
 
+// GrantPermission 为指定租户授予知识库权限：已存在则更新，不存在则创建。
+// tenantID 为租户 ID，kbID 为知识库 ID，permission 为权限级别（read/write/admin）。
+// 返回授权后的权限记录；权限相同时幂等返回已有记录。
 func (s *KBPermissionService) GrantPermission(tenantID, kbID uint64, permission string) (*model.RAGTenantKBPermission, error) {
 	if err := s.validateIDs(tenantID, kbID); err != nil {
 		return nil, err
@@ -58,6 +64,8 @@ func (s *KBPermissionService) GrantPermission(tenantID, kbID uint64, permission 
 	}
 }
 
+// RevokePermission 撤销指定租户对某知识库的权限授权。
+// tenantID 为租户 ID，kbID 为知识库 ID；返回底层仓储删除过程中产生的错误。
 func (s *KBPermissionService) RevokePermission(tenantID, kbID uint64) error {
 	if err := s.validateIDs(tenantID, kbID); err != nil {
 		return err
@@ -71,6 +79,9 @@ func (s *KBPermissionService) RevokePermission(tenantID, kbID uint64) error {
 	return nil
 }
 
+// CheckPermission 校验指定租户是否具备目标知识库所需权限级别。
+// tenantID 为租户 ID，kbID 为知识库 ID，required 为所需权限（read/write/admin）。
+// 返回 true 表示已授权（已授予权限级别 >= 所需权限级别），无授权记录时返回 false。
 func (s *KBPermissionService) CheckPermission(tenantID, kbID uint64, required string) (bool, error) {
 	if err := s.validateIDs(tenantID, kbID); err != nil {
 		return false, err
@@ -102,6 +113,8 @@ func (s *KBPermissionService) CheckPermission(tenantID, kbID uint64, required st
 	return kbPermissionRank(grantedPermission) >= kbPermissionRank(requiredPermission), nil
 }
 
+// ListByTenant 查询指定租户获得授权的全部知识库权限记录。
+// tenantID 为租户 ID，返回按创建时间倒序排列的权限列表。
 func (s *KBPermissionService) ListByTenant(tenantID uint64) ([]*model.RAGTenantKBPermission, error) {
 	if tenantID == 0 {
 		return nil, apperrors.NewValidationError("tenant_id must be greater than 0")
@@ -116,6 +129,8 @@ func (s *KBPermissionService) ListByTenant(tenantID uint64) ([]*model.RAGTenantK
 	return permissions, nil
 }
 
+// ListByKB 查询指定租户下某知识库的授权记录（按租户+知识库维度过滤）。
+// tenantID 为租户 ID，kbID 为知识库 ID，返回按创建时间倒序排列的权限列表。
 func (s *KBPermissionService) ListByKB(tenantID, kbID uint64) ([]*model.RAGTenantKBPermission, error) {
 	if err := s.validateIDs(tenantID, kbID); err != nil {
 		return nil, err

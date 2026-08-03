@@ -11,7 +11,7 @@ import (
 	milvusClient "github.com/milvus-io/milvus-sdk-go/v2/client"
 )
 
-// SparseRetrieverConfig controls sparse route behavior.
+// SparseRetrieverConfig 稀疏检索器配置，控制关键词召回和 BM25 排序的参数。
 type SparseRetrieverConfig struct {
 	DefaultTopK   int
 	MaxTerms      int
@@ -25,7 +25,7 @@ type SparseRetrieverConfig struct {
 	BM25MinScore  float64
 }
 
-// SparseRetriever provides keyword recall and ranks candidates with an explicit inverted BM25 index.
+// SparseRetriever 稀疏检索器，基于关键词召回和 BM25 倒排索引提供稀疏路检索能力。
 type SparseRetriever struct {
 	client            milvusClient.Client
 	collection        string
@@ -34,6 +34,7 @@ type SparseRetriever struct {
 	ranker            SparseRanker
 }
 
+// SparseSearchStats 稀疏检索统计信息，记录检索过程中的术语、候选数和回退原因。
 type SparseSearchStats struct {
 	ProviderName         string
 	FallbackReason       string
@@ -45,12 +46,14 @@ type SparseSearchStats struct {
 	CandidateCountAfter   int
 }
 
+// SparseTerm 稀疏检索术语，包含术语值、类型（word/acronym）和来源。
 type SparseTerm struct {
 	Value  string
 	Kind   string
 	Source string
 }
 
+// SparseCandidateProviderStats 稀疏候选提供者统计信息，记录候选召回的详细指标。
 type SparseCandidateProviderStats struct {
 	ProviderName        string
 	ProviderVersion     string
@@ -63,30 +66,38 @@ type SparseCandidateProviderStats struct {
 	PerTermCandidateCount map[string]int
 }
 
+// SparseCandidateProvider 稀疏候选提供者接口，负责基于术语召回候选文档。
 type SparseCandidateProvider interface {
 	SearchCandidates(ctx context.Context, req *HybridSearchRequest, terms []string) ([]*schema.Document, SparseCandidateProviderStats, error)
 }
 
+// SparseRankStats 稀疏排序统计信息，记录排序前后的候选数量。
 type SparseRankStats struct {
 	RankerName          string
 	CandidateCountBefore int
 	CandidateCountAfter  int
 }
 
+// SparseRanker 稀疏排序器接口，负责对候选文档进行 BM25 排序。
 type SparseRanker interface {
 	Rank(ctx context.Context, query string, terms []string, candidates []*schema.Document, topK int) ([]SparseSearchHit, SparseRankStats, error)
 }
 
+// MilvusLikeCandidateProvider 基于 Milvus LIKE 表达式的候选提供者，通过内容模糊匹配召回候选文档。
 type MilvusLikeCandidateProvider struct {
 	client     milvusClient.Client
 	collection string
 	config     SparseRetrieverConfig
 }
 
+// CandidateBM25Ranker 基于 BM25 倒排索引的候选排序器，对召回的候选文档进行相关性排序。
 type CandidateBM25Ranker struct {
 	config SparseIndexConfig
 }
 
+// NewSparseRetriever 创建稀疏检索器实例，注入 Milvus 客户端和配置。
+// 入参 client 为 Milvus SDK 客户端（必填），collection 为默认集合名，cfg 为可选配置。
+// 返回初始化完成的 SparseRetriever 或创建过程中的错误。
 func NewSparseRetriever(client milvusClient.Client, collection string, cfg *SparseRetrieverConfig) (*SparseRetriever, error) {
 	if client == nil {
 		return nil, fmt.Errorf("milvus client is nil")
@@ -152,6 +163,8 @@ func NewSparseRetriever(client milvusClient.Client, collection string, cfg *Spar
 	}, nil
 }
 
+// Search 执行稀疏检索，提取查询术语后通过候选提供者召回文档，再用 BM25 排序。
+// 返回排序后的文档列表、检索统计信息或错误。
 func (s *SparseRetriever) Search(ctx context.Context, req *HybridSearchRequest) ([]*schema.Document, SparseSearchStats, error) {
 	if req == nil {
 		return nil, SparseSearchStats{}, fmt.Errorf("hybrid search request is nil")

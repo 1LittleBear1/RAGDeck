@@ -5,8 +5,10 @@ import (
 	"time"
 )
 
+// KBDocumentStatus 文档状态类型。
 type KBDocumentStatus string
 
+// 文档状态常量：pending（待处理）、processing（处理中）、completed（已完成）、failed（失败）。
 const (
 	KBDocumentStatusPending    KBDocumentStatus = "pending"
 	KBDocumentStatusProcessing KBDocumentStatus = "processing"
@@ -14,10 +16,13 @@ const (
 	KBDocumentStatusFailed     KBDocumentStatus = "failed"
 )
 
+// KBDocumentDao 文档的全局 DAO 实例。
 var KBDocumentDao _KBDocument
 
 type (
+	// _KBDocument 文档的 DAO 类型，封装 kb_document 表的读写。
 	_KBDocument struct{}
+	// KBDocument 文档模型，记录文件信息、存储路径、处理状态与切片数量，软删除通过 deleted 字段实现。
 	KBDocument  struct {
 		ID          uint64           `json:"id" gorm:"primaryKey;autoIncrement"`
 		TenantID    uint64           `json:"tenant_id" gorm:"index"`
@@ -40,10 +45,12 @@ type (
 	}
 )
 
+// TableName 指定 KBDocument 对应的数据库表名。
 func (KBDocument) TableName() string {
 	return "kb_document"
 }
 
+// Create 写入一条文档记录。
 func (d *_KBDocument) Create(doc *KBDocument) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -51,6 +58,7 @@ func (d *_KBDocument) Create(doc *KBDocument) error {
 	return getDB().Create(doc).Error
 }
 
+// GetByID 按主键 ID 查询单条未删除的文档记录。
 func (d *_KBDocument) GetByID(id uint64) (*KBDocument, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -63,6 +71,7 @@ func (d *_KBDocument) GetByID(id uint64) (*KBDocument, error) {
 	return &doc, nil
 }
 
+// ListByKbID 按知识库 ID 分页查询未删除文档，并填充最近摄入任务信息，返回列表与总数。
 func (d *_KBDocument) ListByKbID(kbID uint64, page, pageSize int) ([]*KBDocument, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -89,6 +98,7 @@ func (d *_KBDocument) ListByKbID(kbID uint64, page, pageSize int) ([]*KBDocument
 	return list, total, nil
 }
 
+// ListByUserID 按用户 ID 分页查询未删除文档，并填充最近摄入任务信息，返回列表与总数。
 func (d *_KBDocument) ListByUserID(userID uint, page, pageSize int) ([]*KBDocument, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -115,6 +125,7 @@ func (d *_KBDocument) ListByUserID(userID uint, page, pageSize int) ([]*KBDocume
 	return list, total, nil
 }
 
+// GetByFileHash 按知识库 ID 与文件哈希查询单条未删除文档（用于去重校验）。
 func (d *_KBDocument) GetByFileHash(kbID uint64, fileHash string) (*KBDocument, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -127,6 +138,7 @@ func (d *_KBDocument) GetByFileHash(kbID uint64, fileHash string) (*KBDocument, 
 	return &doc, nil
 }
 
+// UpdateStatus 更新文档状态与错误信息，无行受影响时返回错误（文档不存在或已删除）。
 func (d *_KBDocument) UpdateStatus(id uint64, status KBDocumentStatus, errorMsg string) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -147,6 +159,7 @@ func (d *_KBDocument) UpdateStatus(id uint64, status KBDocumentStatus, errorMsg 
 	return nil
 }
 
+// UpdateChunkCount 更新指定文档的切片数量。
 func (d *_KBDocument) UpdateChunkCount(id uint64, chunkCount int) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -155,6 +168,7 @@ func (d *_KBDocument) UpdateChunkCount(id uint64, chunkCount int) error {
 		Update("chunk_count", chunkCount).Error
 }
 
+// SoftDelete 软删除指定文档（置 deleted=1）。
 func (d *_KBDocument) SoftDelete(id uint64) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -163,6 +177,7 @@ func (d *_KBDocument) SoftDelete(id uint64) error {
 		Update("deleted", 1).Error
 }
 
+// CountNonDeleted 统计未删除文档总数。
 func (d *_KBDocument) CountNonDeleted() (int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")

@@ -14,10 +14,12 @@ import (
 	"interview-agents/internal/documentparser"
 )
 
+// MarkdownSplitter Markdown 文档切分器接口，由外部实现递归切分逻辑。
 type MarkdownSplitter interface {
 	SplitMarkdownDocument(ctx context.Context, doc *schema.Document) ([]*schema.Document, error)
 }
 
+// MarkdownStrategy Markdown 切分策略，优先按标题结构切分，无标题时回退到外部 splitter。
 type MarkdownStrategy struct {
 	splitter MarkdownSplitter
 }
@@ -36,10 +38,12 @@ type markdownSegment struct {
 	end     int
 }
 
+// NewMarkdownStrategy 创建 Markdown 切分策略实例，splitter 为无标题结构时的兜底切分器。
 func NewMarkdownStrategy(splitter MarkdownSplitter) *MarkdownStrategy {
 	return &MarkdownStrategy{splitter: splitter}
 }
 
+// Split 优先按 Markdown 标题结构切分；无标题结构时回退到外部 splitter 进行递归切分。
 func (s *MarkdownStrategy) Split(ctx context.Context, req Request) ([]*schema.Document, error) {
 	if s == nil || s.splitter == nil {
 		return nil, fmt.Errorf("markdown chunking strategy is not initialized")

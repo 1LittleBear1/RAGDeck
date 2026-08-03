@@ -1,3 +1,4 @@
+// Package kb（策略洞察模块）提供策略影响分析、门控状态和操作记录的 Handler。
 package kb
 
 import (
@@ -32,6 +33,7 @@ const (
 	strategyGateStatusSelectionMismatch = "selection_mismatch"
 )
 
+// strategyImpactResponse 策略影响分析响应体，承载基线/候选对比指标与合约缺口信息。
 type strategyImpactResponse struct {
 	FlagKey                string             `json:"flag_key,omitempty"`
 	Version                string             `json:"version,omitempty"`
@@ -56,6 +58,7 @@ type strategyImpactResponse struct {
 	ContractGaps           []string           `json:"contract_gaps,omitempty"`
 }
 
+// strategyGateSummaryResponse 策略质量门禁摘要响应体，汇总门禁状态、失败规则及关联报告 ID。
 type strategyGateSummaryResponse struct {
 	FlagKey           string   `json:"flag_key,omitempty"`
 	Version           string   `json:"version,omitempty"`
@@ -68,6 +71,7 @@ type strategyGateSummaryResponse struct {
 	ContractGaps      []string `json:"contract_gaps,omitempty"`
 }
 
+// strategyOperationListResponse 策略操作记录分页列表响应体。
 type strategyOperationListResponse struct {
 	Items    []govinterfaces.OperationRecordDTO `json:"items"`
 	Total    int                                `json:"total"`
@@ -75,6 +79,7 @@ type strategyOperationListResponse struct {
 	PageSize int                                `json:"page_size"`
 }
 
+// strategyEvalContext 策略评测上下文，聚合评测运行记录、报告和基线/候选结果。
 type strategyEvalContext struct {
 	Run              *model.KBEvalRun
 	Report           *domain.Report
@@ -93,6 +98,8 @@ var (
 	}
 )
 
+// GetStrategyImpact 获取策略影响分析。处理 GET 请求，解析策略选择与时间范围参数，
+// 加载检索日志并对比基线/候选结果，返回 strategyImpactResponse。
 func GetStrategyImpact(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -239,6 +246,9 @@ func GetStrategyImpact(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, resp)
 }
 
+// GetStrategyGates 处理获取策略门控状态的请求。
+// 请求：需管理员权限，查询参数 flag_key/version；
+// 查询最新评测运行的报告和门控规则，返回 strategyGateSummaryResponse。
 func GetStrategyGates(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -296,6 +306,9 @@ func GetStrategyGates(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, resp)
 }
 
+// ListStrategyOperations 处理分页列出策略操作记录的请求。
+// 请求：需管理员权限，查询参数 flag_key 和分页参数；
+// 调用 StrategyGovernanceService().ListOperations 查询，返回 strategyOperationListResponse。
 func ListStrategyOperations(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

@@ -1,3 +1,5 @@
+// Package chunking 实现文档切分策略：将归一化文档转换为可索引的 schema 文档切片。
+// 支持按 Markdown 标题结构、表格感知、结构感知、OCR 感知等策略切分，并通过路由器按文档特征选择策略。
 package chunking
 
 import (
@@ -8,14 +10,14 @@ import (
 	"interview-agents/internal/documentparser"
 )
 
-// Request carries the normalized document and ingest metadata needed to build chunks.
+// Request 承载构建切片所需的归一化文档与入库元数据。
 type Request struct {
 	Document       *documentparser.NormalizedDocument
 	BaseMeta       map[string]interface{}
 	NormalizedPath string
 }
 
-// Strategy converts a normalized document into indexable schema documents.
+// Strategy 切分策略接口，将归一化文档转换为可索引的 schema 文档切片。
 type Strategy interface {
 	Split(ctx context.Context, req Request) ([]*schema.Document, error)
 }

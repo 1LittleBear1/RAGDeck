@@ -1,3 +1,14 @@
+// Package kb 提供知识库管理的 HTTP Handler 层，负责解析请求、调用 Service/Application 层、组装响应。
+//
+// 主要能力：
+//   - 知识库 CRUD（创建、列表、删除）
+//   - 文档上传与入库任务管理（上传、重试、取消、删除）
+//   - 知识库检索（向量检索、重排、融合、证据门控）
+//   - 检索审计日志与调试视图
+//   - 指标概览与仪表盘统计
+//   - 发布状态管理（回滚、激活、暂停/恢复入库）
+//
+// 典型使用场景：前端知识库管理页面、检索 API 调用、运维仪表盘。
 package kb
 
 import (
@@ -47,6 +58,9 @@ import (
 
 const (
 	defaultKBPageSize            = 10
+	// maxKBPageSize 列表分页 page_size 上限，防止恶意传入超大值拖垮数据库与内存。
+	// 超过该值的 page_size 会被 clampPageSize 截断为该值（FUNC-02）。
+	maxKBPageSize                = 100
 	defaultRetrieveTopK          = 5
 	defaultRetrieveTimeout       = 3 * time.Second
 	maxRetrieveTopK              = 20
@@ -81,234 +95,258 @@ func getKBFactory() *kbinfra.Factory {
 	return kbFactory
 }
 
+// createKnowledgeBaseRequest 创建知识库请求体。
 type createKnowledgeBaseRequest struct {
-	Name        string `json:"name" vd:"len($)>0"`
-	Description string `json:"description"`
+	Name        string `json:"name" vd:"len($)>0"` // 知识库名称（必填，非空）
+	Description string `json:"description"`        // 知识库描述（可选）
 }
 
+// retrieveRequest 知识库检索请求体。
 type retrieveRequest struct {
-	KBID  uint64   `json:"kb_id"`
-	KBIDs []uint64 `json:"kb_ids"`
-	Query string   `json:"query" vd:"len($)>0"`
-	TopK  int      `json:"top_k"`
+	KBID  uint64   `json:"kb_id"`   // 单知识库检索 ID（与 kb_ids 二选一，均可空时检索全部活跃 KB）
+	KBIDs []uint64 `json:"kb_ids"`  // 多知识库检索 ID 列表
+	Query string   `json:"query" vd:"len($)>0"` // 检索查询语句（必填，非空）
+	TopK  int      `json:"top_k"`   // 返回结果数上限，0 时取默认值，会被 clampTopK 限制到 maxRetrieveTopK
 }
 
+// knowledgeBaseListResponse 知识库列表响应（旧版，直接暴露 GORM 模型）。
+// ARCH-02 存量违规：响应直接使用 *model.KBKnowledgeBase，新接口应改用 kbdto.KnowledgeBaseListResponse。
 type knowledgeBaseListResponse struct {
-	Items    []*model.KBKnowledgeBase `json:"items"`
-	Total    int64                    `json:"total"`
-	Page     int                      `json:"page"`
-	PageSize int                      `json:"page_size"`
+	Items    []*model.KBKnowledgeBase `json:"items"`     // 知识库列表
+	Total    int64                    `json:"total"`     // 总条数
+	Page     int                      `json:"page"`      // 当前页码
+	PageSize int                      `json:"page_size"` // 每页条数（受 FUNC-02 上限 100 约束）
 }
 
+// uploadDocumentResponse 上传文档响应体。
 type uploadDocumentResponse struct {
-	DocumentID uint64 `json:"document_id"`
-	JobID      uint64 `json:"job_id"`
-	Status     string `json:"status"`
-	Reused     bool   `json:"reused,omitempty"`
+	DocumentID uint64 `json:"document_id"`           // 文档 ID
+	JobID      uint64 `json:"job_id"`                // 入库任务 ID
+	Status     string `json:"status"`                // 任务状态（accepted/failed 等）
+	Reused     bool   `json:"reused,omitempty"`      // 是否复用已有文档（重复文件上传时为 true）
 }
 
+// jobListResponse 入库任务列表响应。
 type jobListResponse struct {
-	Items    []*model.KBIngestJob `json:"items"`
-	Total    int64                `json:"total"`
-	Page     int                  `json:"page"`
-	PageSize int                  `json:"page_size"`
+	Items    []*model.KBIngestJob `json:"items"`     // 任务列表
+	Total    int64                `json:"total"`     // 总条数
+	Page     int                  `json:"page"`      // 当前页码
+	PageSize int                  `json:"page_size"` // 每页条数（受 FUNC-02 上限 100 约束）
 }
 
+// citation 检索结果引用来源，标识命中文本片段所属的知识库、文档和分块位置。
 type citation struct {
-	KBID          uint64 `json:"kb_id"`
-	DocumentID    uint64 `json:"document_id"`
-	ChunkID       string `json:"chunk_id"`
-	FileName      string `json:"file_name"`
-	ChunkIndex    int    `json:"chunk_index"`
-	SnippetOffset int    `json:"snippet_offset,omitempty"`
+	KBID          uint64 `json:"kb_id"`                     // 知识库 ID
+	DocumentID    uint64 `json:"document_id"`               // 文档 ID
+	ChunkID       string `json:"chunk_id"`                  // 分块 ID
+	FileName      string `json:"file_name"`                 // 源文件名
+	ChunkIndex    int    `json:"chunk_index"`               // 分块索引
+	SnippetOffset int    `json:"snippet_offset,omitempty"` // 匹配片段在分块内的偏移量
 }
 
+// source 检索结果溯源信息，记录命中文本片段的检索路由、切分策略、Parent-Child 关系及引用校验等元数据。
 type source struct {
-	Route                   string  `json:"route"`
-	Collection              string  `json:"collection"`
-	RetrieverVersion        string  `json:"retriever_version"`
-	SplitStrategy           string  `json:"split_strategy"`
-	SplitVersion            string  `json:"split_version"`
-	SourceFileType          string  `json:"source_file_type"`
-	EmbeddingBuildStrategy  string  `json:"embedding_build_strategy"`
-	ContextVersion          string  `json:"context_version"`
-	EmbeddingContentHash    string  `json:"embedding_content_hash"`
-	ContextPrefixHash       string  `json:"context_prefix_hash"`
-	SemanticSplitEnabled    bool    `json:"semantic_split_enabled"`
-	SemanticBreakpoint      string  `json:"semantic_breakpoint_method"`
-	AgenticChunkingMode     string  `json:"agentic_chunking_mode"`
-	AgenticShadowGenerated  bool    `json:"agentic_shadow_generated"`
-	AgenticShadowCandidates int     `json:"agentic_shadow_candidate_count"`
-	ParentChildAvailable    bool    `json:"parent_child_available"`
-	ParentID                string  `json:"parent_id"`
-	ChildID                 string  `json:"child_id"`
-	SectionTitle            string  `json:"section_title"`
-	HierarchyPath           string  `json:"hierarchy_path"`
-	ParentFillStrategy      string  `json:"parent_fill_strategy"`
-	ParentFillTokens        int     `json:"parent_fill_tokens"`
-	ParentFillReason        string  `json:"parent_fill_reason"`
-	CitationSupported       bool    `json:"citation_supported"`
-	CitationSupportScore    float64 `json:"citation_support_score"`
-	CitationCheckVersion    string  `json:"citation_check_version"`
-	LowSupportCitation      bool    `json:"low_support_citation"`
+	Route                   string  `json:"route"`                          // 检索路由（dense/sparse/hybrid）
+	Collection              string  `json:"collection"`                     // Milvus collection 名称
+	RetrieverVersion        string  `json:"retriever_version"`              // 检索器版本
+	SplitStrategy           string  `json:"split_strategy"`                 // 切分策略
+	SplitVersion            string  `json:"split_version"`                  // 切分版本
+	SourceFileType          string  `json:"source_file_type"`               // 源文件类型
+	EmbeddingBuildStrategy  string  `json:"embedding_build_strategy"`       // 向量构建策略
+	ContextVersion          string  `json:"context_version"`                // 上下文版本
+	EmbeddingContentHash    string  `json:"embedding_content_hash"`         // 向量内容哈希
+	ContextPrefixHash       string  `json:"context_prefix_hash"`            // 上下文前缀哈希
+	SemanticSplitEnabled    bool    `json:"semantic_split_enabled"`         // 是否启用语义切分
+	SemanticBreakpoint      string  `json:"semantic_breakpoint_method"`     // 语义断点方法
+	AgenticChunkingMode     string  `json:"agentic_chunking_mode"`          // Agentic 切分模式
+	AgenticShadowGenerated  bool    `json:"agentic_shadow_generated"`       // 是否生成 Agentic 影子切分
+	AgenticShadowCandidates int     `json:"agentic_shadow_candidate_count"` // Agentic 影子候选数量
+	ParentChildAvailable    bool    `json:"parent_child_available"`         // 是否有 Parent-Child 关系
+	ParentID                string  `json:"parent_id"`                      // 父分块 ID
+	ChildID                 string  `json:"child_id"`                       // 子分块 ID
+	SectionTitle            string  `json:"section_title"`                  // 章节标题
+	HierarchyPath           string  `json:"hierarchy_path"`                 // 层级路径
+	ParentFillStrategy      string  `json:"parent_fill_strategy"`           // 父填充策略
+	ParentFillTokens        int     `json:"parent_fill_tokens"`             // 父填充 token 数
+	ParentFillReason        string  `json:"parent_fill_reason"`             // 父填充原因
+	CitationSupported       bool    `json:"citation_supported"`             // 是否支持引用
+	CitationSupportScore    float64 `json:"citation_support_score"`         // 引用支持度评分
+	CitationCheckVersion    string  `json:"citation_check_version"`         // 引用校验版本
+	LowSupportCitation      bool    `json:"low_support_citation"`           // 是否为低支持度引用
 }
 
+// retrieveItem 单条检索结果，包含命中文本内容、相关性评分、引用来源和溯源信息。
 type retrieveItem struct {
-	Content  string   `json:"content"`
-	Score    float64  `json:"score"`
-	Citation citation `json:"citation"`
-	Source   source   `json:"source"`
+	Content  string   `json:"content"`   // 命中文本内容
+	Score    float64  `json:"score"`     // 相关性评分
+	Citation citation `json:"citation"`  // 引用来源
+	Source   source   `json:"source"`    // 溯源信息
 }
 
+// retrieveResponse 检索接口响应体，包含请求 ID、结果列表、证据门控结果和引用校验信息。
 type retrieveResponse struct {
-	RequestID          string                          `json:"request_id"`
-	Items              []retrieveItem                  `json:"items"`
-	EvidenceGateResult string                          `json:"evidence_gate_result,omitempty"`
-	CitationCheck      *retrievalapp.CitationCheckResult `json:"citation_check,omitempty"`
-	Refusal            *retrievalapp.RefusalPayload    `json:"refusal,omitempty"`
+	RequestID          string                            `json:"request_id"`                     // 请求唯一标识
+	Items              []retrieveItem                    `json:"items"`                          // 检索结果列表
+	EvidenceGateResult string                            `json:"evidence_gate_result,omitempty"` // 证据门控判定结果
+	CitationCheck      *retrievalapp.CitationCheckResult `json:"citation_check,omitempty"`       // 引用校验结果
+	Refusal            *retrievalapp.RefusalPayload      `json:"refusal,omitempty"`              // 拒绝响应（证据不足时）
 }
 
+// releaseSummaryResponse 发布摘要响应体，汇总指定时间窗口内的检索指标与发布阶段统计。
 type releaseSummaryResponse struct {
-	WindowMinutes         int            `json:"window_minutes"`
-	Since                 time.Time      `json:"since"`
-	TotalRequests         int            `json:"total_requests"`
-	StrategyCounts        map[string]int `json:"strategy_counts"`
-	ReleaseStageCounts    map[string]int `json:"release_stage_counts"`
-	ResultStatusCounts    map[string]int `json:"result_status_counts"`
-	EmptyReasonCounts     map[string]int `json:"empty_reason_counts"`
-	RouteContribution     map[string]int `json:"route_contribution"`
-	RewriteGainBuckets    map[string]int `json:"rewrite_gain_buckets"`
-	RewriteAppliedRate    float64        `json:"rewrite_applied_rate"`
-	ParentFillRate        float64        `json:"parent_fill_rate"`
-	EvidenceRefusalRate   float64        `json:"evidence_refusal_rate"`
-	ModelRewriteErrorRate float64        `json:"model_rewrite_error_rate"`
-	AvgCitationSupport    float64        `json:"avg_citation_support"`
-	P95DurationMs         int64          `json:"p95_duration_ms"`
-	P95RerankMs           int64          `json:"p95_rerank_ms"`
-	RollbackRecommended   bool           `json:"rollback_recommended"`
-	Risks                 []string       `json:"risks"`
-	AcceptanceTemplate    string         `json:"acceptance_template"`
+	WindowMinutes         int            `json:"window_minutes"`          // 统计时间窗口（分钟）
+	Since                 time.Time      `json:"since"`                   // 统计起始时间
+	TotalRequests         int            `json:"total_requests"`          // 总请求数
+	StrategyCounts        map[string]int `json:"strategy_counts"`         // 按策略分组计数
+	ReleaseStageCounts    map[string]int `json:"release_stage_counts"`    // 按发布阶段分组计数
+	ResultStatusCounts    map[string]int `json:"result_status_counts"`    // 按结果状态分组计数
+	EmptyReasonCounts     map[string]int `json:"empty_reason_counts"`     // 按空结果原因分组计数
+	RouteContribution     map[string]int `json:"route_contribution"`      // 路由贡献度（dense/sparse）
+	RewriteGainBuckets    map[string]int `json:"rewrite_gain_buckets"`    // 重写增益分布
+	RewriteAppliedRate    float64        `json:"rewrite_applied_rate"`    // 重写应用率
+	ParentFillRate        float64        `json:"parent_fill_rate"`        // 父填充应用率
+	EvidenceRefusalRate   float64        `json:"evidence_refusal_rate"`   // 证据拒绝率
+	ModelRewriteErrorRate float64        `json:"model_rewrite_error_rate"` // 模型重写错误率
+	AvgCitationSupport    float64        `json:"avg_citation_support"`    // 平均引用支持度
+	P95DurationMs         int64          `json:"p95_duration_ms"`         // P95 检索延迟（毫秒）
+	P95RerankMs           int64          `json:"p95_rerank_ms"`           // P95 重排延迟（毫秒）
+	RollbackRecommended   bool           `json:"rollback_recommended"`    // 是否建议回滚
+	Risks                 []string       `json:"risks"`                   // 风险提示列表
+	AcceptanceTemplate    string         `json:"acceptance_template"`     // 验收模板路径
 }
 
+// retrieveDebugQueryView 调试视图中的查询信息，展示原始查询、重写查询和最终查询。
 type retrieveDebugQueryView struct {
-	Original string `json:"original"`
-	Rewrite  string `json:"rewrite,omitempty"`
-	Final    string `json:"final,omitempty"`
+	Original string `json:"original"`            // 原始查询
+	Rewrite  string `json:"rewrite,omitempty"`   // 重写后的查询
+	Final    string `json:"final,omitempty"`     // 最终送入检索的查询
 }
 
+// retrieveDebugRouteView 调试视图中的路由信息，展示各路由的命中数、参与度和贡献度。
 type retrieveDebugRouteView struct {
-	Route           string `json:"route"`
-	FinalQuery      string `json:"final_query,omitempty"`
-	RewriteStrategy string `json:"rewrite_strategy,omitempty"`
-	Hits            int    `json:"hits"`
-	Participation   int    `json:"participation"`
-	PrimaryCount    int    `json:"primary_count"`
-	Contribution    int    `json:"contribution"`
+	Route           string `json:"route"`                      // 路由名称（dense/sparse）
+	FinalQuery      string `json:"final_query,omitempty"`      // 该路由的最终查询
+	RewriteStrategy string `json:"rewrite_strategy,omitempty"` // 该路由的重写策略
+	Hits            int    `json:"hits"`                       // 命中数
+	Participation   int    `json:"participation"`              // 参与融合的文档数
+	PrimaryCount    int    `json:"primary_count"`              // 作为主路由的文档数
+	Contribution    int    `json:"contribution"`               // 最终结果贡献数
 }
 
+// retrieveDebugTopKView 调试视图中的 TopK 截断信息，展示候选数、token 预算和截断决策。
 type retrieveDebugTopKView struct {
-	CandidateTopK        int     `json:"candidate_topk"`
-	FinalTopK            int     `json:"final_topk"`
-	TokenBudget          int     `json:"token_budget"`
-	TokenBudgetRemaining int     `json:"token_budget_remaining"`
-	ContextTokens        int     `json:"context_tokens"`
-	TruncateReason       string  `json:"truncate_reason,omitempty"`
-	PolicyVersion        string  `json:"policy_version,omitempty"`
-	ScoreDistribution    string  `json:"score_distribution,omitempty"`
-	RerankGap            float64 `json:"rerank_gap,omitempty"`
-	EvidenceDensity      float64 `json:"evidence_density,omitempty"`
-	DecisionReason       string  `json:"decision_reason,omitempty"`
+	CandidateTopK        int     `json:"candidate_topk"`            // 候选 TopK 数量
+	FinalTopK            int     `json:"final_topk"`                // 最终保留数量
+	TokenBudget          int     `json:"token_budget"`              // token 预算上限
+	TokenBudgetRemaining int     `json:"token_budget_remaining"`    // 剩余 token 预算
+	ContextTokens        int     `json:"context_tokens"`            // 实际上下文 token 数
+	TruncateReason       string  `json:"truncate_reason,omitempty"` // 截断原因
+	PolicyVersion        string  `json:"policy_version,omitempty"`  // 策略版本
+	ScoreDistribution    string  `json:"score_distribution,omitempty"` // 评分分布
+	RerankGap            float64 `json:"rerank_gap,omitempty"`      // 重排分数间距
+	EvidenceDensity      float64 `json:"evidence_density,omitempty"` // 证据密度
+	DecisionReason       string  `json:"decision_reason,omitempty"` // 决策原因
 }
 
+// retrieveDebugParentFillItem 调试视图中单个 Parent-Child 填充项，记录填充前后内容变化。
 type retrieveDebugParentFillItem struct {
-	ChunkID          string `json:"chunk_id,omitempty"`
-	ParentID         string `json:"parent_id,omitempty"`
-	Strategy         string `json:"strategy,omitempty"`
-	Reason           string `json:"reason,omitempty"`
-	Applied          bool   `json:"applied"`
-	FillCount        int    `json:"fill_count"`
-	FillTokens       int    `json:"fill_tokens"`
-	BeforeContent    string `json:"before_content,omitempty"`
-	AfterContent     string `json:"after_content,omitempty"`
-	OriginalChildLen int    `json:"original_child_len"`
-	FilledContentLen int    `json:"filled_content_len"`
+	ChunkID          string `json:"chunk_id,omitempty"`       // 子分块 ID
+	ParentID         string `json:"parent_id,omitempty"`      // 父分块 ID
+	Strategy         string `json:"strategy,omitempty"`       // 填充策略
+	Reason           string `json:"reason,omitempty"`         // 填充原因
+	Applied          bool   `json:"applied"`                  // 是否实际应用了填充
+	FillCount        int    `json:"fill_count"`               // 填充的父分块数
+	FillTokens       int    `json:"fill_tokens"`              // 填充消耗的 token 数
+	BeforeContent    string `json:"before_content,omitempty"` // 填充前的子分块内容
+	AfterContent     string `json:"after_content,omitempty"`  // 填充后的完整内容
+	OriginalChildLen int    `json:"original_child_len"`       // 原始子分块内容长度（rune）
+	FilledContentLen int    `json:"filled_content_len"`       // 填充后内容长度（rune）
 }
 
+// retrieveDebugParentChildView 调试视图中的 Parent-Child 填充概览，汇总填充统计和明细。
 type retrieveDebugParentChildView struct {
-	Enabled       bool                          `json:"enabled"`
-	Strategy      string                        `json:"strategy,omitempty"`
-	FillCount     int                           `json:"fill_count"`
-	FallbackCount int                           `json:"fallback_count"`
-	FillTokens    int                           `json:"fill_tokens"`
-	Items         []retrieveDebugParentFillItem `json:"items,omitempty"`
+	Enabled       bool                          `json:"enabled"`              // 是否启用 Parent-Child 填充
+	Strategy      string                        `json:"strategy,omitempty"`   // 全局填充策略
+	FillCount     int                           `json:"fill_count"`           // 成功填充数
+	FallbackCount int                           `json:"fallback_count"`       // 回退填充数
+	FillTokens    int                           `json:"fill_tokens"`          // 总填充 token 数
+	Items         []retrieveDebugParentFillItem `json:"items,omitempty"`      // 填充明细列表
 }
 
+// retrieveDebugRewriteView 调试视图中的查询重写信息，包含词典重写和模型辅助重写的详情。
 type retrieveDebugRewriteView struct {
-	Applied             bool     `json:"applied"`
-	Strategy            string   `json:"strategy,omitempty"`
-	GainBucket          string   `json:"gain_bucket,omitempty"`
-	DenseQuery          string   `json:"dense_query,omitempty"`
-	SparseQuery         string   `json:"sparse_query,omitempty"`
-	TermDictScope       string   `json:"term_dict_scope,omitempty"`
-	TermDictVersion     string   `json:"term_dict_version,omitempty"`
-	TermHits            []string `json:"term_hits,omitempty"`
-	ModelApplied        bool     `json:"model_applied"`
-	ModelShadow         bool     `json:"model_shadow"`
-	ModelRiskLevel      string   `json:"model_risk_level,omitempty"`
-	ModelTerms          []string `json:"model_terms,omitempty"`
-	RouteDenseStrategy  string   `json:"route_dense_strategy,omitempty"`
-	RouteSparseStrategy string   `json:"route_sparse_strategy,omitempty"`
+	Applied             bool     `json:"applied"`                           // 是否应用了重写
+	Strategy            string   `json:"strategy,omitempty"`                // 重写策略名称
+	GainBucket          string   `json:"gain_bucket,omitempty"`             // 重写增益分桶
+	DenseQuery          string   `json:"dense_query,omitempty"`             // Dense 路由查询
+	SparseQuery         string   `json:"sparse_query,omitempty"`            // Sparse 路由查询
+	TermDictScope       string   `json:"term_dict_scope,omitempty"`         // 词典作用域
+	TermDictVersion     string   `json:"term_dict_version,omitempty"`       // 词典版本
+	TermHits            []string `json:"term_hits,omitempty"`               // 命中的词典术语
+	ModelApplied        bool     `json:"model_applied"`                     // 是否应用了模型重写
+	ModelShadow         bool     `json:"model_shadow"`                      // 是否为影子模式
+	ModelRiskLevel      string   `json:"model_risk_level,omitempty"`        // 模型重写风险等级
+	ModelTerms          []string `json:"model_terms,omitempty"`             // 模型重写术语
+	RouteDenseStrategy  string   `json:"route_dense_strategy,omitempty"`    // Dense 路由重写策略
+	RouteSparseStrategy string   `json:"route_sparse_strategy,omitempty"`   // Sparse 路由重写策略
 }
 
+// retrieveDebugEvidenceView 调试视图中的证据门控信息，展示判定结果和不支持的声明。
 type retrieveDebugEvidenceView struct {
-	Result               string   `json:"result,omitempty"`
-	RefusalReason        string   `json:"refusal_reason,omitempty"`
-	CitationSupportScore float64  `json:"citation_support_score,omitempty"`
-	UnsupportedClaims    []string `json:"unsupported_claims,omitempty"`
-	UnsupportedCount     int      `json:"unsupported_count"`
-	Error                string   `json:"error,omitempty"`
+	Result               string   `json:"result,omitempty"`                 // 门控判定结果
+	RefusalReason        string   `json:"refusal_reason,omitempty"`         // 拒绝原因
+	CitationSupportScore float64  `json:"citation_support_score,omitempty"` // 引用支持度评分
+	UnsupportedClaims    []string `json:"unsupported_claims,omitempty"`     // 不支持的声明列表
+	UnsupportedCount     int      `json:"unsupported_count"`                // 不支持声明数量
+	Error                string   `json:"error,omitempty"`                  // 执行错误信息
 }
 
+// retrieveDebugCitationView 调试视图中的引用校验信息，展示校验结果和延迟。
 type retrieveDebugCitationView struct {
-	Supported        bool    `json:"supported"`
-	SupportScore     float64 `json:"support_score,omitempty"`
-	UnsupportedCount int     `json:"unsupported_count"`
-	Version          string  `json:"version,omitempty"`
-	LatencyMs        int64   `json:"latency_ms,omitempty"`
-	Error            string  `json:"error,omitempty"`
+	Supported        bool    `json:"supported"`                   // 引用是否通过校验
+	SupportScore     float64 `json:"support_score,omitempty"`     // 引用支持度评分
+	UnsupportedCount int     `json:"unsupported_count"`           // 不支持的引用数量
+	Version          string  `json:"version,omitempty"`           // 引用校验版本
+	LatencyMs        int64   `json:"latency_ms,omitempty"`        // 校验延迟（毫秒）
+	Error            string  `json:"error,omitempty"`             // 校验错误信息
 }
 
+// retrieveDebugTrace 检索调试跟踪全量数据，聚合查询、路由、TopK、重写、证据门控等各环节的详细信息。
 type retrieveDebugTrace struct {
-	RequestID           string                       `json:"request_id"`
-	Strategy            string                       `json:"strategy,omitempty"`
-	FusionStrategy      string                       `json:"fusion_strategy,omitempty"`
-	RRFK                int                          `json:"rrf_k,omitempty"`
-	ReleaseStage        string                       `json:"release_stage,omitempty"`
-	ReleaseReason       string                       `json:"release_reason,omitempty"`
-	ResultStatus        string                       `json:"result_status,omitempty"`
-	EmptyReason         string                       `json:"empty_reason,omitempty"`
-	FinalCount          int                          `json:"final_count"`
-	Query               retrieveDebugQueryView       `json:"query"`
-	Routes              []retrieveDebugRouteView     `json:"routes"`
-	TopK                retrieveDebugTopKView        `json:"topk"`
-	ParentChild         retrieveDebugParentChildView `json:"parent_child"`
-	Rewrite             retrieveDebugRewriteView     `json:"rewrite"`
-	EvidenceGate        retrieveDebugEvidenceView    `json:"evidence_gate"`
-	CitationCheck       retrieveDebugCitationView    `json:"citation_check"`
-	FinalItems          []retrieveItem               `json:"final_items,omitempty"`
-	Collection          string                       `json:"collection,omitempty"`
-	RetrieverVersion    string                       `json:"retriever_version,omitempty"`
-	DenseHits           int                          `json:"dense_hits"`
-	SparseHits          int                          `json:"sparse_hits"`
-	DenseParticipation  int                          `json:"dense_participation"`
-	SparseParticipation int                          `json:"sparse_participation"`
-	PrimaryDenseCount   int                          `json:"primary_dense_count"`
-	PrimarySparseCount  int                          `json:"primary_sparse_count"`
-	DualRouteFinalCount int                          `json:"dual_route_final_count"`
-	DenseContribution   int                          `json:"dense_contribution"`
-	SparseContribution  int                          `json:"sparse_contribution"`
+	RequestID           string                       `json:"request_id"`                      // 请求唯一标识
+	Strategy            string                       `json:"strategy,omitempty"`              // 检索策略
+	FusionStrategy      string                       `json:"fusion_strategy,omitempty"`       // 融合策略
+	RRFK                int                          `json:"rrf_k,omitempty"`                 // RRF 融合 K 参数
+	ReleaseStage        string                       `json:"release_stage,omitempty"`         // 发布阶段
+	ReleaseReason       string                       `json:"release_reason,omitempty"`        // 发布原因
+	ResultStatus        string                       `json:"result_status,omitempty"`         // 结果状态
+	EmptyReason         string                       `json:"empty_reason,omitempty"`          // 空结果原因
+	FinalCount          int                          `json:"final_count"`                     // 最终结果数
+	Query               retrieveDebugQueryView       `json:"query"`                           // 查询信息
+	Routes              []retrieveDebugRouteView     `json:"routes"`                          // 路由详情列表
+	TopK                retrieveDebugTopKView        `json:"topk"`                            // TopK 截断信息
+	ParentChild         retrieveDebugParentChildView `json:"parent_child"`                    // Parent-Child 填充信息
+	Rewrite             retrieveDebugRewriteView     `json:"rewrite"`                         // 查询重写信息
+	EvidenceGate        retrieveDebugEvidenceView    `json:"evidence_gate"`                   // 证据门控信息
+	CitationCheck       retrieveDebugCitationView    `json:"citation_check"`                  // 引用校验信息
+	FinalItems          []retrieveItem               `json:"final_items,omitempty"`           // 最终结果列表
+	Collection          string                       `json:"collection,omitempty"`            // Milvus collection 名称
+	RetrieverVersion    string                       `json:"retriever_version,omitempty"`     // 检索器版本
+	DenseHits           int                          `json:"dense_hits"`                      // Dense 路由命中数
+	SparseHits          int                          `json:"sparse_hits"`                     // Sparse 路由命中数
+	DenseParticipation  int                          `json:"dense_participation"`             // Dense 参与融合数
+	SparseParticipation int                          `json:"sparse_participation"`            // Sparse 参与融合数
+	PrimaryDenseCount   int                          `json:"primary_dense_count"`             // Dense 主路由结果数
+	PrimarySparseCount  int                          `json:"primary_sparse_count"`            // Sparse 主路由结果数
+	DualRouteFinalCount int                          `json:"dual_route_final_count"`          // 双路由最终结果数
+	DenseContribution   int                          `json:"dense_contribution"`              // Dense 贡献数
+	SparseContribution  int                          `json:"sparse_contribution"`             // Sparse 贡献数
 }
 
+// CreateKnowledgeBase 处理创建知识库的请求。
+// 请求：需登录，请求体为 createKnowledgeBaseRequest（name 必填、description 可选）。
+// 调用 KB 上下文 application 服务 factory.KBService().Create 完成创建（含 tenant legacy fallback、
+// lazy assign、admin 权限授予），重名返回 400，成功返回 kbdto.KnowledgeBaseDTO。
 func CreateKnowledgeBase(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -357,6 +395,15 @@ func CreateKnowledgeBase(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, kbdto.ToKnowledgeBaseDTO(kb))
 }
 
+// ListKnowledgeBases 处理分页列出当前用户可访问知识库的请求。
+// 请求：需登录，按 tenant/user 隔离；查询参数 page、page_size 经 getPagination 规范化（FUNC-02 上限 100）。
+// 调用 KB 上下文 application 服务 factory.KBService().List 一次性分页获取 KB 列表与总数，
+// 返回 kbdto.KnowledgeBaseListResponse。
+//
+// PERF-01：本接口已通过 KBService().List 在 service 层一次性分页查询，
+// 响应 DTO 不含逐 KB 的文档数/任务数，handler 层不存在"对每个 KB 单独查询统计"的 N+1 问题。
+// 若后续列表项需要补充文档数/任务数，应在 service/repository 层使用 GROUP BY kb_id 聚合查询
+// 一次获取，禁止在 handler 层循环调用 repository（避免扩大 ARCH-02 存量违规面）。
 func ListKnowledgeBases(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -391,6 +438,10 @@ func ListKnowledgeBases(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// UploadDocument 处理上传文档到知识库的请求（multipart/form-data）。
+// 请求：需登录，表单字段 kb_id、file；调用 KBService 校验 KB 存在性并解析 collection，
+// 再经文档解析/切分/入库流程创建文档与入库任务（重复文件复用已有文档），
+// 返回 uploadDocumentResponse（document_id、job_id、status）。
 func UploadDocument(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -552,6 +603,10 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// ListDocuments 处理分页列出指定知识库文档的请求。
+// 请求：需登录，查询参数 kb_id 必填，page、page_size 经 getPagination 规范化（FUNC-02 上限 100）。
+// 调用 KB 上下文 application 服务 factory.DocumentCommandService().List 按 actor 隔离分页查询，
+// KB 不存在返回 404，成功返回 kbdto.DocumentListResponse。
 func ListDocuments(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -596,6 +651,10 @@ func ListDocuments(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// ListJobs 处理分页列入库/检索任务的请求。
+// 请求：需登录，可选查询参数 kb_id、status 过滤，page、page_size 经 getPagination 规范化（FUNC-02 上限 100）。
+// 调用 KB 上下文 application 服务 factory.JobService().List 按 actor 隔离分页查询，
+// KB 不存在返回 404，成功返回 kbdto.IngestJobListResponse。
 func ListJobs(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -657,6 +716,9 @@ func ListJobs(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetJob 处理查询单个入库任务详情的请求。
+// 请求：需登录，路径参数 job_id；校验 actor 访问权限后加载任务，
+// 返回 kbdto.IngestJobDTO。
 func GetJob(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -688,6 +750,9 @@ func GetJob(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, kbdto.ToIngestJobDTO(job))
 }
 
+// RetryJob 处理重试入库任务的请求。
+// 请求：需登录，路径参数 job_id；校验 actor 访问权限后调用 JobService().Retry，
+// 仅允许 failed/dead 状态的任务重试，返回 kbdto.IngestJobDTO 或 retry accepted 消息。
 func RetryJob(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -737,6 +802,9 @@ func RetryJob(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, kbdto.ToIngestJobDTO(result.Job))
 }
 
+// CancelJob 处理取消入库任务的请求。
+// 请求：需登录，路径参数 job_id；校验 actor 访问权限后调用 JobService().Cancel，
+// 不允许取消的任务返回 400，成功返回 kbdto.IngestJobDTO 或 job canceled 消息。
 func CancelJob(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -782,6 +850,9 @@ func CancelJob(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, kbdto.ToIngestJobDTO(result.Job))
 }
 
+// DeleteDocument 处理删除文档的请求。
+// 请求：需登录，路径参数 document_id；校验 actor 访问权限后调用 DocumentCommandService().Delete，
+// 文档不存在返回 404，成功返回 document_id 和 deleted=true。
 func DeleteDocument(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -816,6 +887,10 @@ func DeleteDocument(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// Retrieve 处理知识库检索请求（核心检索 API）。
+// 请求：需登录且未触发用户级限流，请求体为 retrieveRequest（query 必填，可选 kb_id/kb_ids、top_k）。
+// 编排流程：解析活跃 KB -> 灰度/实验决策 -> 语义缓存命中判断 -> 向量检索（dense/sparse/hybrid）
+// -> 重排 -> 证据门/引用校验 -> 返回 retrieveResponse；并记录 metrics 与审计。
 func Retrieve(ctx context.Context, c *app.RequestContext) {
 	requestID := uuid.New().String()
 	metricsStartedAt := time.Now()
@@ -2077,16 +2152,37 @@ func applyActorIsolationScope(query *gorm.DB, tenantID uint64, userID uint, tena
 	return query.Where("1 = 0")
 }
 
+// getPagination 从查询参数解析分页 page 与 page_size。
+// 解析规则：
+//   - page 默认 1，<=0 时回退为 1。
+//   - page_size 经 clampPageSize 规范化：默认 defaultKBPageSize，<=0 回退默认值，超过 maxKBPageSize 截断为 100。
+//
+// 该函数是 KB 上下文所有列表 API 的统一分页入口，修复此处即可覆盖
+// KB 列表、文档列表、任务列表、审计/告警/成本/评测/策略版本/检索审计/入库日志等列表接口。
 func getPagination(c *app.RequestContext) (int, int) {
 	page := getIntWithDefault(string(c.Query("page")), 1)
-	pageSize := getIntWithDefault(string(c.Query("page_size")), defaultKBPageSize)
 	if page <= 0 {
 		page = 1
 	}
-	if pageSize <= 0 {
-		pageSize = defaultKBPageSize
-	}
+	pageSize := clampPageSize(getIntWithDefault(string(c.Query("page_size")), defaultKBPageSize))
 	return page, pageSize
+}
+
+// clampPageSize 将 page_size 规范化到 [defaultKBPageSize, maxKBPageSize] 区间。
+// FUNC-02：统一分页上限，防止恶意传入超大 page_size 拖垮数据库与内存。
+//   - pageSize <= 0 时回退为默认值 defaultKBPageSize（10）。
+//   - pageSize > maxKBPageSize（100）时截断为 100，采用截断而非 400 报错，对调用方更友好。
+//   - 其余原值返回。
+//
+// 提取为纯函数以便单元测试覆盖边界值（见 handler_func_test.go）。
+func clampPageSize(pageSize int) int {
+	if pageSize <= 0 {
+		return defaultKBPageSize
+	}
+	if pageSize > maxKBPageSize {
+		return maxKBPageSize
+	}
+	return pageSize
 }
 
 func parseOptionalRFC3339Query(c *app.RequestContext, field string) (*time.Time, error) {
@@ -3272,6 +3368,9 @@ func requireAdmin(ctx context.Context, c *app.RequestContext) bool {
 	return true
 }
 
+// GetRetrieveAuditLog 处理查询单条检索审计日志的请求。
+// 请求：需登录，路径参数 request_id；调用 model.KBRetrieveLogDao.GetByRequestID 查询，
+// 日志不存在返回 404，成功返回 KBRetrieveLog 原始记录。
 func GetRetrieveAuditLog(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -3298,6 +3397,9 @@ func GetRetrieveAuditLog(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, logEntry)
 }
 
+// GetRetrieveDebugView 处理查询检索调试视图的请求。
+// 请求：需登录，路径参数 request_id；先尝试从日志中解码已存储的 debug trace，
+// 若不存在则从日志字段重建，返回 retrievalapp.DebugTraceResponse。
 func GetRetrieveDebugView(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -3379,76 +3481,92 @@ func GetRetrieveDebugView(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, trace)
 }
 
+// retrieveAuditListResponse 检索审计日志分页列表响应。
 type retrieveAuditListResponse struct {
-	Items    []*model.KBRetrieveLog `json:"items"`
-	Total    int64                  `json:"total"`
-	Page     int                    `json:"page"`
-	PageSize int                    `json:"page_size"`
+	Items    []*model.KBRetrieveLog `json:"items"`     // 日志列表
+	Total    int64                  `json:"total"`     // 总条数
+	Page     int                    `json:"page"`      // 当前页码
+	PageSize int                    `json:"page_size"` // 每页条数
 }
 
+// metricsOverviewBucketRate 指标概览中的比率时序桶，记录每个时间桶的成功率和总数。
 type metricsOverviewBucketRate struct {
-	Bucket  time.Time `json:"bucket"`
-	Rate    float64   `json:"rate"`
-	Total   int       `json:"total"`
-	Success int       `json:"success,omitempty"`
-	Empty   int       `json:"empty,omitempty"`
+	Bucket  time.Time `json:"bucket"`             // 时间桶起点
+	Rate    float64   `json:"rate"`               // 比率值（0~1）
+	Total   int       `json:"total"`              // 总数
+	Success int       `json:"success,omitempty"`  // 成功数
+	Empty   int       `json:"empty,omitempty"`    // 空结果数
 }
 
+// metricsOverviewBucketCount 指标概览中的计数时序桶。
 type metricsOverviewBucketCount struct {
-	Bucket time.Time `json:"bucket"`
-	Count  int       `json:"count"`
+	Bucket time.Time `json:"bucket"` // 时间桶起点
+	Count  int       `json:"count"`  // 计数值
 }
 
+// metricsOverviewBucketP95 指标概览中的 P95 延迟时序桶。
 type metricsOverviewBucketP95 struct {
-	Bucket time.Time `json:"bucket"`
-	P95Ms  int64     `json:"p95_ms"`
+	Bucket time.Time `json:"bucket"` // 时间桶起点
+	P95Ms  int64     `json:"p95_ms"` // P95 延迟（毫秒）
 }
 
+// metricsOverviewBucketAverage 指标概览中的均值时序桶。
 type metricsOverviewBucketAverage struct {
-	Bucket  time.Time `json:"bucket"`
-	Average float64   `json:"average"`
-	Count   int       `json:"count"`
+	Bucket  time.Time `json:"bucket"`  // 时间桶起点
+	Average float64   `json:"average"` // 均值
+	Count   int       `json:"count"`   // 样本数
 }
 
+// metricsOverviewErrorType 错误类型分布条目。
 type metricsOverviewErrorType struct {
-	ErrorCode string `json:"error_code"`
-	Count     int    `json:"count"`
+	ErrorCode string `json:"error_code"` // 错误码
+	Count     int    `json:"count"`      // 出现次数
 }
 
+// metricsOverviewCostBreakdown 成本概览时序桶，按时间粒度拆分各类成本。
 type metricsOverviewCostBreakdown struct {
-	Bucket            time.Time `json:"bucket"`
-	TotalCost         float64   `json:"total_cost"`
-	CostPer1KQueries  float64   `json:"cost_per_1k_queries"`
-	EmbeddingCost     float64   `json:"embedding_cost"`
-	RetrievalCost     float64   `json:"retrieval_cost"`
-	RerankCost        float64   `json:"rerank_cost"`
-	LLMCost           float64   `json:"llm_cost"`
-	VectorStorageCost float64   `json:"vector_storage_cost"`
-	AvgContextTokens  float64   `json:"avg_context_tokens"`
+	Bucket            time.Time `json:"bucket"`              // 时间桶起点
+	TotalCost         float64   `json:"total_cost"`          // 总成本
+	CostPer1KQueries  float64   `json:"cost_per_1k_queries"` // 每千次查询成本
+	EmbeddingCost     float64   `json:"embedding_cost"`      // 向量化成本
+	RetrievalCost     float64   `json:"retrieval_cost"`      // 检索成本
+	RerankCost        float64   `json:"rerank_cost"`         // 重排成本
+	LLMCost           float64   `json:"llm_cost"`            // LLM 调用成本
+	VectorStorageCost float64   `json:"vector_storage_cost"` // 向量存储成本
+	AvgContextTokens  float64   `json:"avg_context_tokens"`  // 平均上下文 token 数
 }
 
+// metricsOverviewResponse 指标概览响应体，聚合多维时序指标数据。
 type metricsOverviewResponse struct {
-	Range                        string                         `json:"range"`
-	IngestSuccessRate            []metricsOverviewBucketRate    `json:"ingest_success_rate"`
-	RetrieveRequestCount         []metricsOverviewBucketCount   `json:"retrieve_request_count"`
-	RetrieveP95Ms                []metricsOverviewBucketP95     `json:"retrieve_p95_ms"`
-	RetrieveEmptyRate            []metricsOverviewBucketRate    `json:"retrieve_empty_rate"`
-	ParentFillAppliedRate        []metricsOverviewBucketRate    `json:"parent_fill_applied_rate"`
-	EvidenceRefusalRate          []metricsOverviewBucketRate    `json:"evidence_refusal_rate"`
-	RouteSpecificRewriteGainRate []metricsOverviewBucketRate    `json:"route_specific_rewrite_gain_rate"`
-	ModelRewriteErrorRate        []metricsOverviewBucketRate    `json:"model_rewrite_error_rate"`
-	CitationSupportScore         []metricsOverviewBucketAverage `json:"citation_support_score"`
-	RouteContributionTotal       map[string]int                 `json:"route_contribution_total"`
-	RewriteGainBucketCounts      map[string]int                 `json:"rewrite_gain_bucket_counts"`
-	ErrorTypeTopN                []metricsOverviewErrorType     `json:"error_type_topn"`
-	CostOverview                 []metricsOverviewCostBreakdown `json:"cost_overview"`
+	Range                        string                         `json:"range"`                             // 时间范围（1h/24h/7d）
+	IngestSuccessRate            []metricsOverviewBucketRate    `json:"ingest_success_rate"`               // 入库成功率时序
+	RetrieveRequestCount         []metricsOverviewBucketCount   `json:"retrieve_request_count"`            // 检索请求量时序
+	RetrieveP95Ms                []metricsOverviewBucketP95     `json:"retrieve_p95_ms"`                   // 检索 P95 延迟时序
+	RetrieveEmptyRate            []metricsOverviewBucketRate    `json:"retrieve_empty_rate"`               // 检索空结果率时序
+	ParentFillAppliedRate        []metricsOverviewBucketRate    `json:"parent_fill_applied_rate"`          // 父填充应用率时序
+	EvidenceRefusalRate          []metricsOverviewBucketRate    `json:"evidence_refusal_rate"`             // 证据拒绝率时序
+	RouteSpecificRewriteGainRate []metricsOverviewBucketRate    `json:"route_specific_rewrite_gain_rate"`  // 路由重写增益率时序
+	ModelRewriteErrorRate        []metricsOverviewBucketRate    `json:"model_rewrite_error_rate"`          // 模型重写错误率时序
+	CitationSupportScore         []metricsOverviewBucketAverage `json:"citation_support_score"`            // 引用支持度时序
+	RouteContributionTotal       map[string]int                 `json:"route_contribution_total"`          // 路由贡献度汇总
+	RewriteGainBucketCounts      map[string]int                 `json:"rewrite_gain_bucket_counts"`        // 重写增益分布
+	ErrorTypeTopN                []metricsOverviewErrorType     `json:"error_type_topn"`                   // Top N 错误类型
+	CostOverview                 []metricsOverviewCostBreakdown `json:"cost_overview"`                     // 成本概览时序
 }
 
+// ingestLogDetailResponse 入库任务详情响应体，包含任务信息和操作日志。
 type ingestLogDetailResponse struct {
-	Job           *model.KBIngestJob         `json:"job"`
-	OperationLogs []*model.KBJobOperationLog `json:"operation_logs"`
+	Job           *model.KBIngestJob         `json:"job"`            // 入库任务详情
+	OperationLogs []*model.KBJobOperationLog `json:"operation_logs"` // 操作日志列表
 }
 
+// ListRetrieveAuditLogs 处理分页列出检索审计日志的请求。
+// 请求：需登录，支持 kb_id、result_status、start_time、end_time、query_keyword、request_id 过滤，
+// page、page_size 经 getPagination 规范化（FUNC-02 上限 100）。
+// 调用 model.KBRetrieveLogDao.ListWithFilter 一次性分页查询（存量违规，待下沉 service），
+// 返回 retrieveAuditListResponse。
+//
+// PERF-01：本接口使用单次 ListWithFilter 查询同时获取分页数据与 total，无 N+1 问题。
 func ListRetrieveAuditLogs(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -3531,6 +3649,10 @@ func ListRetrieveAuditLogs(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetMetricsOverview 处理获取指标概览的请求。
+// 请求：需登录，查询参数 range（1h/24h/7d，默认 24h）和可选 kb_id；
+// 按时间窗口加载检索日志、成本追踪和入库任务，聚合生成多维指标时序数据，
+// 返回 metricsOverviewResponse（含成功率、请求量、P95、空结果率、成本等）。
 func GetMetricsOverview(ctx context.Context, c *app.RequestContext) {
 	if middleware.GetUserID(c) == 0 {
 		response.Unauthorized(ctx, c, "Authorization token is required")
@@ -3597,6 +3719,14 @@ func GetMetricsOverview(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// ListIngestLogs 处理分页列入库任务日志的请求。
+// 请求：需登录，支持 kb_id、status、error_code、start_time、end_time 过滤，
+// page、page_size 经 getPagination 规范化（FUNC-02 上限 100）。
+// 直接基于 repository.GetDB + applyActorIsolationScope 构建 GORM 查询，一次 Count + 一次分页 Find
+// （ARCH-02 存量违规：handler 直接操作 repository/model，待渐进重构到 service）。
+// 返回 jobListResponse。
+//
+// PERF-01：本接口使用单次 Count + 单次 Find，无 N+1 问题。
 func ListIngestLogs(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {
@@ -3697,6 +3827,9 @@ func ListIngestLogs(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetIngestLogDetail 处理查询单个入库任务详情的请求。
+// 请求：需登录，路径参数 job_id；校验 actor 访问权限后加载任务及其操作日志，
+// 返回 ingestLogDetailResponse（job + operation_logs）。
 func GetIngestLogDetail(ctx context.Context, c *app.RequestContext) {
 	if middleware.GetUserID(c) == 0 {
 		response.Unauthorized(ctx, c, "Authorization token is required")
@@ -3727,6 +3860,9 @@ func GetIngestLogDetail(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetReleaseStatus 处理获取发布状态的请求。
+// 请求：需管理员权限；调用 ReleaseGovernanceService().GetReleaseStatus 获取当前发布阶段和配置，
+// 返回发布状态详情。
 func GetReleaseStatus(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -3736,6 +3872,9 @@ func GetReleaseStatus(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, svc.GetReleaseStatus(ctx, config.Global.RAG))
 }
 
+// RollbackRelease 处理回滚发布的请求。
+// 请求：需管理员权限，查询参数或表单字段 reason（默认 manual_rollback）；
+// 调用 ReleaseGovernanceService().RollbackRelease 回滚到 Phase1，记录 metrics，返回回滚结果。
 func RollbackRelease(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -3752,6 +3891,9 @@ func RollbackRelease(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, result)
 }
 
+// ActivateRelease 处理激活发布的请求。
+// 请求：需管理员权限；调用 ReleaseGovernanceService().ActivateRelease 推进到下一发布阶段，
+// 记录 metrics，返回激活结果。
 func ActivateRelease(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -3766,6 +3908,10 @@ func ActivateRelease(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, result)
 }
 
+// GetReleaseSummary 处理获取发布摘要的请求。
+// 请求：需管理员权限，查询参数 minutes（默认 60，上限 10080）；
+// 按时间窗口加载检索日志，聚合策略分布、重写增益、P95 延迟等指标，
+// 判断是否建议回滚，返回 releaseSummaryResponse。
 func GetReleaseSummary(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -3904,6 +4050,8 @@ func buildReleaseSummary(minutes int, since time.Time, logs []*model.KBRetrieveL
 	return summary
 }
 
+// PauseIngest 处理暂停入库消费的请求。
+// 请求：需登录；调用 ragqueue.PauseKnowledgeIngest 暂停消息消费，返回 {"paused": true}。
 func PauseIngest(ctx context.Context, c *app.RequestContext) {
 	if middleware.GetUserID(c) == 0 {
 		response.Unauthorized(ctx, c, "Authorization token is required")
@@ -3914,6 +4062,8 @@ func PauseIngest(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, map[string]interface{}{"paused": true})
 }
 
+// ResumeIngest 处理恢复入库消费的请求。
+// 请求：需登录；调用 ragqueue.ResumeKnowledgeIngest 恢复消息消费，返回 {"paused": false}。
 func ResumeIngest(ctx context.Context, c *app.RequestContext) {
 	if middleware.GetUserID(c) == 0 {
 		response.Unauthorized(ctx, c, "Authorization token is required")
@@ -3924,6 +4074,8 @@ func ResumeIngest(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, map[string]interface{}{"paused": false})
 }
 
+// GetIngestStatus 处理查询入库消费状态的请求。
+// 请求：需登录；调用 ragqueue.IsKnowledgeIngestPaused 查询当前消费是否暂停，返回 {"paused": bool}。
 func GetIngestStatus(ctx context.Context, c *app.RequestContext) {
 	if middleware.GetUserID(c) == 0 {
 		response.Unauthorized(ctx, c, "Authorization token is required")
@@ -3934,13 +4086,20 @@ func GetIngestStatus(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, map[string]interface{}{"paused": paused})
 }
 
+// dashboardStatsResponse 仪表盘统计响应体（按当前用户/租户隔离聚合）。
 type dashboardStatsResponse struct {
-	KBCount            int64 `json:"kb_count"`
-	DocumentCount      int64 `json:"document_count"`
-	ProcessingJobCount int64 `json:"processing_job_count"`
-	FailedJobCount     int64 `json:"failed_job_count"`
+	KBCount            int64 `json:"kb_count"`            // 知识库总数
+	DocumentCount      int64 `json:"document_count"`      // 文档总数（未软删）
+	ProcessingJobCount int64 `json:"processing_job_count"` // 处理中任务数（pending/processing/retrying）
+	FailedJobCount     int64 `json:"failed_job_count"`    // 失败任务数（failed/dead）
 }
 
+// GetDashboardStats 处理获取当前用户仪表盘统计的请求。
+// 请求：需登录，按 tenant/user 隔离；分别聚合统计 KB 数、文档数、处理中任务数、失败任务数，
+// 返回 dashboardStatsResponse。
+//
+// ARCH-02 存量违规：本函数直接使用 repository.GetDB + model 聚合查询，待渐进重构到 service。
+// PERF-01：使用 4 次独立聚合 Count（固定次数，非 N+1），未按 KB 维度循环查询。
 func GetDashboardStats(ctx context.Context, c *app.RequestContext) {
 	userID := middleware.GetUserID(c)
 	if userID == 0 {

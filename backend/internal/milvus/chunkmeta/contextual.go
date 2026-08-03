@@ -9,15 +9,16 @@ import (
 )
 
 const (
-	KeyEmbeddingContent     = "embedding_content"
-	KeyEmbeddingContentHash = "embedding_content_hash"
-	KeyContextPrefix        = "context_prefix"
-	KeyContextPrefixHash    = "context_prefix_hash"
+	KeyEmbeddingContent     = "embedding_content"      // 嵌入内容元数据键
+	KeyEmbeddingContentHash = "embedding_content_hash"  // 嵌入内容哈希元数据键
+	KeyContextPrefix        = "context_prefix"          // 上下文前缀元数据键
+	KeyContextPrefixHash    = "context_prefix_hash"     // 上下文前缀哈希元数据键
 
-	EmbeddingBuildStrategyTitleSection = "title_section_v1"
-	ContextVersionChunkContextV1       = "chunk_context_v1"
+	EmbeddingBuildStrategyTitleSection = "title_section_v1"  // 标题+章节嵌入构建策略
+	ContextVersionChunkContextV1       = "chunk_context_v1"  // 块上下文版本 v1
 )
 
+// ContextOptions 上下文构建选项，控制嵌入内容的上下文前缀和调试信息保存。
 type ContextOptions struct {
 	Enabled               bool
 	Strategy              string
@@ -27,6 +28,7 @@ type ContextOptions struct {
 	StoredContentMaxChars int
 }
 
+// PrepareChunksForIndexing 为索引准备文档块，构建带上下文前缀的嵌入内容并写入元数据。
 func PrepareChunksForIndexing(docs []*schema.Document, opts ContextOptions) {
 	for _, doc := range docs {
 		if doc == nil {
@@ -54,6 +56,7 @@ func PrepareChunksForIndexing(docs []*schema.Document, opts ContextOptions) {
 	}
 }
 
+// StripIndexOnlyMetadata 移除仅用于索引的元数据（嵌入内容和上下文前缀），节省存储空间。
 func StripIndexOnlyMetadata(docs []*schema.Document, opts ContextOptions) {
 	for _, doc := range docs {
 		if doc == nil || doc.MetaData == nil {
@@ -74,6 +77,8 @@ func StripIndexOnlyMetadata(docs []*schema.Document, opts ContextOptions) {
 	}
 }
 
+// BuildEmbeddingContent 构建带上下文前缀的嵌入内容，将标题和章节路径作为前缀拼接到原始内容前。
+// 返回（完整嵌入内容，上下文前缀）。
 func BuildEmbeddingContent(raw string, metadata map[string]interface{}, opts ContextOptions) (string, string) {
 	if !opts.Enabled {
 		return raw, ""
@@ -102,6 +107,7 @@ func BuildEmbeddingContent(raw string, metadata map[string]interface{}, opts Con
 	return strings.TrimSpace(prefix + "\n" + content), prefix
 }
 
+// ResolveEmbeddingText 获取文档的嵌入文本，优先使用元数据中的 embedding_content，否则返回原始内容。
 func ResolveEmbeddingText(doc *schema.Document) string {
 	if doc == nil {
 		return ""
