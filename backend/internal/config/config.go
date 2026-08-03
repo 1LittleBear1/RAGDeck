@@ -16,7 +16,6 @@ import (
 	"time"
 
 	govdomain "interview-agents/internal/contexts/governance/domain"
-	"interview-agents/internal/rag/governance"
 
 	"gopkg.in/yaml.v3"
 )
