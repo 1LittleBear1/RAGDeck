@@ -49,6 +49,12 @@ export const workspaceNavItems: NavItem[] = [
     icon: <MessageOutlined />,
   },
   {
+    key: '/agent-diagnostics',
+    label: 'Agent 检索诊断',
+    href: '/agent-diagnostics',
+    icon: <SafetyCertificateOutlined />,
+  },
+  {
     key: '/integrations',
     label: 'Agent 接入',
     href: '/integrations',
@@ -75,6 +81,12 @@ export const advancedNavItems: NavItem[] = [
     label: '检索调优',
     href: '/retrieval-lab',
     icon: <ExperimentOutlined />,
+  },
+  {
+    key: '/agent-diagnostics',
+    label: 'Agent 检索诊断',
+    href: '/agent-diagnostics',
+    icon: <SafetyCertificateOutlined />,
   },
   {
     key: '/trace-logs',
@@ -247,6 +259,9 @@ export function getSelectedNavKey(pathname: string): string {
   if (pathname.startsWith('/api-keys')) {
     return '/api-keys';
   }
+  if (pathname.startsWith('/agent-diagnostics')) {
+    return '/agent-diagnostics';
+  }
   if (pathname.startsWith('/retrieval-lab')) {
     return '/retrieval-lab';
   }
@@ -339,6 +354,9 @@ export function getBreadcrumbItems(
   }
   if (pathname.startsWith('/integrations')) {
     return [home, { label: 'Agent 接入' }];
+  }
+  if (pathname.startsWith('/agent-diagnostics')) {
+    return [home, { label: 'Agent 检索诊断' }];
   }
   if (pathname.startsWith('/api-keys')) {
     return [home, { label: '接入密钥' }];

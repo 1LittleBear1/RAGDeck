@@ -10,14 +10,15 @@ import {
 } from '@/config/navigation';
 
 describe('导航配置', () => {
-  it('知识空间固定为四个任务入口，待契约页面使用受控路由', () => {
+  it('知识空间提供 Agent 检索诊断入口', () => {
     expect(workspaceNavItems.map((item) => [item.key, item.label])).toEqual([
       ['/dashboard', '开始'],
       ['/knowledge-bases', '知识库'],
       ['/chat', '知识问答'],
+      ['/agent-diagnostics', 'Agent 检索诊断'],
       ['/integrations', 'Agent 接入'],
     ]);
-    expect(workspaceNavItems).toHaveLength(4);
+    expect(workspaceNavItems).toHaveLength(5);
     const chatItem = workspaceNavItems.find((item) => item.key === '/chat');
     const integrationsItem = workspaceNavItems.find((item) => item.key === '/integrations');
 
@@ -34,6 +35,7 @@ describe('导航配置', () => {
       expect.arrayContaining([
         '/api-keys',
         '/retrieval-lab',
+        '/agent-diagnostics',
         '/trace-logs',
         '/evaluation',
         '/cost-ops',
@@ -67,6 +69,7 @@ describe('导航配置', () => {
       '/dashboard',
       '/knowledge-bases',
       '/chat',
+      '/agent-diagnostics',
       '/integrations',
     ]);
   });
@@ -75,6 +78,7 @@ describe('导航配置', () => {
     expect(getSelectedNavKey('/evaluation/reports/42')).toBe('/evaluation/runs');
     expect(getSelectedNavKey('/knowledge-bases/12')).toBe('/knowledge-bases');
     expect(getSelectedNavKey('/chat/conversations/9')).toBe('/chat');
+    expect(getSelectedNavKey('/agent-diagnostics')).toBe('/agent-diagnostics');
     expect(getSelectedNavKey('/integrations/mcp')).toBe('/integrations');
     expect(getSelectedNavKey('/vector-ops')).toBe('/vector-ops');
   });
@@ -99,6 +103,14 @@ describe('导航配置', () => {
     expect(isAdvancedPath('/knowledge-bases/12')).toBe(false);
     expect(isAdvancedPath('/chat')).toBe(false);
     expect(isAdvancedPath('/integrations')).toBe(false);
+    expect(isAdvancedPath('/agent-diagnostics')).toBe(false);
+  });
+
+  it('Agent 检索诊断提供独立面包屑', () => {
+    expect(getBreadcrumbItems('/agent-diagnostics')).toEqual([
+      { label: '开始', href: '/dashboard' },
+      { label: 'Agent 检索诊断' },
+    ]);
   });
 
   it('向量运维和知识库详情提供正确面包屑', () => {
