@@ -285,3 +285,23 @@ func containsAny(s string, substrs ...string) bool {
 	}
 	return false
 }
+
+// maxDeliveryCount 是 REL-01 定义的死信队列投递次数阈值。
+// 消息投递次数达到该阈值后进入死信队列，不再重试。默认值 3。
+const maxDeliveryCount = 3
+
+// deadLetterStreamKey 是 REL-01 定义的死信队列 Redis Stream key。
+// 超过投递阈值的消息将被转入该 stream 供后续人工干预或补偿。
+const deadLetterStreamKey = "rag:dlq"
+
+// shouldDeadLetter 判断消息是否应进入死信队列（REL-01）。
+// deliveryCount 为当前已投递次数，max 为阈值（<=0 时回退到默认 maxDeliveryCount）。
+// 当 deliveryCount >= 有效阈值时返回 true。
+func shouldDeadLetter(deliveryCount, max int) bool {
+	threshold := max
+	if threshold <= 0 {
+		// max 非法时回退到默认阈值，确保配置缺失仍能生效
+		threshold = maxDeliveryCount
+	}
+	return deliveryCount >= threshold
+}

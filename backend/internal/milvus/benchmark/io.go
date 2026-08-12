@@ -32,6 +32,9 @@ func LoadProfiles(path string) ([]IndexProfile, error) {
 	return profiles, nil
 }
 
+// SaveReportJSON 将基准测试报告序列化为格式化 JSON 并写入文件。
+// 入参：path 为目标文件路径，report 为基准测试报告。
+// 返回值：序列化或写入失败时返回 error。
 func SaveReportJSON(path string, report *Report) error {
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
@@ -40,6 +43,8 @@ func SaveReportJSON(path string, report *Report) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
+// RenderMarkdownReport 将基准测试报告渲染为 Markdown 格式字符串。
+// 输出包含参数对比表、推荐参数、风险说明和回滚清单。
 func RenderMarkdownReport(report *Report) string {
 	var buf bytes.Buffer
 	buf.WriteString("# L6 索引参数优化基准报告\n\n")
@@ -88,6 +93,7 @@ func RenderMarkdownReport(report *Report) string {
 	return buf.String()
 }
 
+// SaveReportMarkdown 将基准测试报告渲染为 Markdown 并写入文件。
 func SaveReportMarkdown(path string, report *Report) error {
 	return os.WriteFile(path, []byte(RenderMarkdownReport(report)), 0o644)
 }

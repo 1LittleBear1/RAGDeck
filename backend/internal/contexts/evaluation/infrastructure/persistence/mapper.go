@@ -11,8 +11,11 @@ func EvalRunPOToDomain(po *EvalRunPO) *domain.EvalRun {
 	}
 	return &domain.EvalRun{
 		ID:               po.ID,
+		TenantID:         po.TenantID,
 		RunID:            po.RunID,
 		DatasetID:        po.DatasetID,
+		DatasetVersion:   po.DatasetVersion,
+		ScheduleID:       po.ScheduleID,
 		BaselineProfile:  po.BaselineProfile,
 		CandidateProfile: po.CandidateProfile,
 		Profiles:         []domain.StrategyProfile(po.Profiles),
@@ -38,8 +41,11 @@ func EvalRunDomainToPO(run *domain.EvalRun) *EvalRunPO {
 	}
 	return &EvalRunPO{
 		ID:               run.ID,
+		TenantID:         run.TenantID,
 		RunID:            run.RunID,
 		DatasetID:        run.DatasetID,
+		DatasetVersion:   run.DatasetVersion,
+		ScheduleID:       run.ScheduleID,
 		BaselineProfile:  run.BaselineProfile,
 		CandidateProfile: run.CandidateProfile,
 		Profiles:         strategyProfileList(run.Profiles),
@@ -64,15 +70,21 @@ func EvalDatasetPOToDomain(po *EvalDatasetPO) *domain.EvalDataset {
 		return nil
 	}
 	return &domain.EvalDataset{
-		ID:          po.ID,
-		Name:        po.Name,
-		Description: po.Description,
-		KbID:        po.KbID,
-		CaseCount:   po.CaseCount,
-		Status:      po.Status,
-		CreatedBy:   po.CreatedBy,
-		CreatedAt:   po.CreatedAt,
-		UpdatedAt:   po.UpdatedAt,
+		ID:                  po.ID,
+		TenantID:            po.TenantID,
+		Version:             po.Version,
+		ParentID:            po.ParentID,
+		Name:                po.Name,
+		Description:         po.Description,
+		CoverageDescription: po.CoverageDescription,
+		Purpose:             po.Purpose,
+		KbID:                po.KbID,
+		CaseCount:           po.CaseCount,
+		Status:              po.Status,
+		CreatedBy:           po.CreatedBy,
+		LastValidatedAt:     po.LastValidatedAt,
+		CreatedAt:           po.CreatedAt,
+		UpdatedAt:           po.UpdatedAt,
 	}
 }
 
@@ -82,15 +94,21 @@ func EvalDatasetDomainToPO(dataset *domain.EvalDataset) *EvalDatasetPO {
 		return nil
 	}
 	return &EvalDatasetPO{
-		ID:          dataset.ID,
-		Name:        dataset.Name,
-		Description: dataset.Description,
-		KbID:        dataset.KbID,
-		CaseCount:   dataset.CaseCount,
-		Status:      dataset.Status,
-		CreatedBy:   dataset.CreatedBy,
-		CreatedAt:   dataset.CreatedAt,
-		UpdatedAt:   dataset.UpdatedAt,
+		ID:                  dataset.ID,
+		TenantID:            dataset.TenantID,
+		Version:             dataset.Version,
+		ParentID:            dataset.ParentID,
+		Name:                dataset.Name,
+		Description:         dataset.Description,
+		CoverageDescription: dataset.CoverageDescription,
+		Purpose:             dataset.Purpose,
+		KbID:                dataset.KbID,
+		CaseCount:           dataset.CaseCount,
+		Status:              dataset.Status,
+		CreatedBy:           dataset.CreatedBy,
+		LastValidatedAt:     dataset.LastValidatedAt,
+		CreatedAt:           dataset.CreatedAt,
+		UpdatedAt:           dataset.UpdatedAt,
 	}
 }
 

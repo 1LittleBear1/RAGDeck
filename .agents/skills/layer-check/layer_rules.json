@@ -1,0 +1,37 @@
+{
+  "layers": {
+    "backend-handler": ["backend/api/handler/**"],
+    "backend-service": ["backend/internal/service/**", "backend/internal/ragplatform/application/**"],
+    "backend-repository": ["backend/internal/repository/**", "backend/internal/ragplatform/repository/**"],
+    "backend-domain": ["backend/internal/ragplatform/domain/**"],
+    "backend-model": ["backend/internal/model/**"],
+    "backend-milvus": ["backend/internal/milvus/**"],
+    "backend-rag": ["backend/internal/rag/**"],
+    "backend-business": ["backend/internal/agents/**", "backend/internal/service/interview/**"],
+    "admin-page": ["admin/src/app/**"],
+    "admin-component": ["admin/src/components/**"],
+    "admin-service": ["admin/src/services/**"]
+  },
+  "allowed": {
+    "backend-handler": ["backend-service", "backend-domain", "backend-model"],
+    "backend-service": ["backend-repository", "backend-domain", "backend-model"],
+    "backend-repository": ["backend-model"],
+    "backend-domain": [],
+    "backend-milvus": [],
+    "backend-rag": ["backend-milvus"],
+    "admin-page": ["admin-component", "admin-service"],
+    "admin-component": ["admin-service"]
+  },
+  "forbidden_cross": {
+    "backend-milvus": ["backend-handler", "backend-service", "backend-business"],
+    "backend-rag": ["backend-handler", "backend-business"],
+    "backend-business": ["backend-milvus", "backend-rag"]
+  },
+  "ignore": [
+    "**/*_test.go",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/node_modules/**",
+    "**/vendor/**"
+  ]
+}

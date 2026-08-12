@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"interview-agents/internal/contexts/retrieval/domain"
 )
 
 // standardRefusalTemplateVersion 标准拒答模板版本。
@@ -391,15 +393,54 @@ func BuildDebugTraceResponse(
 	if len(response.CitationCheck.UnsupportedClaims) == 0 && logInput.UnsupportedClaimCount > 0 {
 		response.ContractGaps = append(response.ContractGaps, "citation_check.unsupported_claims")
 	}
+	// 缺少完整 Debug Trace 只说明诊断信息不完整（由 debug_available=false 与 contract_gaps 表达），
+	// 不能组装成真实的检索链路降级：否则每个正常公共检索都会被诊断为 PIPELINE_DEGRADED。
+	// 真正的降级（Reranker fallback、组件异常、超时）仍由 debugTrace.Degradation 原样传递。
 	if !response.DebugAvailable {
 		response.Degradation = DebugTraceDegradationResponse{
-			Enabled:          true,
-			Reason:           "legacy_debug_trace_missing",
-			FallbackStrategy: "basic_trace_fallback",
-			ErrorCode:        "debug_trace_unavailable",
+			Enabled:   false,
+			Reason:    domain.LegacyDebugTraceMissingReason,
+			ErrorCode: "debug_trace_unavailable",
 		}
 	}
 	return response
+}
+
+// SemanticCacheTraceInput 语义缓存命中时可核对的真实事实。
+type SemanticCacheTraceInput struct {
+	Query       string
+	Items       []DebugDocument
+	EmbeddingMs int64
+	LookupMs    int64
+}
+
+// BuildSemanticCacheDebugTrace 为语义缓存命中构造 Debug Trace。
+// 缓存命中不会重新执行召回、融合和重排，这些阶段没有"缺失的事实"，而是本次确实没有发生，
+// 因此只记录真实发生的事情：一次缓存查找与被复用的最终上下文。
+// 该 Trace 不声明任何未发生的阶段结果（Rerank 前后一律留空，避免猜测 RERANK_DEMOTION），
+// 也不标记链路降级。
+func BuildSemanticCacheDebugTrace(input SemanticCacheTraceInput) *DebugTrace {
+	items := append([]DebugDocument(nil), input.Items...)
+	return &DebugTrace{
+		RouteHits: []RouteDebugHit{{
+			Route:              "semantic_cache",
+			Query:              input.Query,
+			Hits:               items,
+			HitsCount:          len(items),
+			ParticipationCount: len(items),
+			PrimaryCount:       len(items),
+			Contribution:       len(items),
+		}},
+		Fusion: FusionDebugInfo{After: items},
+		Dedupe: DedupeDebugInfo{BeforeCount: len(items), AfterCount: len(items)},
+		Filter: FilterDebugInfo{BeforeCount: len(items), AfterCount: len(items)},
+		FinalResults: items,
+		StageDurations: map[string]int64{
+			"embedding_ms":             input.EmbeddingMs,
+			"semantic_cache_lookup_ms": input.LookupMs,
+		},
+		Degradation: DegradationDebugInfo{Enabled: false},
+	}
 }
 
 // EncodeDebugTraceResponse 将调试追踪响应编码为 JSON 字符串。

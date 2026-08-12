@@ -10,6 +10,7 @@ import (
 func RenderMarkdownReport(report *Report) string {
 	var buf bytes.Buffer
 	buf.WriteString("# L7 Retrieval Regression Report\n\n")
+	buf.WriteString(fmt.Sprintf("- Run ID: `%s`\n", report.RunID))
 	buf.WriteString(fmt.Sprintf("- Generated At: `%s`\n", report.GeneratedAt.Format("2006-01-02 15:04:05")))
 	buf.WriteString(fmt.Sprintf("- Dataset Size: `%d`\n", report.DatasetSize))
 	if strings.TrimSpace(report.DatasetVersion) != "" {
@@ -23,9 +24,17 @@ func RenderMarkdownReport(report *Report) string {
 	if strings.TrimSpace(report.FusionStrategy) != "" {
 		buf.WriteString(fmt.Sprintf("- Report Fusion Strategy: `%s`\n\n", report.FusionStrategy))
 	}
+	buf.WriteString("## Conclusion\n\n")
+	buf.WriteString(fmt.Sprintf("- Summary: %s\n", report.Conclusion.Summary))
+	buf.WriteString(fmt.Sprintf("- Release Decision: `%s`\n", report.Conclusion.ReleaseDecision))
+	buf.WriteString(fmt.Sprintf("- Regressions: `%s`\n", strings.Join(report.Conclusion.Regressions, ", ")))
+	for _, action := range report.Conclusion.NextActions {
+		buf.WriteString(fmt.Sprintf("- Next: %s\n", action))
+	}
+	buf.WriteString("\n")
 
 	buf.WriteString("## Metrics\n\n")
-	buf.WriteString("| Strategy | Fusion | Recall@K | MRR | nDCG | Citation Acc | Chunk Purity | Self-contained | Parent Fill | Context Gain | P50(ms) | P95(ms) |\n")
+	buf.WriteString("| Strategy | Fusion | Recall@K | MRR | nDCG | Citation Target Recall | Chunk Purity | Self-contained | Parent Fill | Context Gain | P50(ms) | P95(ms) |\n")
 	buf.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, result := range report.Results {
 		buf.WriteString(fmt.Sprintf(
@@ -67,9 +76,8 @@ func RenderMarkdownReport(report *Report) string {
 	buf.WriteString(fmt.Sprintf("- Recall@K Delta: `%.4f`\n", report.Comparison.RecallDelta))
 	buf.WriteString(fmt.Sprintf("- MRR Delta: `%.4f`\n", report.Comparison.MRRDelta))
 	buf.WriteString(fmt.Sprintf("- nDCG Delta: `%.4f`\n", report.Comparison.NDCGDelta))
-	buf.WriteString(fmt.Sprintf("- Citation Accuracy Delta: `%.4f`\n", report.Comparison.CitationAccuracyDelta))
+	buf.WriteString(fmt.Sprintf("- Citation Target Recall Delta: `%.4f`\n", report.Comparison.CitationRecallDelta))
 	buf.WriteString(fmt.Sprintf("- Citation Precision Delta: `%.4f`\n", report.Comparison.CitationPrecisionDelta))
-	buf.WriteString(fmt.Sprintf("- Citation Recall Delta: `%.4f`\n", report.Comparison.CitationRecallDelta))
 	buf.WriteString(fmt.Sprintf("- Parent Fill Gain Delta: `%.4f`\n", report.Comparison.ParentFillGainDelta))
 	buf.WriteString(fmt.Sprintf("- Contextual Recall Gain Delta: `%.4f`\n", report.Comparison.ContextualRecallGainDelta))
 	buf.WriteString(fmt.Sprintf("- Chunk Purity Delta: `%.4f`\n", report.Comparison.ChunkPurityDelta))
@@ -98,7 +106,7 @@ func RenderMarkdownReport(report *Report) string {
 	} else {
 		for _, delta := range report.Contribution {
 			buf.WriteString(fmt.Sprintf(
-				"- `%s` (%s) vs `%s` (%s): Recall `%.4f`, MRR `%.4f`, nDCG `%.4f`, Citation Acc `%.4f`, Chunk Purity `%.4f`, Self-contained `%.4f`, Dense/Sparse Hit `%.4f / %.4f`, Dense/Sparse Part. `%.4f / %.4f`, Primary Sparse `%.4f`, Empty `%.4f`, Ingest P95 `%.2f ms`, Query P95 `%.2f ms`\n",
+				"- `%s` (%s) vs `%s` (%s): Recall `%.4f`, MRR `%.4f`, nDCG `%.4f`, Citation Target Recall `%.4f`, Chunk Purity `%.4f`, Self-contained `%.4f`, Dense/Sparse Hit `%.4f / %.4f`, Dense/Sparse Part. `%.4f / %.4f`, Primary Sparse `%.4f`, Empty `%.4f`, Ingest P95 `%.2f ms`, Query P95 `%.2f ms`\n",
 				delta.Strategy,
 				blankAsNA(delta.FusionStrategy),
 				delta.ComparedTo,

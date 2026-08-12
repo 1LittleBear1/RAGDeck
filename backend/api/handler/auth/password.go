@@ -1,3 +1,6 @@
+// 技术债（ARCH-02）：本文件通过包级全局变量 userRepo 间接依赖 internal/repository，
+// 违反 .trae/rules/handler.md（Handler 层禁止直接操作数据访问层，须通过 Service 间接调用）。
+// 属存量违规，后续迭代应迁移至 Service 层；新代码不得延续此违规模式。
 package auth
 
 import (
@@ -10,13 +13,15 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
-// ChangePasswordRequest 修改密码请求
+// ChangePasswordRequest 修改密码请求体。
 type ChangePasswordRequest struct {
-	OldPassword string `json:"old_password" binding:"required"`
-	NewPassword string `json:"new_password" binding:"required,min=12"`
+	OldPassword string `json:"old_password" binding:"required"`        // 旧密码（必填）
+	NewPassword string `json:"new_password" binding:"required,min=12"` // 新密码（必填，最少 12 位）
 }
 
-// ChangePassword 修改密码
+// ChangePassword 处理当前用户修改密码的请求。
+// 请求：需登录，请求体为 ChangePasswordRequest；校验新密码强度、核对旧密码后哈希新密码并持久化，
+// 返回 {"message": "Password changed successfully"}。
 func ChangePassword(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 

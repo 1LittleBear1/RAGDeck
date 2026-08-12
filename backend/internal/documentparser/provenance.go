@@ -6,6 +6,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+// AnnotateChunksWithProvenance 为切片批量标注溯源信息：归一化路径、重叠的结构块 ID、页码、OCR 置信度与表格 ID。
 func AnnotateChunksWithProvenance(chunks []*schema.Document, normalized *NormalizedDocument, normalizedPath string) {
 	if normalized == nil {
 		return

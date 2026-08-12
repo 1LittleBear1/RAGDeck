@@ -1,3 +1,4 @@
+// Package kb（审计模块）提供审计事件的查询、详情和导出 Handler。
 package kb
 
 import (
@@ -16,55 +17,63 @@ import (
 	"gorm.io/gorm"
 )
 
+// auditEventListResponse 审计事件分页列表响应。
 type auditEventListResponse struct {
-	Items    []*auditEventResponse `json:"items"`
-	Total    int64                 `json:"total"`
-	Page     int                   `json:"page"`
-	PageSize int                   `json:"page_size"`
+	Items    []*auditEventResponse `json:"items"`     // 审计事件列表
+	Total    int64                 `json:"total"`     // 总条数
+	Page     int                   `json:"page"`      // 当前页码
+	PageSize int                   `json:"page_size"` // 每页条数
 }
 
+// auditEventResponse 审计事件响应体，敏感字段已脱敏（IP、UserAgent、载荷）。
 type auditEventResponse struct {
-	ID                    uint64    `json:"id"`
-	AuditTraceID          string    `json:"audit_trace_id"`
-	RequestID             string    `json:"request_id,omitempty"`
-	OperatorID            uint      `json:"operator_id,omitempty"`
-	UserID                uint      `json:"user_id,omitempty"`
-	KBID                  uint64    `json:"kb_id,omitempty"`
-	DocumentID            uint64    `json:"document_id,omitempty"`
-	Action                string    `json:"action"`
-	ResourceType          string    `json:"resource_type"`
-	ResourceID            string    `json:"resource_id,omitempty"`
-	Before                string    `json:"before,omitempty"`
-	After                 string    `json:"after,omitempty"`
-	Result                string    `json:"result,omitempty"`
-	Reason                string    `json:"reason,omitempty"`
-	ActorName             string    `json:"actor_name,omitempty"`
-	IP                    string    `json:"ip,omitempty"`
-	UserAgent             string    `json:"user_agent,omitempty"`
-	SensitiveFieldsMasked []string  `json:"sensitive_fields_masked,omitempty"`
-	CreatedAt             time.Time `json:"created_at"`
-	ContractGaps          []string  `json:"contract_gaps,omitempty"`
+	ID                    uint64    `json:"id"`                                // 事件 ID
+	AuditTraceID          string    `json:"audit_trace_id"`                    // 审计追踪 ID
+	RequestID             string    `json:"request_id,omitempty"`              // 关联请求 ID
+	OperatorID            uint      `json:"operator_id,omitempty"`             // 操作者 ID
+	UserID                uint      `json:"user_id,omitempty"`                 // 用户 ID
+	KBID                  uint64    `json:"kb_id,omitempty"`                   // 知识库 ID
+	DocumentID            uint64    `json:"document_id,omitempty"`             // 文档 ID
+	Action                string    `json:"action"`                            // 操作类型
+	ResourceType          string    `json:"resource_type"`                     // 资源类型
+	ResourceID            string    `json:"resource_id,omitempty"`             // 资源 ID
+	Before                string    `json:"before,omitempty"`                  // 变更前数据（已脱敏）
+	After                 string    `json:"after,omitempty"`                   // 变更后数据（已脱敏）
+	Result                string    `json:"result,omitempty"`                  // 操作结果
+	Reason                string    `json:"reason,omitempty"`                  // 操作原因
+	ActorName             string    `json:"actor_name,omitempty"`              // 操作者名称
+	IP                    string    `json:"ip,omitempty"`                      // IP 地址（已脱敏）
+	UserAgent             string    `json:"user_agent,omitempty"`              // User-Agent（已截断）
+	SensitiveFieldsMasked []string  `json:"sensitive_fields_masked,omitempty"` // 已脱敏字段列表
+	CreatedAt             time.Time `json:"created_at"`                        // 创建时间
+	ContractGaps          []string  `json:"contract_gaps,omitempty"`           // 契约缺口标记
 }
 
+// auditEventExportRequest 审计事件导出请求体。
 type auditEventExportRequest struct {
-	Action       string `json:"action"`
-	ResourceType string `json:"resource_type"`
-	ActorID      uint   `json:"actor_id"`
-	KBID         uint64 `json:"kb_id"`
-	RequestID    string `json:"request_id"`
-	DocumentID   uint64 `json:"document_id"`
-	StartTime    string `json:"start_time"`
-	EndTime      string `json:"end_time"`
-	Reason       string `json:"reason"`
+	Action       string `json:"action"`        // 操作类型过滤
+	ResourceType string `json:"resource_type"` // 资源类型过滤
+	ActorID      uint   `json:"actor_id"`      // 操作者 ID 过滤
+	KBID         uint64 `json:"kb_id"`         // 知识库 ID 过滤
+	RequestID    string `json:"request_id"`    // 请求 ID 过滤
+	DocumentID   uint64 `json:"document_id"`   // 文档 ID 过滤
+	StartTime    string `json:"start_time"`    // 起始时间（RFC3339）
+	EndTime      string `json:"end_time"`      // 结束时间（RFC3339）
+	Reason       string `json:"reason"`        // 导出原因（必填）
 }
 
+// auditEventExportResponse 审计事件导出响应体。
 type auditEventExportResponse struct {
-	ExportedAt   time.Time             `json:"exported_at"`
-	ExportReason string                `json:"export_reason"`
-	Items        []*auditEventResponse `json:"items"`
-	ContractGaps []string              `json:"contract_gaps,omitempty"`
+	ExportedAt   time.Time             `json:"exported_at"`           // 导出时间
+	ExportReason string                `json:"export_reason"`         // 导出原因
+	Items        []*auditEventResponse `json:"items"`                 // 导出的审计事件列表
+	ContractGaps []string              `json:"contract_gaps,omitempty"` // 契约缺口标记
 }
 
+// ListAuditEvents 处理分页列出审计事件的请求。
+// 请求：需管理员权限，支持 action/resource_type/actor_id/kb_id/request_id/document_id/
+// start_time/end_time 过滤，page、page_size 经 getPagination 规范化。
+// 调用 model.KBAuditEventDao.ListWithFilter 查询，返回 auditEventListResponse。
 func ListAuditEvents(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -92,6 +101,9 @@ func ListAuditEvents(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetAuditEventDetail 处理查询单条审计事件详情的请求。
+// 请求：需管理员权限，路径参数 event_id；调用 model.KBAuditEventDao.GetByID，
+// 事件不存在返回 404，成功返回脱敏后的 auditEventResponse。
 func GetAuditEventDetail(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -119,6 +131,10 @@ func GetAuditEventDetail(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, respItems[0])
 }
 
+// ExportAuditEvents 处理导出审计事件的请求。
+// 请求：需管理员权限，POST body 含过滤条件和必填 reason 字段；
+// 调用 model.KBAuditEventDao.ListWithFilter 查询（上限 500 条），记录导出审计事件，
+// 返回 auditEventExportResponse。
 func ExportAuditEvents(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

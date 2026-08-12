@@ -197,6 +197,7 @@ services:
 
   # Cross-Encoder 重排序服务（Python gRPC）
   cross-encoder:
+    profiles: ["rerank"]
     build:
       context: ./backend/services/cross-encoder
       dockerfile: Dockerfile
@@ -221,12 +222,16 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_BASE_URL: /api
+        NEXT_PUBLIC_RAG_PUBLIC_BASE_URL: ${RAG_PUBLIC_BASE_URL:-http://localhost:8899}
+        NEXT_PUBLIC_MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:8898/mcp}
         API_PROXY_TARGET: http://rag-server:8899
     restart: unless-stopped
     ports:
       - "3003:3001"    # 用户浏览器访问入口，必须保留
     environment:
       NEXT_PUBLIC_API_BASE_URL: /api
+      NEXT_PUBLIC_RAG_PUBLIC_BASE_URL: ${RAG_PUBLIC_BASE_URL:-http://localhost:8899}
+      NEXT_PUBLIC_MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:8898/mcp}
       API_PROXY_TARGET: http://rag-server:8899
     depends_on:
       rag-server:

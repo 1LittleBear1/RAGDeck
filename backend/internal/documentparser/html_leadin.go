@@ -18,6 +18,8 @@ type htmlLeadInBlock struct {
 	Strong bool
 }
 
+// RestoreHTMLLeadInBeforeFirstHeading 在首个标题前恢复 HTML 文档的 lead-in 段落，
+// 仅对 html/htm 类型生效，将解析服务可能丢失的前置文本补回 Markdown 开头。
 func RestoreHTMLLeadInBeforeFirstHeading(fileType string, sourceHTML []byte, markdown string) string {
 	fileType = NormalizeFileType(fileType)
 	if fileType != "html" && fileType != "htm" {

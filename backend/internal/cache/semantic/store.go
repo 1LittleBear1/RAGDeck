@@ -1,3 +1,12 @@
+// Package semantic 提供基于语义相似度的缓存能力。
+//
+// 主要能力：
+//   - 语义缓存存储：将检索结果按 scope（租户+知识库+策略版本+查询类型）隔离缓存
+//   - 候选查询：从缓存中召回最近的候选条目，供上层做相似度匹配
+//   - 热点续期：命中缓存时刷新 TTL 和命中计数
+//   - 按知识库清理：知识库变更时反向索引清理关联缓存
+//
+// 典型使用场景：RAG 检索前先查语义缓存，命中则跳过向量检索。
 package semantic
 
 import (
@@ -11,6 +20,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// RedisCommander 定义 Store 所需的 Redis 操作接口，便于测试时注入 mock。
 type RedisCommander interface {
 	Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd
 	Get(ctx context.Context, key string) *redis.StringCmd
@@ -27,11 +37,14 @@ type RedisCommander interface {
 	SRem(ctx context.Context, key string, members ...interface{}) *redis.IntCmd
 }
 
+// Store 语义缓存的 Redis 存储层，封装 scope 索引、entry 读写和容量控制。
 type Store struct {
 	client RedisCommander
 	now    func() time.Time
 }
 
+// NewStore 创建语义缓存存储实例。
+// client 为 Redis 客户端，内部使用 UTC 时间。
 func NewStore(client RedisCommander) *Store {
 	return &Store{
 		client: client,
@@ -41,6 +54,9 @@ func NewStore(client RedisCommander) *Store {
 	}
 }
 
+// Put 写入一条语义缓存条目。
+// scope 决定缓存隔离边界，entry 为缓存内容，ttl 为过期时间，maxEntries 为该 scope 下最大条目数。
+// 超过上限时自动淘汰更旧的 entry。入参均需通过各自的 Validate 校验。
 func (s *Store) Put(ctx context.Context, scope Scope, entry *Entry, ttl time.Duration, maxEntries int) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("semantic cache store is not initialized")
@@ -156,6 +172,8 @@ func (s *Store) Put(ctx context.Context, scope Scope, entry *Entry, ttl time.Dur
 	return nil
 }
 
+// GetCandidates 从指定 scope 召回最近的候选缓存条目。
+// maxCandidates 为最大召回数量，返回结果按创建时间倒序排列。
 func (s *Store) GetCandidates(ctx context.Context, scope Scope, maxCandidates int) (*LookupResult, error) {
 	if s == nil || s.client == nil {
 		return nil, fmt.Errorf("semantic cache store is not initialized")
@@ -209,6 +227,8 @@ func (s *Store) GetCandidates(ctx context.Context, scope Scope, maxCandidates in
 	}, nil
 }
 
+// Touch 刷新缓存条目的 TTL 和命中计数（热点续期）。
+// 只更新 entry 本身，不改变 scope 内的排序。
 func (s *Store) Touch(ctx context.Context, entry *Entry, ttl time.Duration) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("semantic cache store is not initialized")
@@ -236,6 +256,7 @@ func (s *Store) Touch(ctx context.Context, entry *Entry, ttl time.Duration) erro
 	return s.client.Set(ctx, entryKey, payload, ttl).Err()
 }
 
+// DeleteScope 删除指定 scope 下的所有缓存条目及其索引。
 func (s *Store) DeleteScope(ctx context.Context, scope Scope) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("semantic cache store is not initialized")
@@ -269,6 +290,8 @@ func (s *Store) DeleteScope(ctx context.Context, scope Scope) error {
 	return s.removeScopeKeyFromKBIndexes(ctx, normalizedScope.TenantID, normalizedScope.KBIDs, scopeKey)
 }
 
+// DeleteByKnowledgeBase 按知识库维度清理所有关联的语义缓存。
+// 通过反向索引（kb_scope_index）找到所有关联的 scope，逐个删除 entry 和索引。
 func (s *Store) DeleteByKnowledgeBase(ctx context.Context, tenantID uint64, kbID uint64) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("semantic cache store is not initialized")

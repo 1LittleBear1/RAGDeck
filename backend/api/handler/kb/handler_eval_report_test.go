@@ -104,23 +104,6 @@ func TestEvalReportEndpoints(t *testing.T) {
 	setupEvalDatasetTestDB(t)
 	dataset := seedReadyEvalDataset(t)
 
-	if err := model.KBRetrieveLogDao.Create(&model.KBRetrieveLog{
-		RequestID:    domain.BuildEvalRequestID("baseline-report", "ready-case"),
-		UserID:       7,
-		Query:        "golang interface nil",
-		ResultStatus: model.RetrieveResultStatusSuccess,
-	}); err != nil {
-		t.Fatalf("failed to seed baseline retrieve log: %v", err)
-	}
-	if err := model.KBRetrieveLogDao.Create(&model.KBRetrieveLog{
-		RequestID:    domain.BuildEvalRequestID("candidate-report", "ready-case"),
-		UserID:       7,
-		Query:        "golang interface nil",
-		ResultStatus: model.RetrieveResultStatusSuccess,
-	}); err != nil {
-		t.Fatalf("failed to seed candidate retrieve log: %v", err)
-	}
-
 	oldExecutor := evalRunExecutor
 	evalRunExecutor = &detailedEvalRunExecutor{}
 	defer func() { evalRunExecutor = oldExecutor }()
@@ -146,6 +129,16 @@ func TestEvalReportEndpoints(t *testing.T) {
 		} `json:"data"`
 	}
 	decodeJSONResponse(t, resp.Body(), &createPayload)
+	for _, profile := range []string{"baseline-report", "candidate-report"} {
+		if err := model.KBRetrieveLogDao.Create(&model.KBRetrieveLog{
+			RequestID:    domain.BuildEvalRequestID(createPayload.Data.RunID, profile, "ready-case"),
+			UserID:       7,
+			Query:        "golang interface nil",
+			ResultStatus: model.RetrieveResultStatusSuccess,
+		}); err != nil {
+			t.Fatalf("failed to seed %s retrieve log: %v", profile, err)
+		}
+	}
 	run := waitForEvalRunStatus(t, h, createPayload.Data.RunID, 5*time.Second)
 	t.Cleanup(func() {
 		if run.ReportPath != "" {
@@ -158,12 +151,15 @@ func TestEvalReportEndpoints(t *testing.T) {
 		t.Fatalf("expected report 200, got %d", reportResp.StatusCode())
 	}
 	var reportPayload struct {
-		Code int          `json:"code"`
+		Code int           `json:"code"`
 		Data domain.Report `json:"data"`
 	}
 	decodeJSONResponse(t, reportResp.Body(), &reportPayload)
 	if reportPayload.Code != 200 || reportPayload.Data.Baseline != "baseline-report" || reportPayload.Data.Candidate != "candidate-report" {
 		t.Fatalf("unexpected report payload: %+v", reportPayload)
+	}
+	if reportPayload.Data.RunID != createPayload.Data.RunID {
+		t.Fatalf("expected report run_id %q, got %q", createPayload.Data.RunID, reportPayload.Data.RunID)
 	}
 
 	casesResp := ut.PerformRequest(h.Engine, http.MethodGet, "/api/admin/kb/eval/runs/"+createPayload.Data.RunID+"/cases?failure_reason=recall_miss", nil).Result()
@@ -204,12 +200,15 @@ func TestEvalReportEndpoints(t *testing.T) {
 	if exportedReport.Baseline != "baseline-report" {
 		t.Fatalf("unexpected exported report baseline: %+v", exportedReport)
 	}
+	if exportedReport.RunID != createPayload.Data.RunID {
+		t.Fatalf("unexpected exported report run_id: %+v", exportedReport)
+	}
 
 	exportMarkdownResp := ut.PerformRequest(h.Engine, http.MethodGet, "/api/admin/kb/eval/runs/"+createPayload.Data.RunID+"/report/export?format=markdown", nil).Result()
 	if exportMarkdownResp.StatusCode() != http.StatusOK {
 		t.Fatalf("expected export markdown 200, got %d", exportMarkdownResp.StatusCode())
 	}
-	if !strings.Contains(string(exportMarkdownResp.Body()), "Baseline") {
+	if !strings.Contains(string(exportMarkdownResp.Body()), "Run ID: `"+createPayload.Data.RunID+"`") {
 		t.Fatalf("expected markdown export content, got %s", string(exportMarkdownResp.Body()))
 	}
 }

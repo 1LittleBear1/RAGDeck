@@ -23,6 +23,8 @@ var evalReportService = application.NewEvalReportService(
 	infrastructure.NewRetrieveLogFinder(),
 )
 
+// GetEvalReport 处理查询评测报告的请求。
+// 请求：需管理员权限，路径参数 run_id；调用 evalReportService.GetReport 获取报告，返回报告详情。
 func GetEvalReport(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -38,6 +40,9 @@ func GetEvalReport(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, report)
 }
 
+// ListEvalFailureCases 处理分页列出评测失败用例的请求。
+// 请求：需管理员权限，路径参数 run_id，支持 failure_reason/query_type/tag 过滤；
+// 调用 evalReportService.ListFailureCases 查询，返回失败用例列表。
 func ListEvalFailureCases(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -61,6 +66,9 @@ func ListEvalFailureCases(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, interfaces.ConvertFailureCaseList(result))
 }
 
+// ExportEvalReport 处理导出评测报告的请求。
+// 请求：需管理员权限，路径参数 run_id，查询参数 format（json/markdown，默认 json）；
+// 以文件下载形式返回报告内容。
 func ExportEvalReport(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

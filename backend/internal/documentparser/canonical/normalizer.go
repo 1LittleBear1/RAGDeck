@@ -12,6 +12,7 @@ import (
 	"interview-agents/internal/documentparser"
 )
 
+// Version 规范化归一化器版本号，用于标记规范化输出的版本。
 const Version = "canonical-normalizer-v1"
 
 var (
@@ -23,9 +24,8 @@ var (
 	blankLines                 = regexp.MustCompile(`\n{3,}`)
 )
 
-// Normalize converts parser output into deterministic canonical Markdown used
-// by chunking and retrieval. It preserves the parser output in
-// ContentMarkdownRaw so sidecars remain auditable.
+// Normalize 将解析输出转换为确定性的规范化 Markdown，供切分与检索使用。
+// 原始解析输出保留在 ContentMarkdownRaw 中，确保 sidecar 可审计。
 func Normalize(doc *documentparser.NormalizedDocument) (*documentparser.NormalizedDocument, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("normalized document is nil")

@@ -43,7 +43,11 @@ export default function LoginPage() {
   };
 
   return (
-    <AuthShell title="登录平台" description="使用账号进入智能知识库管理平台。">
+    <AuthShell
+      backgroundImageUrl="/theme/login-anime.webp"
+      title="登录 RAGDeck"
+      description="进入你的知识资产工作台与 RetrievalOps 控制台。"
+    >
       <Space direction="vertical" size={20} className="w-full">
         {noticeMessage ? <Alert type="success" showIcon message={noticeMessage} /> : null}
         {error ? <Alert type="error" showIcon message={error} /> : null}
@@ -69,15 +73,15 @@ export default function LoginPage() {
           </Form.Item>
 
           <Button block type="primary" htmlType="submit" size="large" loading={submitting}>
-            登录
+            登录并进入工作台
           </Button>
         </Form>
 
         <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
           <Paragraph className="mb-1 text-sm text-slate-700">
-            登录后我们会通过 JWT 读取当前用户、当前组织和角色信息，不会在页面里输出 token。
+            登录后可创建知识库、提交资料入库、进行带引用的知识问答，并配置 Agent 接入。
           </Paragraph>
-          <Text type="secondary">如果你还没有账号，请先完成注册。</Text>
+          <Text type="secondary">高级检索调试、评测与治理能力仍可在专业模式中使用。</Text>
         </div>
 
         <Text type="secondary">

@@ -19,6 +19,7 @@ import {
   Progress,
   Select,
   Space,
+	Switch,
   Table,
   Tag,
   Typography,
@@ -28,10 +29,12 @@ import type { ColumnsType } from 'antd/es/table';
 import { KB_ADMIN_API } from '@/config/api';
 import apiClient from '@/services/api/client';
 import type {
+	CreateEvalRunPayload,
   EvalDataset,
   EvalGateThresholds,
   EvalRun,
   EvalRunStatus,
+	EvalRunPreset,
   EvalStrategyProfile,
   ListResponse,
 } from '@/types/kb';
@@ -53,9 +56,42 @@ type CreateRunFormValues = {
   dataset_id: number;
   baseline_profile: string;
   candidate_profile: string;
+	preset: EvalRunPreset;
+	advanced: boolean;
   profiles_json: string;
   gate_thresholds_json?: string;
 };
+
+const presetOptions: Array<{ label: string; value: EvalRunPreset }> = [
+	{ label: '均衡评测', value: 'balanced' },
+	{ label: '质量优先', value: 'quality_first' },
+	{ label: '延迟优先', value: 'latency_first' },
+];
+
+export function buildCreateRunPayload(values: CreateRunFormValues): CreateEvalRunPayload {
+	const payload: CreateEvalRunPayload = {
+		dataset_id: values.dataset_id,
+		baseline_profile: values.baseline_profile.trim(),
+		candidate_profile: values.candidate_profile.trim(),
+		preset: values.preset,
+	};
+	if (values.advanced) {
+		payload.profiles = parseProfiles(values.profiles_json, payload.baseline_profile, payload.candidate_profile);
+		payload.gate_thresholds = parseGateThresholds(values.gate_thresholds_json);
+	} else {
+		payload.profiles = createDefaultProfiles(payload.baseline_profile, payload.candidate_profile);
+		payload.gate_thresholds = presetGateThresholds(values.preset);
+	}
+	return payload;
+}
+
+function presetGateThresholds(preset: EvalRunPreset): EvalGateThresholds {
+	switch (preset) {
+		case 'quality_first': return { min_recall_delta: 0.03, min_ndcg_delta: 0.02, max_p95_latency_regression_ratio: 0.35 };
+		case 'latency_first': return { min_recall_delta: -0.01, max_p95_latency_regression_ratio: 0.05 };
+		default: return { min_recall_delta: 0, max_p95_latency_regression_ratio: 0.2 };
+	}
+}
 
 type RunFilters = {
   dataset_id?: number;
@@ -447,22 +483,11 @@ export function EvaluationRunsPage() {
   const handleCreateRun = async () => {
     try {
       const values = await createForm.validateFields();
-      const profiles = parseProfiles(
-        values.profiles_json,
-        values.baseline_profile,
-        values.candidate_profile
-      );
-      const gateThresholds = parseGateThresholds(values.gate_thresholds_json);
+	  const payload = buildCreateRunPayload(values);
 
       setCreateSubmitting(true);
 
-      const created = (await apiClient.post(KB_ADMIN_API.CREATE_EVAL_RUN, {
-        dataset_id: values.dataset_id,
-        baseline_profile: values.baseline_profile,
-        candidate_profile: values.candidate_profile,
-        profiles,
-        ...(gateThresholds ? { gate_thresholds: gateThresholds } : {}),
-      })) as EvalRun;
+	  const created = (await apiClient.post(KB_ADMIN_API.CREATE_EVAL_RUN, payload)) as EvalRun;
 
       setCreateOpen(false);
       createForm.resetFields();
@@ -626,7 +651,7 @@ export function EvaluationRunsPage() {
         title="新建评测运行"
         open={createOpen}
         width={780}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={createSubmitting}
         onCancel={() => {
           setCreateOpen(false);
@@ -650,6 +675,8 @@ export function EvaluationRunsPage() {
               dataset_id: filters.dataset_id ?? datasets[0]?.id,
               baseline_profile: 'dense_only',
               candidate_profile: 'hybrid',
+			  preset: 'balanced',
+			  advanced: false,
               profiles_json: JSON.stringify(createDefaultProfiles('dense_only', 'hybrid'), null, 2),
               gate_thresholds_json: JSON.stringify(
                 {
@@ -661,7 +688,10 @@ export function EvaluationRunsPage() {
               ),
             }}
           >
-            <Form.Item
+			<Form.Item label="评测预设" name="preset" rules={[{ required: true }]}>
+			  <Select options={presetOptions} />
+			</Form.Item>
+			<Form.Item
               label="评测集"
               name="dataset_id"
               rules={[{ required: true, message: '请选择评测集' }]}
@@ -676,7 +706,7 @@ export function EvaluationRunsPage() {
                   value: dataset.id,
                 }))}
               />
-            </Form.Item>
+			</Form.Item>
 
             <div className="grid gap-4 md:grid-cols-2">
               <Form.Item
@@ -685,7 +715,7 @@ export function EvaluationRunsPage() {
                 rules={[{ required: true, message: '请输入基线策略 profile' }]}
               >
                 <Input placeholder="例如 dense_only" />
-              </Form.Item>
+			</Form.Item>
               <Form.Item
                 label="候选策略 Profile"
                 name="candidate_profile"
@@ -693,15 +723,22 @@ export function EvaluationRunsPage() {
               >
                 <Input placeholder="例如 hybrid_rewrite_dynamic_topk" />
               </Form.Item>
-            </div>
+			</div>
+			<Form.Item name="advanced" valuePropName="checked">
+			  <Switch checkedChildren="高级配置" unCheckedChildren="使用预设" />
+			</Form.Item>
 
-            <Form.Item
+			<Form.Item noStyle shouldUpdate={(before, after) => before.advanced !== after.advanced}>
+			  {({ getFieldValue }) => getFieldValue('advanced') ? <>
+			<Form.Item
               label="策略 Profiles JSON"
               name="profiles_json"
               rules={[{ required: true, message: '请输入策略 profiles JSON' }]}
             >
               <TextArea rows={12} placeholder='例如: [{"name":"dense_only","baseline":true,"mode":"dense"}]' />
-            </Form.Item>
+			</Form.Item>
+			</> : null}
+			</Form.Item>
 
             <Form.Item label="门禁阈值 JSON" name="gate_thresholds_json">
               <TextArea

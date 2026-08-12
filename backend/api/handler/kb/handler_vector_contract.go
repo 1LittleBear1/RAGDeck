@@ -19,74 +19,85 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
+// vectorCollectionListItemResponse 向量 collection 列表条目。
 type vectorCollectionListItemResponse struct {
-	CollectionName     string     `json:"collection_name"`
-	KBID               *uint64    `json:"kb_id,omitempty"`
-	Active             bool       `json:"active"`
-	Status             string     `json:"status"`
-	HealthStatus       string     `json:"health_status"`
-	EntityCount        *int64     `json:"entity_count,omitempty"`
-	CapacityBytes      *int64     `json:"capacity_bytes,omitempty"`
-	IndexStatus        string     `json:"index_status"`
-	IndexVersion       string     `json:"index_version"`
-	SchemaVersion      string     `json:"schema_version,omitempty"`
-	LastRebuildAt      *time.Time `json:"last_rebuild_at,omitempty"`
-	LastSwitchAt       *time.Time `json:"last_switch_at,omitempty"`
-	RollbackCollection string     `json:"rollback_collection,omitempty"`
-	ContractGaps       []string   `json:"contract_gaps,omitempty"`
+	CollectionName     string     `json:"collection_name"`               // collection 名称
+	KBID               *uint64    `json:"kb_id,omitempty"`               // 关联知识库 ID
+	Active             bool       `json:"active"`                        // 是否为活跃 collection
+	Status             string     `json:"status"`                        // 构建状态
+	HealthStatus       string     `json:"health_status"`                 // 健康状态
+	EntityCount        *int64     `json:"entity_count,omitempty"`        // 实体数量
+	CapacityBytes      *int64     `json:"capacity_bytes,omitempty"`      // 存储容量（字节）
+	IndexStatus        string     `json:"index_status"`                  // 索引状态
+	IndexVersion       string     `json:"index_version"`                 // 索引版本
+	SchemaVersion      string     `json:"schema_version,omitempty"`      // Schema 版本
+	LastRebuildAt      *time.Time `json:"last_rebuild_at,omitempty"`     // 最后重建时间
+	LastSwitchAt       *time.Time `json:"last_switch_at,omitempty"`      // 最后切换时间
+	RollbackCollection string     `json:"rollback_collection,omitempty"` // 回滚 collection 名称
+	ContractGaps       []string   `json:"contract_gaps,omitempty"`       // 契约缺口标记
 }
 
+// vectorCollectionListResponse 向量 collection 列表响应体。
 type vectorCollectionListResponse struct {
-	Items []vectorCollectionListItemResponse `json:"items"`
+	Items []vectorCollectionListItemResponse `json:"items"` // collection 列表
 }
 
+// vectorCollectionHealthResponse 向量 collection 健康检查响应体。
 type vectorCollectionHealthResponse struct {
-	CollectionName      string    `json:"collection_name"`
-	IndexVersion        string    `json:"index_version"`
-	LoadState           string    `json:"load_state"`
-	IndexBuildProgress  int       `json:"index_build_progress"`
-	QueryLatencyP95Ms   *int64    `json:"query_latency_p95_ms,omitempty"`
-	InsertLatencyP95Ms  *int64    `json:"insert_latency_p95_ms,omitempty"`
-	SegmentCount        *int      `json:"segment_count,omitempty"`
-	SealedSegmentCount  *int      `json:"sealed_segment_count,omitempty"`
-	GrowingSegmentCount *int      `json:"growing_segment_count,omitempty"`
-	LastError           string    `json:"last_error,omitempty"`
-	CollectionExists    bool      `json:"collection_exists"`
-	DimensionMatch      bool      `json:"dimension_match"`
-	MetricTypeMatch     bool      `json:"metric_type_match"`
-	QuerySmokeHealthy   bool      `json:"query_smoke_healthy"`
-	CheckedAt           time.Time `json:"checked_at"`
-	ContractGaps        []string  `json:"contract_gaps,omitempty"`
+	CollectionName      string    `json:"collection_name"`          // collection 名称
+	IndexVersion        string    `json:"index_version"`            // 索引版本
+	LoadState           string    `json:"load_state"`               // 加载状态
+	IndexBuildProgress  int       `json:"index_build_progress"`     // 索引构建进度（0~100）
+	QueryLatencyP95Ms   *int64    `json:"query_latency_p95_ms,omitempty"`  // 查询 P95 延迟
+	InsertLatencyP95Ms  *int64    `json:"insert_latency_p95_ms,omitempty"` // 写入 P95 延迟
+	SegmentCount        *int      `json:"segment_count,omitempty"`        // Segment 总数
+	SealedSegmentCount  *int      `json:"sealed_segment_count,omitempty"` // Sealed Segment 数
+	GrowingSegmentCount *int      `json:"growing_segment_count,omitempty"` // Growing Segment 数
+	LastError           string    `json:"last_error,omitempty"`           // 最近错误信息
+	CollectionExists    bool      `json:"collection_exists"`              // collection 是否存在
+	DimensionMatch      bool      `json:"dimension_match"`                // 维度是否匹配
+	MetricTypeMatch     bool      `json:"metric_type_match"`              // 度量类型是否匹配
+	QuerySmokeHealthy   bool      `json:"query_smoke_healthy"`            // 冒烟查询是否正常
+	CheckedAt           time.Time `json:"checked_at"`                     // 检查时间
+	ContractGaps        []string  `json:"contract_gaps,omitempty"`        // 契约缺口标记
 }
 
+// vectorCollectionCapacityResponse 向量 collection 容量查询响应体。
 type vectorCollectionCapacityResponse struct {
-	CollectionName string   `json:"collection_name"`
-	CapacityBytes  *int64   `json:"capacity_bytes,omitempty"`
-	EntityCount    *int64   `json:"entity_count,omitempty"`
-	ContractGaps   []string `json:"contract_gaps,omitempty"`
+	CollectionName string   `json:"collection_name"`        // collection 名称
+	CapacityBytes  *int64   `json:"capacity_bytes,omitempty"` // 存储容量（字节）
+	EntityCount    *int64   `json:"entity_count,omitempty"`  // 实体数量
+	ContractGaps   []string `json:"contract_gaps,omitempty"` // 契约缺口标记
 }
 
+// rebuildVectorCollectionRequest 重建向量 collection 请求体。
 type rebuildVectorCollectionRequest struct {
-	TargetIndexVersion string `json:"target_index_version"`
-	Reason             string `json:"reason"`
-	DryRun             bool   `json:"dry_run"`
+	TargetIndexVersion string `json:"target_index_version"` // 目标索引版本（为空时自动生成）
+	Reason             string `json:"reason"`               // 重建原因（必填）
+	DryRun             bool   `json:"dry_run"`              // 是否为试运行
 }
 
+// switchVectorCollectionRequest 切换向量 collection 请求体。
 type switchVectorCollectionRequest struct {
-	Reason string `json:"reason"`
+	Reason string `json:"reason"` // 切换原因
 }
 
+// rollbackVectorCollectionRequest 回滚向量 collection 请求体。
 type rollbackVectorCollectionRequest struct {
-	Reason string `json:"reason"`
+	Reason string `json:"reason"` // 回滚原因
 }
 
+// vectorOperationListResponse 向量操作日志分页列表响应体。
 type vectorOperationListResponse struct {
-	Items    []*model.KBIndexOperationLog `json:"items"`
-	Total    int                          `json:"total"`
-	Page     int                          `json:"page"`
-	PageSize int                          `json:"page_size"`
+	Items    []*model.KBIndexOperationLog `json:"items"`     // 操作日志列表
+	Total    int                          `json:"total"`     // 总条数
+	Page     int                          `json:"page"`      // 当前页码
+	PageSize int                          `json:"page_size"` // 每页条数
 }
 
+// ListVectorCollections 处理列出向量 collection 列表的请求。
+// 请求：需管理员权限，支持 status/collection_name 过滤；
+// 调用 indexlifecycle.ListRegistry 和 ListOperations 聚合信息，返回 vectorCollectionListResponse。
 func ListVectorCollections(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -141,6 +152,9 @@ func ListVectorCollections(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, vectorCollectionListResponse{Items: items})
 }
 
+// GetVectorCollectionHealth 处理查询向量 collection 健康状态的请求。
+// 请求：需管理员权限，路径参数 name；调用 indexlifecycle.HealthCheck，
+// 返回 vectorCollectionHealthResponse。
 func GetVectorCollectionHealth(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -316,6 +330,9 @@ func SwitchVectorCollection(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, govinterfaces.ToIndexSwitchResultDTO(switchResult))
 }
 
+// RollbackVectorCollection 处理回滚向量 collection 活跃索引的请求。
+// 请求：需管理员权限，路径参数 name；调用 IndexSwitchGovernanceService.RollbackActive 回滚，
+// 记录审计日志，返回回滚结果 DTO。
 func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -359,6 +376,9 @@ func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, govinterfaces.ToIndexSwitchResultDTO(rollbackResult))
 }
 
+// ListVectorOperations 处理分页列出向量操作日志的请求。
+// 请求：需管理员权限，支持 collection_name 过滤和分页；从 indexlifecycle.ListOperations 获取后过滤分页，
+// 返回 vectorOperationListResponse。
 func ListVectorOperations(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

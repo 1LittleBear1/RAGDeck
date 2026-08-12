@@ -14,18 +14,20 @@ import (
 )
 
 const (
-	parentChildMetadataVersion = "phase3-parent-child-v1"
-	parentStrategyHeading      = "heading_section"
-	parentStrategyHeadingWin   = "heading_section_window"
-	parentStrategyParagraph    = "paragraph_window"
-	defaultSectionTitle        = "Document"
+	parentChildMetadataVersion = "phase3-parent-child-v1"  // 父子元数据版本
+	parentStrategyHeading      = "heading_section"          // 父策略：标题章节
+	parentStrategyHeadingWin   = "heading_section_window"   // 父策略：标题章节窗口
+	parentStrategyParagraph    = "paragraph_window"         // 父策略：段落窗口
+	defaultSectionTitle        = "Document"                 // 默认章节标题
 )
 
+// textSpan 文本区间，表示在文档内容中的起止偏移量。
 type textSpan struct {
 	Start int
 	End   int
 }
 
+// headingSection Markdown 标题章节，包含层级、标题、层级路径和起止偏移量。
 type headingSection struct {
 	Level         int
 	Title         string
@@ -34,6 +36,7 @@ type headingSection struct {
 	End           int
 }
 
+// parentBlock 父文档块，包含 ID、章节标题、层级路径、起止偏移量、策略和 Token 数。
 type parentBlock struct {
 	ID            string
 	SectionTitle  string
@@ -45,6 +48,8 @@ type parentBlock struct {
 	Truncated     bool
 }
 
+// annotateSplitChunks 为切分后的文档块标注父子关系元数据。
+// 定位每个块在原文中的偏移量，构建父文档块，设置 chunk_id、parent_id、section_title 等字段。
 func (s *DocumentSplitterService) annotateSplitChunks(original *schema.Document, chunks []*schema.Document, defaultSplitStrategy string) []*schema.Document {
 	if len(chunks) == 0 {
 		return chunks

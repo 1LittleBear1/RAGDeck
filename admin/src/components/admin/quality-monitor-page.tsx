@@ -8,8 +8,22 @@ import { Alert, Button, Card, Empty, List, Space, Statistic, Tag, Typography } f
 import { KB_ADMIN_API } from '@/config/api';
 import apiClient from '@/services/api/client';
 import type { EvalReport, EvalRun, ListResponse } from '@/types/kb';
+import { ForbiddenState } from './forbidden-state';
 
 const { Title, Paragraph, Text } = Typography;
+
+type QualityFeedback = {
+  id: number;
+  source_type: string;
+  run_id?: string;
+  case_id?: string;
+  trace_request_id?: string;
+  category?: string;
+  severity?: string;
+  title: string;
+  status: string;
+  created_at: string;
+};
 
 function normalizeError(error: unknown, fallback: string): string {
   if (
@@ -42,35 +56,94 @@ function metricColor(value: number) {
   return undefined;
 }
 
+function OnlineSignalsCard({ items }: { items: QualityFeedback[] }) {
+  return (
+    <Card title="线上信号与问题入口">
+      {items.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前租户暂无真实线上反馈" />
+      ) : (
+        <List
+          dataSource={items.slice(0, 8)}
+          renderItem={(item) => (
+            <List.Item>
+              <Space direction="vertical" size={4} className="w-full">
+                <Space wrap>
+                  <Text strong>{item.title}</Text>
+                  <Tag>{item.severity || '未分级'}</Tag>
+                  <Tag>{item.status}</Tag>
+                </Space>
+                <Text type="secondary">
+                  {item.category || item.source_type} · {formatTime(item.created_at)}
+                </Text>
+                <Space wrap>
+                  {item.run_id ? (
+                    <Link href={`/evaluation/reports/${item.run_id}`}>Run</Link>
+                  ) : null}
+                  {item.run_id && item.case_id ? (
+                    <Link
+                      href={`/evaluation/reports/${item.run_id}?case_id=${encodeURIComponent(item.case_id)}`}
+                    >
+                      Case {item.case_id}
+                    </Link>
+                  ) : null}
+                  {item.trace_request_id ? (
+                    <Link
+                      href={`/retrieval-lab/debug?request_id=${encodeURIComponent(item.trace_request_id)}`}
+                    >
+                      Trace
+                    </Link>
+                  ) : null}
+                </Space>
+              </Space>
+            </List.Item>
+          )}
+        />
+      )}
+    </Card>
+  );
+}
+
 export function QualityMonitorPage() {
-  const [latestRun, setLatestRun] = useState<EvalRun | null>(null);
-  const [latestReport, setLatestReport] = useState<EvalReport | null>(null);
+  const [trend, setTrend] = useState<Array<{ run: EvalRun; report: EvalReport }>>([]);
+  const [feedback, setFeedback] = useState<QualityFeedback[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [forbidden, setForbidden] = useState(false);
 
   const loadLatestReport = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
+      setForbidden(false);
 
-      const runsResponse = (await apiClient.get(KB_ADMIN_API.LIST_EVAL_RUNS, {
-        params: { status: 'succeeded', page: 1, page_size: 1 },
-      })) as ListResponse<EvalRun>;
+      const [runsResponse, feedbackResponse] = await Promise.all([
+        apiClient.get(KB_ADMIN_API.LIST_EVAL_RUNS, {
+          params: { status: 'succeeded', page: 1, page_size: 6 },
+        }) as Promise<ListResponse<EvalRun>>,
+        apiClient.get(KB_ADMIN_API.LIST_QUALITY_FEEDBACK) as Promise<{ items?: QualityFeedback[] }>,
+      ]);
 
-      const run = runsResponse.items?.[0];
-      if (!run) {
-        setLatestRun(null);
-        setLatestReport(null);
-        return;
-      }
-
-      const reportResponse = (await apiClient.get(KB_ADMIN_API.GET_EVAL_REPORT(run.run_id))) as EvalReport;
-      setLatestRun(run);
-      setLatestReport(reportResponse);
+      const runs = runsResponse.items ?? [];
+      const reports = await Promise.all(
+        runs.map(async (run) => ({
+          run,
+          report: (await apiClient.get(KB_ADMIN_API.GET_EVAL_REPORT(run.run_id))) as EvalReport,
+        }))
+      );
+      setTrend(reports);
+      setFeedback(feedbackResponse.items ?? []);
     } catch (loadError) {
-      setLatestRun(null);
-      setLatestReport(null);
-      setError(normalizeError(loadError, '加载质量监控摘要失败'));
+      setTrend([]);
+      setFeedback([]);
+      const status =
+        typeof loadError === 'object' && loadError && 'status' in loadError
+          ? Number(loadError.status)
+          : 0;
+      if (status === 403) {
+        setForbidden(true);
+      } else {
+        setError(normalizeError(loadError, '加载质量监控摘要失败'));
+      }
     } finally {
       setLoading(false);
     }
@@ -80,11 +153,22 @@ export function QualityMonitorPage() {
     void loadLatestReport();
   }, [loadLatestReport]);
 
+  const latestRun = trend[0]?.run ?? null;
+  const latestReport = trend[0]?.report ?? null;
   const quickChecks = useMemo(() => latestReport?.gate.checks.slice(0, 4) ?? [], [latestReport]);
   const quickContribution = useMemo(
     () => latestReport?.contribution.slice(0, 3) ?? [],
     [latestReport]
   );
+
+  if (forbidden) {
+    return (
+      <ForbiddenState
+        title="无权访问质量工作台"
+        description="当前账号无权读取评测趋势和租户质量反馈。"
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -94,7 +178,7 @@ export function QualityMonitorPage() {
             质量监控
           </Title>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            展示最近一次成功评测的核心质量摘要。更完整的运行管理和失败样本分析继续在 Evaluation 模块中完成。
+            汇总真实离线评测趋势、线上反馈信号与问题下钻入口，不使用模拟指标。
           </Paragraph>
         </div>
         <Button icon={<ReloadOutlined />} onClick={() => void loadLatestReport()}>
@@ -107,21 +191,24 @@ export function QualityMonitorPage() {
       {loading ? (
         <Card loading />
       ) : !latestRun || !latestReport ? (
-        <Card>
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="还没有成功完成的评测运行，暂时无法生成质量摘要。"
-          >
-            <Space wrap>
-              <Link href="/evaluation/runs">
-                <Button type="primary">去创建评测运行</Button>
-              </Link>
-              <Link href="/evaluation/datasets">
-                <Button>先准备评测集</Button>
-              </Link>
-            </Space>
-          </Empty>
-        </Card>
+        <div className="grid gap-4 xl:grid-cols-2">
+          <Card>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="还没有成功完成的评测运行，暂时无法生成离线趋势。"
+            >
+              <Space wrap>
+                <Link href="/evaluation/runs">
+                  <Button type="primary">去创建评测运行</Button>
+                </Link>
+                <Link href="/evaluation/datasets">
+                  <Button>先准备评测集</Button>
+                </Link>
+              </Space>
+            </Empty>
+          </Card>
+          <OnlineSignalsCard items={feedback} />
+        </div>
       ) : (
         <>
           <Card
@@ -193,7 +280,7 @@ export function QualityMonitorPage() {
             </Card>
             <Card>
               <Statistic
-                title="引用准确率变化"
+                title="Citation Target 召回率变化"
                 value={latestReport.comparison.citation_accuracy_delta}
                 precision={4}
                 valueStyle={{ color: metricColor(latestReport.comparison.citation_accuracy_delta) }}
@@ -213,7 +300,9 @@ export function QualityMonitorPage() {
                 title="P95 延迟变化比例"
                 value={latestReport.comparison.p95_latency_delta_ratio}
                 precision={4}
-                valueStyle={{ color: metricColor(-latestReport.comparison.p95_latency_delta_ratio) }}
+                valueStyle={{
+                  color: metricColor(-latestReport.comparison.p95_latency_delta_ratio),
+                }}
               />
             </Card>
             <Card>
@@ -225,6 +314,36 @@ export function QualityMonitorPage() {
           </div>
 
           <div className="grid gap-4 xl:grid-cols-2">
+            <Card title="离线趋势">
+              <List
+                locale={{ emptyText: '暂无可比较的历史评测' }}
+                dataSource={trend}
+                renderItem={({ run, report }) => (
+                  <List.Item
+                    actions={[
+                      <Link key="run" href={`/evaluation/reports/${run.run_id}`}>
+                        查看 Run
+                      </Link>,
+                    ]}
+                  >
+                    <List.Item.Meta
+                      title={
+                        <Space wrap>
+                          <Text code>{run.run_id}</Text>
+                          <Tag color={report.gate.passed ? 'success' : 'error'}>
+                            {report.gate.passed ? '通过' : '未通过'}
+                          </Tag>
+                        </Space>
+                      }
+                      description={`Recall ${report.comparison.recall_delta.toFixed(4)} · MRR ${report.comparison.mrr_delta.toFixed(4)} · P95 ${report.comparison.p95_latency_delta_ms.toFixed(0)} ms`}
+                    />
+                  </List.Item>
+                )}
+              />
+            </Card>
+
+            <OnlineSignalsCard items={feedback} />
+
             <Card title="门禁摘要">
               {quickChecks.length === 0 ? (
                 <Empty
@@ -281,7 +400,7 @@ export function QualityMonitorPage() {
                           <Text>Recall {item.recall_delta.toFixed(4)}</Text>
                           <Text>MRR {item.mrr_delta.toFixed(4)}</Text>
                           <Text>nDCG {item.ndcg_delta.toFixed(4)}</Text>
-                          <Text>引用 {item.citation_accuracy_delta.toFixed(4)}</Text>
+                          <Text>Target 召回 {item.citation_accuracy_delta.toFixed(4)}</Text>
                           <Text>P95 {item.p95_latency_delta_ms.toFixed(0)} ms</Text>
                         </Space>
                       </Space>

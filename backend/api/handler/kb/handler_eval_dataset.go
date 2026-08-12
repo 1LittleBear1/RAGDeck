@@ -28,22 +28,24 @@ var evalDatasetService = application.NewEvalDatasetService(
 )
 
 type createEvalDatasetRequest struct {
-	Name        string `json:"name" vd:"len($)>0"`
-	Description string `json:"description"`
-	KBID        uint64 `json:"kb_id"`
+	Name                string `json:"name" vd:"len($)>0"`
+	Description         string `json:"description"`
+	CoverageDescription string `json:"coverage_description"`
+	Purpose             string `json:"purpose"`
+	KBID                uint64 `json:"kb_id"`
 }
 
 type createEvalCaseRequest struct {
-	CaseKey         string                      `json:"case_key" vd:"len($)>0"`
-	Query           string                      `json:"query" vd:"len($)>0"`
-	TopK            int                         `json:"top_k"`
-	RelevantIDs     []string                    `json:"relevant_ids"`
-	CitationTargets []domain.CitationTarget     `json:"citation_targets"`
-	QueryType       string                      `json:"query_type"`
-	Tags            []string                    `json:"tags"`
-	KBIDs           []uint64                    `json:"kb_ids"`
-	Collection      string                      `json:"collection"`
-	Notes           string                      `json:"notes"`
+	CaseKey         string                  `json:"case_key" vd:"len($)>0"`
+	Query           string                  `json:"query" vd:"len($)>0"`
+	TopK            int                     `json:"top_k"`
+	RelevantIDs     []string                `json:"relevant_ids"`
+	CitationTargets []domain.CitationTarget `json:"citation_targets"`
+	QueryType       string                  `json:"query_type"`
+	Tags            []string                `json:"tags"`
+	KBIDs           []uint64                `json:"kb_ids"`
+	Collection      string                  `json:"collection"`
+	Notes           string                  `json:"notes"`
 }
 
 type evalDatasetListResponse struct {
@@ -67,6 +69,7 @@ func ListEvalDatasets(ctx context.Context, c *app.RequestContext) {
 
 	page, pageSize := getPagination(c)
 	filter := domain.EvalDatasetFilter{
+		TenantID: func() *uint64 { value := getCurrentTenantID(c); return &value }(),
 		Page:     page,
 		PageSize: pageSize,
 	}
@@ -127,10 +130,13 @@ func CreateEvalDataset(ctx context.Context, c *app.RequestContext) {
 	}
 
 	dataset, err := evalDatasetService.CreateDataset(ctx, application.CreateDatasetRequest{
-		Name:        req.Name,
-		Description: req.Description,
-		KBID:        req.KBID,
-		CreatedBy:   middleware.GetUserID(c),
+		TenantID:            getCurrentTenantID(c),
+		Name:                req.Name,
+		Description:         req.Description,
+		CoverageDescription: req.CoverageDescription,
+		Purpose:             req.Purpose,
+		KBID:                req.KBID,
+		CreatedBy:           middleware.GetUserID(c),
 	})
 	if err != nil {
 		response.ErrorFromErr(ctx, c, err)

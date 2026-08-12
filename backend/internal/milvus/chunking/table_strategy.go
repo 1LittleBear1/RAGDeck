@@ -10,14 +10,17 @@ import (
 	"interview-agents/internal/documentparser"
 )
 
+// TableAwareStrategy 表格感知切分策略，在委托策略切分基础上额外为每个表格生成独立检索切片。
 type TableAwareStrategy struct {
 	delegate Strategy
 }
 
+// NewTableAwareStrategy 创建表格感知策略实例，delegate 为底层委托的切分策略。
 func NewTableAwareStrategy(delegate Strategy) *TableAwareStrategy {
 	return &TableAwareStrategy{delegate: delegate}
 }
 
+// Split 先由委托策略完成基础切分，再遍历文档表格生成表格检索切片，按字节上限拆分超长表格内容。
 func (s *TableAwareStrategy) Split(ctx context.Context, req Request) ([]*schema.Document, error) {
 	if s == nil || s.delegate == nil {
 		return nil, fmt.Errorf("table-aware strategy delegate is not initialized")

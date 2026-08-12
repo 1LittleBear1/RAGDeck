@@ -13,9 +13,15 @@ import (
 	"syscall"
 	"time"
 
+	kbhandler "interview-agents/api/handler/kb"
 	"interview-agents/api/ragrouter"
+	"interview-agents/internal/alert"
 	"interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	answerinfra "interview-agents/internal/contexts/answer/infrastructure"
+	evalapp "interview-agents/internal/contexts/evaluation/application"
+	evalinfra "interview-agents/internal/contexts/evaluation/infrastructure"
+	evalpersistence "interview-agents/internal/contexts/evaluation/infrastructure/persistence"
 	appMiddleware "interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
 	ragmq "interview-agents/internal/ragplatform/mq"
@@ -26,6 +32,13 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
+)
+
+const (
+	ragServerReadTimeout  = 3 * time.Second
+	ragServerWriteTimeout = 120 * time.Second
 )
 
 func main() {
@@ -120,12 +133,47 @@ func main() {
 	// 初始化 Auth Handler 依赖
 	ragrouter.InitAuthHandler(repository.GetDB(), cfg)
 	ragrouter.SetJWTManager(jwtMgr)
+	// 检索诊断接口的 Repository、审计适配器和应用服务只在组合根创建。
+	ragrouter.InitRetrievalDiagnosisHandler(repository.GetDB())
+	// 生产适配器只在组合根创建，Handler 仅持有应用服务接口。
+	kbhandler.InitAnswerHandler(answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{
+		RAGEnabled:                  cfg.RAG.Enabled,
+		AllowDevBypass:              cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled,
+		UserQPSLimit:                cfg.RAG.Thresholds.UserQPSLimit,
+		EnableHybridRetrieval:       cfg.RAG.FeatureFlags.EnableHybridRetrieval,
+		EnableEvidenceRefusal:       cfg.RAG.FeatureFlags.EnableEvidenceRefusal,
+		EvidenceMinRerankScore:      cfg.RAG.Phase3.EvidenceMinRerankScore,
+		EvidenceMinDensity:          cfg.RAG.Phase3.EvidenceMinDensity,
+		EvidenceMinCitationCoverage: cfg.RAG.Phase3.EvidenceMinCitationCoverage,
+		KnowledgeCollection:         cfg.Milvus.GetCollection("knowledge"),
+		DefaultCollection:           cfg.Milvus.CollectionName,
+		LLM:                         cfg.LLM,
+		MilvusManager:               milvusManager,
+	}), cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled)
+
+	var cancelEvalScheduler context.CancelFunc
+	if cfg.RAG.FeatureFlags.EnableScheduledEvaluation {
+		runService := evalapp.NewEvalRunService(
+			evalpersistence.NewEvalRunRepository(), evalpersistence.NewEvalDatasetRepository(),
+			evalpersistence.NewEvalCaseRepository(), evalinfra.NewReportStore(), evalinfra.NewEvalRunExecutor(),
+		)
+		store := evalpersistence.NewScheduleRepository()
+		scheduler := evalapp.NewScheduleService(store, evalapp.NewEvalRunScheduleStarter(runService), time.Minute)
+		workerCtx, cancel := context.WithCancel(context.Background())
+		cancelEvalScheduler = cancel
+		owner := fmt.Sprintf("rag-eval-%s-%d", cfg.Host, os.Getpid())
+		go evalapp.RunScheduleWorker(workerCtx, scheduler, owner, 30*time.Second, func(err error) {
+			log.Printf("[RAG-Server] Scheduled evaluation scan failed: %v", err)
+			alert.SystemException(owner, "evaluation_scheduler", err.Error())
+		})
+		log.Printf("[RAG-Server] Scheduled evaluation worker started: owner=%s", owner)
+	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	h := server.Default(
 		server.WithHostPorts(addr),
-		server.WithReadTimeout(3*time.Second),
-		server.WithWriteTimeout(3*time.Second),
+		server.WithReadTimeout(ragServerReadTimeout),
+		server.WithWriteTimeout(ragServerWriteTimeout),
 	)
 
 	// 全局中间件：优先解析真实 JWT，注入统一身份上下文
@@ -184,7 +232,13 @@ func main() {
 		}
 
 		// dev bypass
+		ctx = auth.WithIdentity(ctx, &auth.Identity{
+			AuthType: auth.AuthTypeDevAdminBypass,
+			UserID:   1,
+			Role:     "admin",
+		})
 		c.Set("user_id", uint64(1))
+		c.Set("tenant_id", uint64(0))
 		c.Set("role", "admin")
 		c.Set("username", "admin")
 		c.Set("auth_type", "dev_admin_bypass")
@@ -223,6 +277,10 @@ func main() {
 	if cancelConsumer != nil {
 		cancelConsumer()
 		log.Println("[RAG-Server] MQ consumer stopped")
+	}
+	if cancelEvalScheduler != nil {
+		cancelEvalScheduler()
+		log.Println("[RAG-Server] Scheduled evaluation worker stopped")
 	}
 	if messageQueue != nil {
 		if err := messageQueue.Close(); err != nil {
@@ -295,4 +353,113 @@ func findEnvFile() string {
 		}
 	}
 	return ""
+}
+
+// shutdownStep 表示关闭流程中的一个步骤（ASM-04）。
+// 每个步骤有独立超时，单步失败仅记录日志不阻断后续步骤，确保资源被充分释放。
+type shutdownStep struct {
+	name    string
+	timeout time.Duration
+	fn      func(context.Context) error
+}
+
+// buildShutdownSequence 构建有序的关闭步骤序列（ASM-04）。
+// 依赖反序：HTTP -> RetryCompensator -> MQ消费 -> Milvus -> DB -> Redis。
+// 所有 nil 依赖步骤（除 http_shutdown 外）必须 nil-safe，不得 panic。
+func buildShutdownSequence(
+	h *server.Hertz,
+	cancelRetry func(),
+	cancelConsumer func(),
+	mq ragqueue.MessageQueue,
+	milvusMgr *milvus.MilvusManager,
+	db *gorm.DB,
+	redisClient *redis.Client,
+) []shutdownStep {
+	return []shutdownStep{
+		{
+			name:    "http_shutdown",
+			timeout: 30 * time.Second,
+			// 注：h 为 nil 时调用会 panic，由调用方保证 h 非 nil（参见测试注释）
+			fn: func(ctx context.Context) error {
+				return h.Shutdown(ctx)
+			},
+		},
+		{
+			name:    "retry_compensator_stop",
+			timeout: 5 * time.Second,
+			fn: func(ctx context.Context) error {
+				if cancelRetry != nil {
+					cancelRetry()
+				}
+				return nil
+			},
+		},
+		{
+			name:    "mq_consumer_stop",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if cancelConsumer != nil {
+					cancelConsumer()
+				}
+				if mq != nil {
+					if err := mq.Close(); err != nil {
+						return fmt.Errorf("关闭 MQ 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name:    "milvus_close",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if milvusMgr != nil {
+					if err := milvusMgr.Close(); err != nil {
+						return fmt.Errorf("关闭 Milvus 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name:    "db_close",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if db != nil {
+					sqlDB, err := db.DB()
+					if err != nil {
+						return fmt.Errorf("获取底层 DB 句柄失败: %w", err)
+					}
+					if err := sqlDB.Close(); err != nil {
+						return fmt.Errorf("关闭 DB 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name:    "redis_close",
+			timeout: 10 * time.Second,
+			fn: func(ctx context.Context) error {
+				if redisClient != nil {
+					if err := redisClient.Close(); err != nil {
+						return fmt.Errorf("关闭 Redis 失败: %w", err)
+					}
+				}
+				return nil
+			},
+		},
+	}
+}
+
+// runShutdownSequence 顺序执行关闭步骤（ASM-04）。
+// 每步使用独立超时上下文；单步失败仅记录日志，不阻断后续步骤，确保后续资源仍被释放。
+func runShutdownSequence(steps []shutdownStep) {
+	for _, s := range steps {
+		ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+		if err := s.fn(ctx); err != nil {
+			log.Printf("[RAG-Server] 关闭步骤 %s 失败: %v", s.name, err)
+		}
+		cancel()
+	}
 }

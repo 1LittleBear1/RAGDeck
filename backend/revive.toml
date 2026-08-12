@@ -1,0 +1,27 @@
+# revive 配置（DOC-01 注释 lint 机制）
+#
+# 用途：revive 是 Go 官方推荐的 golint 替代品，用于检查导出符号文档注释与 package 注释。
+# 安装：go install github.com/mgechev/revive@latest
+# 运行：cd backend && revive -config revive.toml ./...
+#
+# 灰度策略（重要）：
+#   1. 当前阶段所有规则统一为 warning 级别，退出码为 0，不阻断构建/CI。
+#   2. 待存量导出符号注释与 package 注释（doc.go）补全后，将下方 severity 由 warning
+#      调整为 error，并将 warningCode 设为非零，使 CI 以非零退出码阻断合入。
+#   3. 切换前先运行 `revive -config revive.toml ./...` 统计存量违规数量，分批修复，
+#      避免一次性收紧导致大量历史代码被阻断。
+#   4. 新增代码即日起应主动补齐注释，不新增技术债。
+
+ignoreGeneratedHeader = false
+severity = "warning"
+confidence = 0.8
+errorCode = 0
+warningCode = 0
+
+# 导出符号（首字母大写的函数/类型/常量/变量/方法）必须有文档注释
+[rule.exported]
+  severity = "warning"
+
+# 每个 package 应有 package 注释（通过 doc.go 或包声明上方注释提供）
+[rule.package-comments]
+  severity = "warning"

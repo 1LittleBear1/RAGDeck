@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strconv"
 	"time"
@@ -10,16 +11,21 @@ import (
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/model"
 	"interview-agents/internal/repository"
+	"interview-agents/internal/service"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"gorm.io/gorm"
 )
 
-var apiKeyRepo *repository.RAGAPIKeyRepository
+var (
+	apiKeyRepo         *repository.RAGAPIKeyRepository
+	apiKeyScopeService *service.APIKeyScopeService
+)
 
 // InitAPIKeyHandler 初始化 API Key handler 依赖
 func InitAPIKeyHandler(db *gorm.DB) {
 	apiKeyRepo = repository.NewRAGAPIKeyRepository(db)
+	apiKeyScopeService = service.NewAPIKeyScopeServiceFromDB(db)
 }
 
 // ListAPIKeys 获取 API Key 列表
@@ -43,7 +49,8 @@ func ListAPIKeys(ctx context.Context, c *app.RequestContext) {
 			Name:        key.Name,
 			AppID:       key.AppID,
 			KeyPrefix:   key.KeyPrefix,
-			Permissions: authpkg.ParsePermissions(key.Permissions),
+			Permissions: authpkg.ExternalAPIKeyPermissions(key.Permissions),
+			KBIDs:       authpkg.APIKeyKBIDs(key.Permissions),
 			Status:      key.Status,
 			LastUsedAt:  formatTime(key.LastUsedAt),
 			ExpiresAt:   formatTime(key.ExpiresAt),
@@ -70,6 +77,11 @@ func CreateAPIKey(ctx context.Context, c *app.RequestContext) {
 		response.BadRequest(ctx, c, "Invalid request: "+err.Error())
 		return
 	}
+	permissions, kbIDs, err := apiKeyScopeService.Validate(identity.TenantID, req.Permissions, req.KBIDs)
+	if err != nil {
+		writeAPIKeyScopeError(ctx, c, err)
+		return
+	}
 
 	// 生成 API Key
 	key, keyHash, keyPrefix, err := authpkg.GenerateAPIKey()
@@ -94,7 +106,7 @@ func CreateAPIKey(ctx context.Context, c *app.RequestContext) {
 		KeyHash:     keyHash,
 		KeyPrefix:   keyPrefix,
 		Name:        req.Name,
-		Permissions: authpkg.FormatPermissions(req.Permissions),
+		Permissions: authpkg.EncodeAPIKeyPermissions(permissions, kbIDs),
 		Status:      "active",
 		ExpiresAt:   expiresAt,
 	}
@@ -113,7 +125,10 @@ func CreateAPIKey(ctx context.Context, c *app.RequestContext) {
 		AppID:       apiKey.AppID,
 		Key:         key, // 只在创建时返回明文
 		KeyPrefix:   keyPrefix,
-		Permissions: req.Permissions,
+		Permissions: permissions,
+		KBIDs:       kbIDs,
+		Status:      apiKey.Status,
+		ExpiresAt:   formatTime(apiKey.ExpiresAt),
 		CreatedAt:   apiKey.CreatedAt.Format(time.RFC3339),
 	})
 }
@@ -154,8 +169,21 @@ func UpdateAPIKey(ctx context.Context, c *app.RequestContext) {
 	if req.Name != "" {
 		apiKey.Name = req.Name
 	}
-	if req.Permissions != nil {
-		apiKey.Permissions = authpkg.FormatPermissions(req.Permissions)
+	if req.Permissions != nil || req.KBIDs != nil {
+		externalPermissions := authpkg.ExternalAPIKeyPermissions(apiKey.Permissions)
+		kbIDs := authpkg.APIKeyKBIDs(apiKey.Permissions)
+		if req.Permissions != nil {
+			externalPermissions = req.Permissions
+		}
+		if req.KBIDs != nil {
+			kbIDs = req.KBIDs
+		}
+		validatedPermissions, validatedKBIDs, scopeErr := apiKeyScopeService.Validate(identity.TenantID, externalPermissions, kbIDs)
+		if scopeErr != nil {
+			writeAPIKeyScopeError(ctx, c, scopeErr)
+			return
+		}
+		apiKey.Permissions = authpkg.EncodeAPIKeyPermissions(validatedPermissions, validatedKBIDs)
 	}
 
 	if err := apiKeyRepo.Update(apiKey); err != nil {
@@ -163,7 +191,18 @@ func UpdateAPIKey(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	response.Success(ctx, c, map[string]string{"message": "API key updated"})
+	response.Success(ctx, c, authpkg.APIKeyItem{
+		ID:          apiKey.ID,
+		Name:        apiKey.Name,
+		AppID:       apiKey.AppID,
+		KeyPrefix:   apiKey.KeyPrefix,
+		Permissions: authpkg.ExternalAPIKeyPermissions(apiKey.Permissions),
+		KBIDs:       authpkg.APIKeyKBIDs(apiKey.Permissions),
+		Status:      apiKey.Status,
+		LastUsedAt:  formatTime(apiKey.LastUsedAt),
+		ExpiresAt:   formatTime(apiKey.ExpiresAt),
+		CreatedAt:   apiKey.CreatedAt.Format(time.RFC3339),
+	})
 }
 
 // DeleteAPIKey 吊销 API Key
@@ -204,7 +243,7 @@ func DeleteAPIKey(ctx context.Context, c *app.RequestContext) {
 
 // 辅助函数
 
-// RotateAPIKey rotates the key material for an existing API key.
+// RotateAPIKey 轮换现有 API Key 的密钥材料并保持权限范围。
 func RotateAPIKey(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.UserID == 0 {
@@ -248,11 +287,26 @@ func RotateAPIKey(ctx context.Context, c *app.RequestContext) {
 	log.Printf("[Auth] API key rotated: id=%d, tenant_id=%d", id, identity.TenantID)
 
 	response.Success(ctx, c, authpkg.RotateAPIKeyResponse{
-		ID:        apiKey.ID,
-		Key:       key,
-		KeyPrefix: keyPrefix,
-		CreatedAt: apiKey.CreatedAt.Format(time.RFC3339),
+		ID:          apiKey.ID,
+		Key:         key,
+		KeyPrefix:   keyPrefix,
+		CreatedAt:   apiKey.CreatedAt.Format(time.RFC3339),
+		Permissions: authpkg.ExternalAPIKeyPermissions(apiKey.Permissions),
+		KBIDs:       authpkg.APIKeyKBIDs(apiKey.Permissions),
 	})
+}
+
+func writeAPIKeyScopeError(ctx context.Context, c *app.RequestContext, err error) {
+	switch {
+	case errors.Is(err, service.ErrAPIKeyScopeInvalid):
+		response.BadRequest(ctx, c, "permissions only supports retrieve and kb_ids must contain 1 to 10 positive IDs")
+	case errors.Is(err, service.ErrAPIKeyScopeNotFound):
+		response.Error(ctx, c, 404, "Knowledge base not found")
+	case errors.Is(err, service.ErrAPIKeyScopeForbidden):
+		response.Error(ctx, c, 403, "Permission denied")
+	default:
+		response.InternalServerError(ctx, c, "Failed to validate API key knowledge base scope")
+	}
 }
 
 func parseUintParam(c *app.RequestContext, name string) (uint64, error) {

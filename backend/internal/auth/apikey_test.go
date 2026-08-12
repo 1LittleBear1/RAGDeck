@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -56,10 +57,10 @@ func TestValidateAPIKeyFormat(t *testing.T) {
 		valid bool
 	}{
 		{"rag_abcdefghijklmnopqrstuvwxyz123456", true},
-		{"rag_short", false},    // 太短
-		{"invalid_key", false},  // 无前缀
-		{"", false},             // 空
-		{"rag_", false},         // 只有前缀
+		{"rag_short", false},   // 太短
+		{"invalid_key", false}, // 无前缀
+		{"", false},            // 空
+		{"rag_", false},        // 只有前缀
 	}
 
 	for _, tt := range tests {
@@ -112,5 +113,57 @@ func TestIsAPIKeyExpired(t *testing.T) {
 	past := time.Now().Add(-time.Hour)
 	if !IsAPIKeyExpired(&past) {
 		t.Error("past time should be expired")
+	}
+}
+
+func TestAPIKeyPermissionScopeEncoding(t *testing.T) {
+	encoded := EncodeAPIKeyPermissions([]string{"retrieve", "audit"}, []uint64{7, 9})
+
+	if got := ExternalAPIKeyPermissions(encoded); !reflect.DeepEqual(got, []string{"retrieve", "audit"}) {
+		t.Fatalf("external permissions = %v", got)
+	}
+	if got := APIKeyKBIDs(encoded); !reflect.DeepEqual(got, []uint64{7, 9}) {
+		t.Fatalf("kb_ids = %v", got)
+	}
+	parsed := ParsePermissions(encoded)
+	if !HasAPIKeyPermission(parsed, "retrieve") || !HasAPIKeyKBReadScope(parsed, 7) || HasAPIKeyKBReadScope(parsed, 8) {
+		t.Fatalf("scope helpers mismatch: %v", parsed)
+	}
+}
+
+func TestLegacyAPIKeyWithoutScopeIsDeniedByScopeHelper(t *testing.T) {
+	permissions := ParsePermissions(FormatPermissions([]string{"retrieve"}))
+	if HasAPIKeyKBReadScope(permissions, 7) {
+		t.Fatal("legacy key without kb scope must be denied")
+	}
+}
+
+func TestAPIKeyDiagnosisReadPermissionEncoding(t *testing.T) {
+	encoded := EncodeAPIKeyPermissions([]string{"retrieve", "diagnosis:read"}, []uint64{7})
+
+	if got := ExternalAPIKeyPermissions(encoded); !reflect.DeepEqual(got, []string{"retrieve", "diagnosis:read"}) {
+		t.Fatalf("external permissions = %v", got)
+	}
+	if got := APIKeyKBIDs(encoded); !reflect.DeepEqual(got, []uint64{7}) {
+		t.Fatalf("kb_ids = %v", got)
+	}
+
+	parsed := ParsePermissions(encoded)
+	if !HasAPIKeyPermission(parsed, "retrieve") || !HasAPIKeyPermission(parsed, "diagnosis:read") {
+		t.Fatalf("permission helpers mismatch: %v", parsed)
+	}
+	if !HasAPIKeyKBReadScope(parsed, 7) {
+		t.Fatalf("kb scope helper mismatch: %v", parsed)
+	}
+}
+
+func TestLegacyRetrieveKeyHasNoDiagnosisReadPermission(t *testing.T) {
+	parsed := ParsePermissions(EncodeAPIKeyPermissions([]string{"retrieve"}, []uint64{7}))
+
+	if !HasAPIKeyPermission(parsed, "retrieve") {
+		t.Fatal("legacy key must keep retrieve permission")
+	}
+	if HasAPIKeyPermission(parsed, "diagnosis:read") {
+		t.Fatal("legacy key must not gain diagnosis:read")
 	}
 }

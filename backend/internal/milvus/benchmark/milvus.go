@@ -11,6 +11,7 @@ import (
 	"interview-agents/internal/milvus/retrieval"
 )
 
+// MilvusProfileHarness Milvus 索引 profile 测试工具，封装索引创建、加载和检索器构建能力。
 type MilvusProfileHarness struct {
 	Client        milvusClient.Client
 	Collection    string
@@ -41,6 +42,8 @@ func (h *MilvusProfileHarness) ApplyProfile(ctx context.Context, profile IndexPr
 	return nil
 }
 
+// SearcherFactory 返回基于当前 Milvus 连接的 Searcher 工厂函数。
+// 工厂函数根据 profile 构建检索参数，克隆 BaseRetriever 配置创建 RetrieverService。
 func (h *MilvusProfileHarness) SearcherFactory() SearcherFactory {
 	return func(profile IndexProfile) (Searcher, error) {
 		if h.BaseRetriever == nil {
@@ -62,6 +65,7 @@ func (h *MilvusProfileHarness) SearcherFactory() SearcherFactory {
 	}
 }
 
+// denseSearcher 基于 RetrieverService 的稠密向量检索器，实现 Searcher 接口。
 type denseSearcher struct {
 	retriever  *retrieval.RetrieverService
 	collection string
@@ -82,6 +86,7 @@ func (s *denseSearcher) Search(ctx context.Context, query string, topK int) ([]s
 	return ids, nil
 }
 
+// buildMilvusIndex 根据 profile 的索引族类型构建对应的 Milvus 索引对象。
 func buildMilvusIndex(profile IndexProfile) (entity.Index, error) {
 	metric := entity.MetricType(profile.MetricType)
 	switch profile.Family {
@@ -105,6 +110,7 @@ func buildSearchParam(profile IndexProfile) (entity.SearchParam, error) {
 	}
 }
 
+// indexName 返回索引名称，未配置时返回默认值 DefaultIndexName。
 func (h *MilvusProfileHarness) indexName() string {
 	if h.IndexName != "" {
 		return h.IndexName
@@ -112,6 +118,7 @@ func (h *MilvusProfileHarness) indexName() string {
 	return DefaultIndexName
 }
 
+// vectorField 返回向量字段名，未配置时返回默认值 DefaultVectorField。
 func (h *MilvusProfileHarness) vectorField() string {
 	if h.VectorField != "" {
 		return h.VectorField

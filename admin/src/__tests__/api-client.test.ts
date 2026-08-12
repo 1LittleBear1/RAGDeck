@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AxiosResponse } from 'axios';
 import apiClient, { refreshClient, setUnauthorizedHandler } from '@/services/api/client';
 import { API_BASE_URL } from '@/config/api';
 import { clearStoredSession, getStoredSession, resetSessionCache, setStoredSession } from '@/services/auth/session';
@@ -17,7 +18,7 @@ function makeSuccess(config: AdapterConfig, data: unknown) {
     config,
     headers: {},
     data,
-  });
+  } as AxiosResponse);
 }
 
 function makeFailure(config: AdapterConfig, status: number, data: unknown) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"strings"
 
 	kb "interview-agents/api/handler/kb"
@@ -70,9 +71,14 @@ const (
 )
 
 var (
-	kbTenantRepo  *repository.KBTenantRepository
-	kbPermService *service.KBPermissionService
+	kbTenantRepo             *repository.KBTenantRepository
+	kbPermService            *service.KBPermissionService
+	consumeDailyAPICallQuota = service.ConsumeDailyAPICallQuota
 )
+
+func writeRAGError(ctx context.Context, c *app.RequestContext, status int, code string, message string) {
+	response.ErrorWithData(ctx, c, status, message, map[string]interface{}{"error_code": code})
+}
 
 func getAPIKeyRepo() *repository.RAGAPIKeyRepository {
 	db := repository.GetDB()
@@ -134,7 +140,7 @@ func resolveRequestedKBIDs(req RAGRetrieveRequest) []uint64 {
 	return ids
 }
 
-func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID uint64, req RAGRetrieveRequest) bool {
+func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID uint64, req RAGRetrieveRequest, requireTenantPermission bool) bool {
 	if tenantID == 0 {
 		response.Error(ctx, c, 401, "Authentication required")
 		return false
@@ -160,31 +166,60 @@ func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID
 			return false
 		}
 
-		allowed, err := kbPermService.CheckPermission(tenantID, kbID, "read")
-		if err != nil {
-			response.Error(ctx, c, 500, "Failed to validate knowledge base permission")
-			return false
-		}
-		if !allowed {
-			response.Error(ctx, c, 403, "Permission denied")
-			return false
+		if requireTenantPermission {
+			allowed, err := kbPermService.CheckPermission(tenantID, kbID, "read")
+			if err != nil {
+				response.Error(ctx, c, 500, "Failed to validate knowledge base permission")
+				return false
+			}
+			if !allowed {
+				response.Error(ctx, c, 403, "Permission denied")
+				return false
+			}
 		}
 	}
 
 	return true
 }
 
-// allowedAppIDs is a static whitelist for legacy compatibility.
-// NOTE: This is a legacy auth path. Will be fully removed after Phase 2 migration.
-var allowedAppIDs = map[string]string{
-	"interview-agent": "interview-agent",
-	"mianshiba-web":   "mianshiba-web",
-	"mianshiba-admin": "mianshiba-admin",
+// legacyAppIDEnvKey 是控制 legacy app_id 白名单的环境变量名（SEC-03）。
+// 未配置或为空时，legacy 认证路径被完全禁用，任何 app_id 均被拒绝，避免硬编码白名单导致的安全降级。
+const legacyAppIDEnvKey = "RAG_LEGACY_APP_IDS"
+
+// getLegacyAppIDs 从环境变量 RAG_LEGACY_APP_IDS 解析 legacy app_id 白名单（SEC-03）。
+// 逗号分隔，自动 trim 空格并忽略空段。未配置或为空时返回 nil，表示 legacy 路径禁用。
+func getLegacyAppIDs() []string {
+	raw := os.Getenv(legacyAppIDEnvKey)
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	ids := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		ids = append(ids, p)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
 }
 
+// isLegacyAppID 判断 app_id 是否在 legacy 白名单中（SEC-03）。
+// 白名单未配置时返回 false（legacy 路径被禁用，不允许静默降级放行）。
 func isLegacyAppID(appID string) bool {
-	_, ok := allowedAppIDs[appID]
-	return ok
+	if appID == "" {
+		return false
+	}
+	for _, id := range getLegacyAppIDs() {
+		if id == appID {
+			return true
+		}
+	}
+	return false
 }
 
 // Retrieve is the v1 public API handler for RAG retrieval.
@@ -207,35 +242,44 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		authHeader := string(c.GetHeader("Authorization"))
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			token := strings.TrimPrefix(authHeader, "Bearer ")
-			if auth.ValidateAPIKeyFormat(token) {
-				apiKeyRepo := getAPIKeyRepo()
-				if apiKeyRepo != nil {
-					keyHash := auth.HashAPIKey(token)
-					apiKey, err := apiKeyRepo.GetByKeyHash(keyHash)
-					if err == nil {
-						if apiKey.Status == "revoked" {
-							response.Error(ctx, c, 401, "API key is revoked")
-							return
-						}
-						if auth.IsAPIKeyExpired(apiKey.ExpiresAt) {
-							response.Error(ctx, c, 401, "API key is expired")
-							return
-						}
-
-						identity = &auth.Identity{
-							AuthType:    auth.AuthTypeAPIKey,
-							TenantID:    apiKey.TenantID,
-							UserID:      uint(apiKey.UserID),
-							Role:        "member",
-							AppID:       apiKey.AppID,
-							APIKeyID:    apiKey.ID,
-							Permissions: auth.ParsePermissions(apiKey.Permissions),
-						}
-						ctx = setIdentityContext(ctx, c, identity)
-						apiKeyRepo.UpdateLastUsed(apiKey.ID)
-					}
-				}
+			if !auth.ValidateAPIKeyFormat(token) {
+				writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
+				return
 			}
+			apiKeyRepo := getAPIKeyRepo()
+			if apiKeyRepo == nil {
+				writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "API key service is unavailable")
+				return
+			}
+			keyHash := auth.HashAPIKey(token)
+			apiKey, err := apiKeyRepo.GetByKeyHash(keyHash)
+			if err != nil {
+				writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
+				return
+			}
+			if apiKey.Status == "revoked" {
+				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyRevoked, "API key is revoked")
+				return
+			}
+			if apiKey.Status != "active" {
+				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyInactive, "API key is inactive")
+				return
+			}
+			if auth.IsAPIKeyExpired(apiKey.ExpiresAt) {
+				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyExpired, "API key is expired")
+				return
+			}
+
+			identity = &auth.Identity{
+				AuthType:    auth.AuthTypeAPIKey,
+				TenantID:    apiKey.TenantID,
+				UserID:      uint(apiKey.UserID),
+				Role:        "member",
+				AppID:       apiKey.AppID,
+				APIKeyID:    apiKey.ID,
+				Permissions: auth.ParsePermissions(apiKey.Permissions),
+			}
+			ctx = setIdentityContext(ctx, c, identity)
 		}
 	}
 
@@ -243,8 +287,27 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	case auth.AuthTypeAPIKey:
 		req.AppID = identity.AppID
 		ctx = setIdentityContext(ctx, c, identity)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req) {
+		requestedKBIDs := resolveRequestedKBIDs(req)
+		if !auth.HasAPIKeyPermission(identity.Permissions, "retrieve") {
+			writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "API key does not allow retrieve")
 			return
+		}
+		for _, kbID := range requestedKBIDs {
+			if !auth.HasAPIKeyKBReadScope(identity.Permissions, kbID) {
+				writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "API key does not allow this knowledge base")
+				return
+			}
+		}
+		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, false) {
+			return
+		}
+		apiKeyRepo := getAPIKeyRepo()
+		if apiKeyRepo == nil {
+			writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "API key service is unavailable")
+			return
+		}
+		if err := apiKeyRepo.UpdateLastUsed(identity.APIKeyID); err != nil {
+			log.Printf("[Auth] update API key last_used_at failed: id=%d err=%v", identity.APIKeyID, err)
 		}
 
 	case auth.AuthTypeJWT:
@@ -252,17 +315,19 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			req.AppID = identity.AppID
 		}
 		ctx = setIdentityContext(ctx, c, identity)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req) {
+		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
 			return
 		}
 
 	case auth.AuthTypeLegacyAppID, "":
 		if req.AppID == "" {
-			response.BadRequest(ctx, c, "app_id is required for legacy access")
+			// 无 app_id 且无其他认证，统一返回 401，避免静默降级（SEC-03）
+			response.Error(ctx, c, 401, "Authentication required")
 			return
 		}
 		if !isLegacyAppID(req.AppID) {
-			response.Error(ctx, c, 403, "Invalid app_id")
+			// app_id 不在白名单或白名单未配置，返回 401 拒绝（SEC-03）
+			response.Error(ctx, c, 401, "Invalid app_id")
 			return
 		}
 
@@ -276,12 +341,17 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		}
 		ctx = setIdentityContext(ctx, c, identity)
 		log.Printf("[Auth] Legacy app_id=%s, deprecated after Phase 2", req.AppID)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req) {
+		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
 			return
 		}
 
 	default:
 		response.Error(ctx, c, 401, "Authentication required")
+		return
+	}
+
+	if err := consumeDailyAPICallQuota(identity.TenantID); err != nil {
+		writeRAGError(ctx, c, 429, auth.ErrCodeQuotaExceeded, "API call quota exceeded")
 		return
 	}
 

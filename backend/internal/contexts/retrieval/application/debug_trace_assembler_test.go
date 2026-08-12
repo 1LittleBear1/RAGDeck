@@ -3,6 +3,8 @@ package application
 import (
 	"testing"
 	"time"
+
+	"interview-agents/internal/contexts/retrieval/domain"
 )
 
 func TestBuildDebugTraceResponseFallback(t *testing.T) {
@@ -30,7 +32,12 @@ func TestBuildDebugTraceResponseFallback(t *testing.T) {
 	if len(trace.ContractGaps) == 0 {
 		t.Fatal("ContractGaps should not be empty for fallback")
 	}
-	if !trace.Degradation.Enabled || trace.Degradation.ErrorCode != "debug_trace_unavailable" {
+	// 缺少完整 Debug Trace 只标记诊断信息不完整，不得声明真实链路降级。
+	if trace.Degradation.Enabled {
+		t.Fatalf("Degradation.Enabled = true, want false: %+v", trace.Degradation)
+	}
+	if trace.Degradation.Reason != domain.LegacyDebugTraceMissingReason ||
+		trace.Degradation.ErrorCode != "debug_trace_unavailable" {
 		t.Fatalf("Degradation = %+v", trace.Degradation)
 	}
 	if len(trace.RouteHits) != 2 {

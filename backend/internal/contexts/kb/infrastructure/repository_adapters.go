@@ -23,6 +23,7 @@ func NewKBRepositoryAdapter() *KBRepositoryAdapter {
 	return &KBRepositoryAdapter{}
 }
 
+// GetByID 根据 ID 获取知识库。
 func (a *KBRepositoryAdapter) GetByID(ctx context.Context, id uint64) (*domain.KnowledgeBase, error) {
 	kb, err := model.KBKnowledgeBaseDao.GetByID(id)
 	if err != nil {
@@ -48,10 +49,19 @@ func (a *KBRepositoryAdapter) GetByNameAndActor(ctx context.Context, name string
 	return ToDomainKnowledgeBase(&existing), nil
 }
 
+// Create 创建知识库记录。
 func (a *KBRepositoryAdapter) Create(ctx context.Context, kb *domain.KnowledgeBase) error {
-	return model.KBKnowledgeBaseDao.Create(FromDomainKnowledgeBase(kb))
+	record := FromDomainKnowledgeBase(kb)
+	if err := model.KBKnowledgeBaseDao.Create(record); err != nil {
+		return err
+	}
+
+	// GORM 在创建后回填 ID 与时间；同步回 domain，确保创建响应可立即用于后续页面跳转。
+	*kb = *ToDomainKnowledgeBase(record)
+	return nil
 }
 
+// ListByActor 按操作者作用域分页列出知识库。
 func (a *KBRepositoryAdapter) ListByActor(ctx context.Context, scope domain.ActorScope, page, pageSize int) ([]*domain.KnowledgeBase, int64, error) {
 	var items []*model.KBKnowledgeBase
 	var total int64
@@ -79,6 +89,7 @@ func (a *KBRepositoryAdapter) ListByActor(ctx context.Context, scope domain.Acto
 	return result, total, nil
 }
 
+// ListByIDs 根据 ID 列表批量获取知识库。
 func (a *KBRepositoryAdapter) ListByIDs(ctx context.Context, ids []uint64) ([]*domain.KnowledgeBase, error) {
 	items, err := model.KBKnowledgeBaseDao.ListByIDs(ids)
 	if err != nil {
@@ -91,12 +102,14 @@ func (a *KBRepositoryAdapter) ListByIDs(ctx context.Context, ids []uint64) ([]*d
 	return result, nil
 }
 
+// UpdateCollection 更新知识库的向量 collection 名称。
 func (a *KBRepositoryAdapter) UpdateCollection(ctx context.Context, id uint64, collection string) error {
 	return model.KBKnowledgeBaseDao.UpdateByID(id, map[string]interface{}{
 		"vector_collection": collection,
 	})
 }
 
+// DeleteByID 根据 ID 删除知识库。
 func (a *KBRepositoryAdapter) DeleteByID(ctx context.Context, id uint64) error {
 	return model.KBKnowledgeBaseDao.DeleteByID(id)
 }
@@ -122,10 +135,12 @@ func (a *KBRepositoryAdapter) CountActiveJobsByKB(ctx context.Context, kbID uint
 // DocumentRepositoryAdapter 文档仓储适配器，包装现有 model.KBDocumentDao。
 type DocumentRepositoryAdapter struct{}
 
+// NewDocumentRepositoryAdapter 创建文档仓储适配器。
 func NewDocumentRepositoryAdapter() *DocumentRepositoryAdapter {
 	return &DocumentRepositoryAdapter{}
 }
 
+// GetByID 根据 ID 获取文档。
 func (a *DocumentRepositoryAdapter) GetByID(ctx context.Context, id uint64) (*domain.Document, error) {
 	doc, err := model.KBDocumentDao.GetByID(id)
 	if err != nil {
@@ -134,6 +149,7 @@ func (a *DocumentRepositoryAdapter) GetByID(ctx context.Context, id uint64) (*do
 	return ToDomainDocument(doc), nil
 }
 
+// GetByFileHash 根据文件哈希查找文档，用于去重判断。
 func (a *DocumentRepositoryAdapter) GetByFileHash(ctx context.Context, kbID uint64, fileHash string) (*domain.Document, error) {
 	doc, err := model.KBDocumentDao.GetByFileHash(kbID, fileHash)
 	if err != nil {
@@ -142,6 +158,7 @@ func (a *DocumentRepositoryAdapter) GetByFileHash(ctx context.Context, kbID uint
 	return ToDomainDocument(doc), nil
 }
 
+// ListByKbID 按知识库 ID 分页列出文档。
 func (a *DocumentRepositoryAdapter) ListByKbID(ctx context.Context, kbID uint64, page, pageSize int) ([]*domain.Document, int64, error) {
 	items, total, err := model.KBDocumentDao.ListByKbID(kbID, page, pageSize)
 	if err != nil {
@@ -161,14 +178,17 @@ func (a *DocumentRepositoryAdapter) CreateInTx(ctx context.Context, doc *domain.
 	return db.Create(FromDomainDocument(doc)).Error
 }
 
+// UpdateStatus 更新文档状态和错误信息。
 func (a *DocumentRepositoryAdapter) UpdateStatus(ctx context.Context, id uint64, status domain.DocumentStatus, errorMsg string) error {
 	return model.KBDocumentDao.UpdateStatus(id, model.KBDocumentStatus(status), errorMsg)
 }
 
+// UpdateChunkCount 更新文档的切片数量。
 func (a *DocumentRepositoryAdapter) UpdateChunkCount(ctx context.Context, id uint64, chunkCount int) error {
 	return model.KBDocumentDao.UpdateChunkCount(id, chunkCount)
 }
 
+// SoftDelete 软删文档。
 func (a *DocumentRepositoryAdapter) SoftDelete(ctx context.Context, id uint64) error {
 	return model.KBDocumentDao.SoftDelete(id)
 }
@@ -206,10 +226,12 @@ func (a *DocumentRepositoryAdapter) ListByKbIDForDelete(ctx context.Context, kbI
 // IngestJobRepositoryAdapter 任务仓储适配器，包装现有 model.KBIngestJobDao。
 type IngestJobRepositoryAdapter struct{}
 
+// NewIngestJobRepositoryAdapter 创建任务仓储适配器。
 func NewIngestJobRepositoryAdapter() *IngestJobRepositoryAdapter {
 	return &IngestJobRepositoryAdapter{}
 }
 
+// GetByID 根据 ID 获取任务。
 func (a *IngestJobRepositoryAdapter) GetByID(ctx context.Context, id uint64) (*domain.IngestJob, error) {
 	job, err := model.KBIngestJobDao.GetByID(id)
 	if err != nil {
@@ -218,6 +240,7 @@ func (a *IngestJobRepositoryAdapter) GetByID(ctx context.Context, id uint64) (*d
 	return ToDomainIngestJob(job), nil
 }
 
+// GetLatestByDocumentID 获取文档的最新任务。
 func (a *IngestJobRepositoryAdapter) GetLatestByDocumentID(ctx context.Context, documentID uint64) (*domain.IngestJob, error) {
 	job, err := model.KBIngestJobDao.GetLatestByDocumentID(documentID)
 	if err != nil {
@@ -226,6 +249,7 @@ func (a *IngestJobRepositoryAdapter) GetLatestByDocumentID(ctx context.Context, 
 	return ToDomainIngestJob(job), nil
 }
 
+// ListByKbID 按知识库 ID 分页列出任务，可按状态过滤。
 func (a *IngestJobRepositoryAdapter) ListByKbID(ctx context.Context, kbID uint64, status *domain.JobStatus, page, pageSize int) ([]*domain.IngestJob, int64, error) {
 	var modelStatus *model.KBIngestJobStatus
 	if status != nil {

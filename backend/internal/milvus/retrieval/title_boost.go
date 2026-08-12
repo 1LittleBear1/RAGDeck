@@ -10,6 +10,8 @@ import (
 
 const titleMatchBoostVersion = "title-match-boost-v1"
 
+// applyTitleMatchBoost 对短精确查询应用标题匹配加权，提升标题/层级路径与查询精确匹配的文档分数。
+// 仅对短精确查询（<=12字符、<=3词）生效，加权幅度 0.30~0.40。
 func applyTitleMatchBoost(query string, docs []*schema.Document) []*schema.Document {
 	if len(docs) <= 1 {
 		return docs

@@ -19,6 +19,7 @@ type RAGUser struct {
 	Tenant *RAGTenant `json:"tenant,omitempty" gorm:"foreignKey:TenantID"`
 }
 
+// TableName 指定 RAGUser 对应的数据库表名。
 func (RAGUser) TableName() string {
 	return "rag_user"
 }

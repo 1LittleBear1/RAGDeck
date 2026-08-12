@@ -15,10 +15,14 @@ import (
 
 var tenantUsageRepo *repository.RAGTenantUsageRepository
 
+// InitTenantHandler 初始化租户用量 handler 的 repository 依赖（注入 *gorm.DB）。
 func InitTenantHandler(db *gorm.DB) {
 	tenantUsageRepo = repository.NewRAGTenantUsageRepository(db)
 }
 
+// GetTenant 处理获取当前租户信息的请求。
+// 请求：需登录，从鉴权上下文取 tenantID；调用 tenantRepo.GetByID 加载租户，
+// 返回 authpkg.TenantResponse（含套餐、配额上限等）。
 func GetTenant(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.TenantID == 0 {
@@ -47,6 +51,12 @@ func GetTenant(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetTenantUsage 处理获取当前租户用量统计的请求。
+// 请求：需登录，从鉴权上下文取 tenantID；调用 tenantUsageRepo 分别聚合统计 KB 数、文档数、存储字节数，
+// 叠加当日 API 调用次数，返回 authpkg.TenantUsageResponse（含用量与配额上限）。
+//
+// PERF-01：使用 3 次独立聚合查询（CountKnowledgeBases/CountDocuments/SumStorageBytes，固定次数，非 N+1），
+// 未按 KB 维度循环查询统计。
 func GetTenantUsage(ctx context.Context, c *app.RequestContext) {
 	identity := authpkg.GetIdentity(ctx)
 	if identity.TenantID == 0 {

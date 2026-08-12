@@ -35,6 +35,7 @@ import type {
 } from '@/types/kb';
 import { ActionEmpty } from './ui/action-empty';
 import { PageHeader } from './ui/page-header';
+import { RetrievalTraceDiagnostics } from './retrieval-trace-diagnostics';
 
 const { Title, Paragraph, Text } = Typography;
 
@@ -328,6 +329,8 @@ export function RetrievalDebugPage() {
               description={contractGaps.join('、')}
             />
           ) : null}
+
+          <RetrievalTraceDiagnostics trace={trace} />
 
           <Collapse
             defaultActiveKey={['query', 'routes', 'topk', 'evidence', 'citation', 'final']}

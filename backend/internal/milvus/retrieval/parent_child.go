@@ -12,19 +12,20 @@ import (
 )
 
 const (
-	parentFillStrategyParentOnly           = "parent_only"
-	parentFillStrategySiblingWindow        = "sibling_window"
-	parentFillStrategySectionWindow        = "section_window"
-	parentFillStrategyChildFirstWithParent = "child_first_with_parent_summary"
-	parentFillStrategyChildOnly            = "child_only"
+	parentFillStrategyParentOnly           = "parent_only"                      // 仅填充父文档
+	parentFillStrategySiblingWindow        = "sibling_window"                   // 兄弟窗口策略
+	parentFillStrategySectionWindow        = "section_window"                   // 章节窗口策略
+	parentFillStrategyChildFirstWithParent = "child_first_with_parent_summary"  // 子文档优先 + 父文档摘要策略
+	parentFillStrategyChildOnly            = "child_only"                       // 仅子文档（无填充）
 
-	ParentFillReasonApplied             = "applied"
-	ParentFillReasonSkippedUnavailable  = "parent_child_unavailable"
-	ParentFillReasonSkippedInsufficient = "insufficient_context"
-	ParentFillReasonQueryFailed         = "query_failed"
-	ParentFillReasonBudgetLimited       = "budget_limited"
+	ParentFillReasonApplied             = "applied"                    // 成功应用父文档填充
+	ParentFillReasonSkippedUnavailable  = "parent_child_unavailable"   // 跳过：父子关系不可用
+	ParentFillReasonSkippedInsufficient = "insufficient_context"       // 跳过：上下文不足
+	ParentFillReasonQueryFailed         = "query_failed"               // 跳过：查询失败
+	ParentFillReasonBudgetLimited       = "budget_limited"             // 跳过：Token 预算限制
 )
 
+// ParentChildConfig 父子文档填充配置，控制上下文扩展的策略和约束。
 type ParentChildConfig struct {
 	Enabled      bool
 	FillStrategy string
@@ -32,6 +33,7 @@ type ParentChildConfig struct {
 	MaxTokens    int
 }
 
+// ParentChildFillStats 父子文档填充统计信息，记录填充操作的结果。
 type ParentChildFillStats struct {
 	FilledCount   int
 	FallbackCount int
@@ -101,6 +103,9 @@ func buildParentChildQueryExecutor(client milvusClient.Client) parentChildQueryE
 	}
 }
 
+// Fill 对文档列表执行父子文档填充，为每个子文档补充父文档和兄弟文档的上下文。
+// 入参 docs 为检索到的子文档列表，返回填充后的文档列表和统计信息。
+// 填充策略由配置决定，支持父文档、兄弟窗口、章节窗口、子文档优先等模式。
 func (p *parentChildPostProcessor) Fill(ctx context.Context, docs []*schema.Document) ([]*schema.Document, ParentChildFillStats) {
 	stats := ParentChildFillStats{
 		Strategy: p.config.FillStrategy,
@@ -204,6 +209,8 @@ func filledParentDedupeKey(doc *schema.Document) string {
 	return documentID + ":parent:" + parentID
 }
 
+// fillDocument 对单个子文档执行父子填充，查询父文档和兄弟文档并组装上下文。
+// 返回填充后的文档、是否成功填充、新增 Token 数、填充原因和错误。
 func (p *parentChildPostProcessor) fillDocument(ctx context.Context, doc *schema.Document) (*schema.Document, bool, int, string, error) {
 	if doc == nil {
 		return nil, false, 0, "", nil
@@ -482,6 +489,8 @@ func (p *parentChildPostProcessor) buildFilledContent(childDoc *schema.Document,
 	}
 }
 
+// buildWindowedContent 构建窗口模式的填充内容，以子文档为中心向两侧扩展上下文。
+// 返回组装后的文本内容、新增文档数、新增 Token 数和填充原因。
 func (p *parentChildPostProcessor) buildWindowedContent(childDoc *schema.Document, candidates []*schema.Document) (string, int, int, string) {
 	selected := selectDocsAroundChild(candidates, childDoc, p.config.MaxTokens)
 	if len(selected) <= 1 {
@@ -522,6 +531,8 @@ func (p *parentChildPostProcessor) buildWindowedContent(childDoc *schema.Documen
 	return strings.Join(parts, "\n\n"), addedCount, addedTokens, reason
 }
 
+// buildChildFirstContent 构建子文档优先模式的内容，将子文档作为主要证据，父文档作为上下文补充。
+// 返回组装后的文本、新增文档数、新增 Token 数和填充原因。
 func (p *parentChildPostProcessor) buildChildFirstContent(childDoc *schema.Document, candidates []*schema.Document) (string, int, int, string) {
 	selected := selectDocsAroundChild(candidates, childDoc, p.config.MaxTokens)
 	childKey := buildDedupeKey(childDoc)
@@ -563,6 +574,8 @@ func (p *parentChildPostProcessor) buildChildFirstContent(childDoc *schema.Docum
 	return content, addedCount, addedTokens, reason
 }
 
+// selectDocsAroundChild 以子文档为中心，在 Token 预算内选择左右相邻的文档。
+// 采用交替扩展策略（先左后右），确保子文档上下文的连续性。
 func selectDocsAroundChild(candidates []*schema.Document, childDoc *schema.Document, maxTokens int) []*schema.Document {
 	if len(candidates) == 0 {
 		return []*schema.Document{cloneDocumentWithMetadata(childDoc)}

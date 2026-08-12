@@ -16,30 +16,37 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
+// strategyFlagListResponse 策略特性标志列表响应体
 type strategyFlagListResponse struct {
-	Items []govinterfaces.FlagStateDTO `json:"items"`
+	Items []govinterfaces.FlagStateDTO `json:"items"` // 特性标志状态列表
 }
 
+// updateStrategyFlagRequest 更新策略特性标志的请求参数
 type updateStrategyFlagRequest struct {
-	Enabled           bool   `json:"enabled"`
-	Status            string `json:"status"`
-	RolloutPercentage int    `json:"rollout_percentage"`
-	Reason            string `json:"reason"`
+	Enabled           bool   `json:"enabled"`            // 是否启用该特性标志
+	Status            string `json:"status"`             // 标志状态（如 enabled/disabled/rolling_out）
+	RolloutPercentage int    `json:"rollout_percentage"` // 灰度发布百分比（0-100）
+	Reason            string `json:"reason"`             // 变更原因说明
 }
 
+// strategyVersionListResponse 策略版本列表响应体（含分页信息）
 type strategyVersionListResponse struct {
-	Items    []govinterfaces.VersionRecordDTO `json:"items"`
-	Total    int                              `json:"total"`
-	Page     int                              `json:"page"`
-	PageSize int                              `json:"page_size"`
+	Items    []govinterfaces.VersionRecordDTO `json:"items"`     // 版本记录列表
+	Total    int                              `json:"total"`     // 总记录数
+	Page     int                              `json:"page"`      // 当前页码
+	PageSize int                              `json:"page_size"` // 每页条数
 }
 
+// rollbackStrategyRequest 策略回滚请求参数
 type rollbackStrategyRequest struct {
-	TargetVersion string   `json:"target_version"`
-	FlagKeys      []string `json:"flag_keys"`
-	Reason        string   `json:"reason"`
+	TargetVersion string   `json:"target_version"` // 目标回滚版本号，为空时回滚到阶段2基线
+	FlagKeys      []string `json:"flag_keys"`      // 需要回滚的特性标志键列表
+	Reason        string   `json:"reason"`         // 回滚原因说明
 }
 
+// ListStrategyFlags 列出当前所有策略治理特性标志的状态。
+// 处理 GET 请求，调用 governanceinfra.StrategyGovernanceService.ListFlags 获取全部标志，
+// 转换为 FlagStateDTO 列表后返回 strategyFlagListResponse。
 func ListStrategyFlags(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -60,6 +67,10 @@ func ListStrategyFlags(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// UpdateStrategyFlag 更新指定策略特性标志的状态。
+// 处理 PATCH/PUT 请求，从路径参数 flag_key 获取标志键，绑定 updateStrategyFlagRequest 请求体，
+// 调用 governanceinfra.StrategyGovernanceService.UpdateFlag 更新标志，
+// 并通过 persistAuditEvent 记录审计事件，返回更新后的 FlagStateDTO。
 func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -105,6 +116,10 @@ func UpdateStrategyFlag(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, govinterfaces.ToFlagStateDTO(state))
 }
 
+// ListStrategyVersions 分页列出策略版本记录。
+// 处理 GET 请求，支持按 flag_key 过滤（仅允许受管理的特性标志），
+// 调用 governanceinfra.StrategyGovernanceService.ListVersions 获取版本列表，
+// 返回 strategyVersionListResponse（含分页信息）。
 func ListStrategyVersions(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -145,6 +160,10 @@ func ListStrategyVersions(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+// GetStrategyVersion 获取指定策略版本的详情。
+// 处理 GET 请求，从路径参数 version_id 获取版本 ID，
+// 调用 governanceinfra.StrategyGovernanceService.GetVersion 查询版本记录，
+// 不存在则返回 404，存在则返回 VersionRecordDTO。
 func GetStrategyVersion(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -170,6 +189,10 @@ func GetStrategyVersion(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, govinterfaces.ToVersionRecordDTO(record))
 }
 
+// RollbackStrategy 回滚策略到指定版本。
+// 处理 POST 请求，绑定 rollbackStrategyRequest 请求体，
+// 调用 governanceinfra.StrategyGovernanceService.Rollback 执行回滚（target_version 为空时回滚到阶段2基线），
+// 并通过 persistAuditEvent 记录审计事件，返回 RollbackResultDTO。
 func RollbackStrategy(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

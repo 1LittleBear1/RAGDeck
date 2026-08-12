@@ -17,18 +17,21 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
+// buildCandidateIndexRequest 构建候选索引请求体。
 type buildCandidateIndexRequest struct {
-	IndexVersion string `json:"index_version"`
-	ProfileName  string `json:"profile_name"`
-	Reason       string `json:"reason"`
+	IndexVersion string `json:"index_version"` // 索引版本号（为空时自动生成）
+	ProfileName  string `json:"profile_name"`  // 构建配置 Profile 名称
+	Reason       string `json:"reason"`        // 构建原因
 }
 
+// indexRegistryListResponse 索引注册表列表响应体。
 type indexRegistryListResponse struct {
-	Items []*model.KBIndexRegistry `json:"items"`
+	Items []*model.KBIndexRegistry `json:"items"` // 索引注册记录列表
 }
 
+// indexOperationListResponse 索引操作日志列表响应体。
 type indexOperationListResponse struct {
-	Items []*model.KBIndexOperationLog `json:"items"`
+	Items []*model.KBIndexOperationLog `json:"items"` // 操作日志列表
 }
 
 func ListIndexRegistry(ctx context.Context, c *app.RequestContext) {
@@ -99,6 +102,9 @@ func BuildCandidateIndex(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, record)
 }
 
+// GetIndexHealth 处理查询索引健康状态的请求。
+// 请求：需管理员权限，路径参数 index_version；调用 indexlifecycle.HealthCheck，
+// 返回健康检查报告。
 func GetIndexHealth(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -116,6 +122,9 @@ func GetIndexHealth(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, report)
 }
 
+// SwitchActiveIndex 处理切换活跃索引的请求。
+// 请求：需管理员权限，路径参数 index_version；调用 indexlifecycle.SwitchActive 切换，
+// 记录审计日志，返回切换结果。
 func SwitchActiveIndex(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -163,6 +172,9 @@ func RollbackActiveIndex(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, result)
 }
 
+// ListIndexOperations 处理列出索引操作日志的请求。
+// 请求：需管理员权限；调用 indexlifecycle.ListOperations 获取最近 100 条操作记录，
+// 返回 indexOperationListResponse。
 func ListIndexOperations(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

@@ -7,6 +7,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+// DebugDocument 调试快照文档，记录单个文档的关键元数据用于调试追踪。
 type DebugDocument struct {
 	DocumentID         uint64                 `json:"document_id,omitempty"`
 	ChunkID            string                 `json:"chunk_id,omitempty"`
@@ -31,6 +32,7 @@ type DebugDocument struct {
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
 }
 
+// RouteDebugHit 路由调试命中信息，记录单路检索（dense/sparse）的详细执行情况。
 type RouteDebugHit struct {
 	Route                  string            `json:"route"`
 	Query                  string            `json:"query,omitempty"`
@@ -50,6 +52,7 @@ type RouteDebugHit struct {
 	Error                  string            `json:"error,omitempty"`
 }
 
+// FusionDebugInfo 融合调试信息，记录融合前后的文档列表和路由参与统计。
 type FusionDebugInfo struct {
 	Before                   []DebugDocument `json:"before,omitempty"`
 	After                    []DebugDocument `json:"after,omitempty"`
@@ -59,12 +62,14 @@ type FusionDebugInfo struct {
 	PrimaryRouteDistribution map[string]int  `json:"primary_route_distribution,omitempty"`
 }
 
+// DedupeDebugInfo 去重调试信息，记录去重前后的文档数量和被移除的文档。
 type DedupeDebugInfo struct {
 	BeforeCount int             `json:"before_count"`
 	AfterCount  int             `json:"after_count"`
 	Removed     []DebugDocument `json:"removed,omitempty"`
 }
 
+// RerankDebugInfo 重排序调试信息，记录重排前后的文档列表和重排模型信息。
 type RerankDebugInfo struct {
 	Before        []DebugDocument `json:"before,omitempty"`
 	After         []DebugDocument `json:"after,omitempty"`
@@ -74,6 +79,7 @@ type RerankDebugInfo struct {
 	Reason        string          `json:"reason,omitempty"`
 }
 
+// FilterDebugInfo 过滤调试信息，记录过滤前后的文档数量和丢弃原因。
 type FilterDebugInfo struct {
 	BeforeCount    int             `json:"before_count"`
 	AfterCount     int             `json:"after_count"`
@@ -82,12 +88,14 @@ type FilterDebugInfo struct {
 	TruncateReason string          `json:"truncate_reason,omitempty"`
 }
 
+// ParentChildDebugInfo 父子填充调试信息，记录子文档命中和父文档上下文扩展情况。
 type ParentChildDebugInfo struct {
 	ChildHits      []DebugDocument `json:"child_hits,omitempty"`
 	ParentContexts []DebugDocument `json:"parent_contexts,omitempty"`
 	FallbackReason string          `json:"fallback_reason,omitempty"`
 }
 
+// DegradationDebugInfo 降级调试信息，记录检索过程中的降级事件和降级策略。
 type DegradationDebugInfo struct {
 	Enabled          bool   `json:"enabled"`
 	Reason           string `json:"reason,omitempty"`
@@ -95,6 +103,7 @@ type DegradationDebugInfo struct {
 	ErrorCode        string `json:"error_code,omitempty"`
 }
 
+// DebugTrace 完整的检索调试追踪，记录混合检索流水线各阶段的执行细节。
 type DebugTrace struct {
 	RouteHits      []RouteDebugHit      `json:"route_hits,omitempty"`
 	Fusion         FusionDebugInfo      `json:"fusion,omitempty"`
@@ -107,6 +116,7 @@ type DebugTrace struct {
 	Degradation    DegradationDebugInfo `json:"degradation,omitempty"`
 }
 
+// SnapshotDocuments 将文档列表转换为调试快照，提取关键元数据用于调试追踪。
 func SnapshotDocuments(docs []*schema.Document) []DebugDocument {
 	if len(docs) == 0 {
 		return nil
@@ -144,6 +154,7 @@ func SnapshotDocuments(docs []*schema.Document) []DebugDocument {
 	return items
 }
 
+// RemovedSnapshots 计算 before 列表中被移除的文档（不在 after 中），返回其调试快照。
 func RemovedSnapshots(before, after []*schema.Document) []DebugDocument {
 	if len(before) == 0 {
 		return nil
@@ -169,6 +180,7 @@ func RemovedSnapshots(before, after []*schema.Document) []DebugDocument {
 	return SnapshotDocuments(removed)
 }
 
+// SnapshotFusedDocuments 将融合文档列表转换为调试快照，保留融合分数和主路由信息。
 func SnapshotFusedDocuments(docs []*FusedDocument) []DebugDocument {
 	if len(docs) == 0 {
 		return nil
@@ -189,6 +201,7 @@ func SnapshotFusedDocuments(docs []*FusedDocument) []DebugDocument {
 	return items
 }
 
+// RemovedFusedSnapshots 计算融合文档列表中被移除的文档，返回其调试快照。
 func RemovedFusedSnapshots(before []*FusedDocument, after []*schema.Document) []DebugDocument {
 	if len(before) == 0 {
 		return nil
@@ -213,6 +226,7 @@ func RemovedFusedSnapshots(before []*FusedDocument, after []*schema.Document) []
 	return SnapshotFusedDocuments(removed)
 }
 
+// ParentContextSnapshots 提取文档列表中已应用父子填充或有父文档 ID 的文档快照。
 func ParentContextSnapshots(docs []*schema.Document) []DebugDocument {
 	if len(docs) == 0 {
 		return nil

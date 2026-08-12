@@ -18,7 +18,7 @@ const (
 	DefaultRerankVersion        = "jaccard-v1"
 )
 
-// RerankResult carries reranked documents and observable metadata for L5.
+// RerankResult 承载重排后的文档及 L5 可观测元数据。
 type RerankResult struct {
 	Documents  []*schema.Document
 	Model      string
@@ -31,12 +31,12 @@ type RerankResult struct {
 	PostRanks  map[string]int
 }
 
-// Reranker is the configurable rerank interface for hybrid retrieval.
+// Reranker 是混合检索的可配置重排接口。
 type Reranker interface {
 	Rerank(ctx context.Context, query string, docs []*schema.Document) (*RerankResult, error)
 }
 
-// JaccardRerankerConfig configures the fallback Jaccard reranker.
+// JaccardRerankerConfig 配置 Jaccard 兜底重排器。
 type JaccardRerankerConfig struct {
 	OriginalScoreWeight float64
 	TopK                int
@@ -44,12 +44,12 @@ type JaccardRerankerConfig struct {
 	Version             string
 }
 
-// JaccardReranker reranks by mixing original score with lexical query match.
+// JaccardReranker 通过混合原始分数与词法查询匹配进行重排。
 type JaccardReranker struct {
 	config *JaccardRerankerConfig
 }
 
-// NewJaccardReranker creates a new Jaccard reranker.
+// NewJaccardReranker 创建一个新的 Jaccard 重排器。
 func NewJaccardReranker(config *JaccardRerankerConfig) *JaccardReranker {
 	if config == nil {
 		config = &JaccardRerankerConfig{
@@ -74,7 +74,7 @@ func NewJaccardReranker(config *JaccardRerankerConfig) *JaccardReranker {
 	return &JaccardReranker{config: config}
 }
 
-// ConfigurableReranker wraps a primary reranker with timeout and fallback behavior.
+// ConfigurableReranker 包装主重排器，支持超时与回退行为。
 type ConfigurableReranker struct {
 	modelName string
 	timeout   time.Duration
@@ -82,7 +82,7 @@ type ConfigurableReranker struct {
 	fallback  Reranker
 }
 
-// NewConfigurableReranker creates a reranker that can fall back on timeout or error.
+// NewConfigurableReranker 创建一个在超时或出错时可回退的重排器。
 func NewConfigurableReranker(modelName string, timeout time.Duration, primary, fallback Reranker) *ConfigurableReranker {
 	name := strings.TrimSpace(modelName)
 	if name == "" {
@@ -96,7 +96,7 @@ func NewConfigurableReranker(modelName string, timeout time.Duration, primary, f
 	}
 }
 
-// Rerank runs the primary reranker first and falls back when needed.
+// Rerank 先运行主重排器，必要时回退到备用重排器。
 func (r *ConfigurableReranker) Rerank(ctx context.Context, query string, docs []*schema.Document) (*RerankResult, error) {
 	if len(docs) == 0 {
 		return &RerankResult{
@@ -160,7 +160,7 @@ func classifyRerankFallbackReason(ctx context.Context, err error) string {
 	return "error"
 }
 
-// Rerank reranks the documents and annotates them with L5 metadata.
+// Rerank 对文档重排并标注 L5 元数据。
 func (r *JaccardReranker) Rerank(ctx context.Context, query string, docs []*schema.Document) (*RerankResult, error) {
 	start := time.Now()
 	if err := ctx.Err(); err != nil {

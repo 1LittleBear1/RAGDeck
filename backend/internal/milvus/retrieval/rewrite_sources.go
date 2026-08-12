@@ -7,12 +7,15 @@ import (
 	"sync"
 )
 
+// StaticDomainTermProvider 静态领域术语提供者，维护多作用域的术语词典。
+// 支持按知识库、语言、类别等维度注册术语映射，查询时自动匹配命中术语。
 type StaticDomainTermProvider struct {
 	mu      sync.RWMutex
 	version string
 	scopes  map[string]map[string][]string
 }
 
+// NewStaticDomainTermProvider 创建静态领域术语提供者，预注册全局和语言特定的术语词典。
 func NewStaticDomainTermProvider(version string) *StaticDomainTermProvider {
 	if strings.TrimSpace(version) == "" {
 		version = defaultDomainDictionaryVersion
@@ -50,6 +53,7 @@ func NewStaticDomainTermProvider(version string) *StaticDomainTermProvider {
 	return provider
 }
 
+// RegisterScope 注册指定作用域的术语词典，支持并发安全写入。
 func (p *StaticDomainTermProvider) RegisterScope(scope string, terms map[string][]string) {
 	scope = strings.TrimSpace(strings.ToLower(scope))
 	if scope == "" || len(terms) == 0 {
@@ -81,6 +85,8 @@ func (p *StaticDomainTermProvider) RegisterScope(scope string, terms map[string]
 	p.scopes[scope] = normalized
 }
 
+// Resolve 解析查询中的领域术语，根据查询上下文匹配各作用域的术语词典。
+// 返回 DomainTermResolution 包含命中术语和扩展词映射。
 func (p *StaticDomainTermProvider) Resolve(ctx context.Context, request QueryRewriteRequest) DomainTermResolution {
 	select {
 	case <-ctx.Done():
@@ -131,10 +137,12 @@ func (p *StaticDomainTermProvider) Resolve(ctx context.Context, request QueryRew
 	return resolution
 }
 
+// HeuristicModelRewriteAssistant 启发式模型辅助改写器，基于预置知识库提供术语扩展建议。
 type HeuristicModelRewriteAssistant struct {
 	knowledge map[string]ModelRewriteSuggestion
 }
 
+// NewHeuristicModelRewriteAssistant 创建启发式模型辅助改写器，预置 AQS、CAS、GMP、STW、TLAB 等技术术语知识。
 func NewHeuristicModelRewriteAssistant() *HeuristicModelRewriteAssistant {
 	return &HeuristicModelRewriteAssistant{
 		knowledge: map[string]ModelRewriteSuggestion{
@@ -171,6 +179,7 @@ func NewHeuristicModelRewriteAssistant() *HeuristicModelRewriteAssistant {
 	}
 }
 
+// Assist 执行启发式模型辅助改写，根据查询中的已知术语返回扩展建议。
 func (a *HeuristicModelRewriteAssistant) Assist(ctx context.Context, request ModelRewriteRequest) (ModelRewriteSuggestion, error) {
 	select {
 	case <-ctx.Done():

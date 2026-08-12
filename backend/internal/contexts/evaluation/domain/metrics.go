@@ -80,7 +80,7 @@ func ComputeNDCG(relevantIDs, resultIDs []string, k int) float64 {
 	return dcg / idcg
 }
 
-// ComputeCitationAccuracy 计算引用准确率（命中目标数/目标总数）。
+// ComputeCitationAccuracy 计算 Citation Target 召回率，保留函数名用于兼容旧调用方。
 func ComputeCitationAccuracy(expected []CitationTarget, relevantIDs []string, results []RetrievedItem, k int) float64 {
 	if k <= 0 {
 		return 0
@@ -218,16 +218,25 @@ func AggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duratio
 	emptyRate := 0.0
 	denseContribution := 0.0
 	sparseContribution := 0.0
+	retrievalApplicable := 0
+	citationApplicable := 0
 	ingestLatencies := make([]float64, 0, len(queryMetrics))
 	embeddingTextLengths := make([]int, 0, len(queryMetrics))
 	chunksPerDocument := make([]int, 0, len(queryMetrics))
 	for _, metric := range queryMetrics {
-		recall += metric.RecallAtK
-		mrr += metric.MRR
-		ndcg += metric.NDCG
-		citationAccuracy += metric.CitationAccuracy
-		citationPrecision += metric.CitationPrecision
-		citationRecall += metric.CitationRecall
+		if metric.RetrievalMetricsApplicable {
+			recall += metric.RecallAtK
+			mrr += metric.MRR
+			ndcg += metric.NDCG
+			retrievalApplicable++
+		}
+		if metric.CitationMetricsApplicable {
+			// citation_accuracy 是 citation_target_recall 的兼容字段，两者必须同源。
+			citationAccuracy += metric.CitationRecall
+			citationPrecision += metric.CitationPrecision
+			citationRecall += metric.CitationRecall
+			citationApplicable++
+		}
 		longDocCompleteness += metric.LongDocCompleteness
 		contextualRecallGain += metric.ContextualRecallGain
 		chunkPurity += metric.ChunkPurity
@@ -284,13 +293,21 @@ func AggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duratio
 	if count == 0 {
 		count = 1
 	}
+	retrievalCount := float64(retrievalApplicable)
+	if retrievalCount == 0 {
+		retrievalCount = 1
+	}
+	citationCount := float64(citationApplicable)
+	if citationCount == 0 {
+		citationCount = 1
+	}
 	return AggregateMetrics{
-		RecallAtK:                recall / count,
-		MRR:                      mrr / count,
-		NDCG:                     ndcg / count,
-		CitationAccuracy:         citationAccuracy / count,
-		CitationPrecision:        citationPrecision / count,
-		CitationRecall:           citationRecall / count,
+		RecallAtK:                recall / retrievalCount,
+		MRR:                      mrr / retrievalCount,
+		NDCG:                     ndcg / retrievalCount,
+		CitationAccuracy:         citationAccuracy / citationCount,
+		CitationPrecision:        citationPrecision / citationCount,
+		CitationRecall:           citationRecall / citationCount,
 		LongDocCompleteness:      longDocCompleteness / count,
 		ContextualRecallGain:     contextualRecallGain / count,
 		ChunkPurity:              chunkPurity / count,
@@ -319,6 +336,14 @@ func AggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duratio
 		P95LatencyMS:             percentileLatency(latencies, 95),
 		AvgLatencyMS:             averageLatency(latencies),
 		TotalLatency:             totalLatency,
+		Applicability: map[string]MetricApplicability{
+			"recall_at_k":               {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
+			"mrr":                       {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
+			"ndcg":                      {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
+			"citation_target_recall":    {ApplicableCount: citationApplicable, TotalCount: len(queryMetrics)},
+			"citation_target_precision": {ApplicableCount: citationApplicable, TotalCount: len(queryMetrics)},
+			"p95_latency_ms":            {ApplicableCount: len(latencies), TotalCount: len(queryMetrics)},
+		},
 	}
 }
 

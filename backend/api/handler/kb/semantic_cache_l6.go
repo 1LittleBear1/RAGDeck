@@ -44,6 +44,7 @@ type semanticCacheBenefitSummary struct {
 	ObservabilityHealthy  bool    `json:"observability_healthy"`
 }
 
+// semanticCacheReportResponse 语义缓存 L6 综合报告响应。
 type semanticCacheReportResponse struct {
 	GeneratedAt           time.Time                         `json:"generated_at"`
 	Phase                 string                            `json:"phase"`
@@ -60,6 +61,9 @@ type semanticCacheReportResponse struct {
 	NextActions           []string                          `json:"next_actions"`
 }
 
+// GetSemanticCacheReport 处理获取语义缓存 L6 综合报告的请求。
+// 请求：需管理员权限；汇总 Gate 结果、发布摘要、实施流程、测试覆盖和收益数据，
+// 返回 semanticCacheReportResponse。
 func GetSemanticCacheReport(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

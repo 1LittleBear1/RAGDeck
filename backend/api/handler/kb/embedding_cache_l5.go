@@ -19,31 +19,36 @@ var (
 	}
 )
 
+// embeddingCacheGateResponse Embedding Cache L5 Gate 判定结果。
 type embeddingCacheGateResponse struct {
-	GeneratedAt              time.Time `json:"generated_at"`
-	Passed                   bool      `json:"passed"`
-	Enabled                  bool      `json:"enabled"`
-	HitRate                  float64   `json:"hit_rate"`
-	LookupP95Ms              int64     `json:"lookup_p95_ms"`
-	IsolationGuardPassed     bool      `json:"isolation_guard_passed"`
-	LatencyGuardPassed       bool      `json:"latency_guard_passed"`
-	ObservabilityGuardPassed bool      `json:"observability_guard_passed"`
-	RollbackReady            bool      `json:"rollback_ready"`
-	HitCount                 int       `json:"hit_count"`
-	LookupCount              int       `json:"lookup_count"`
-	Risks                    []string  `json:"risks"`
+	GeneratedAt              time.Time `json:"generated_at"`               // 生成时间
+	Passed                   bool      `json:"passed"`                    // Gate 是否通过
+	Enabled                  bool      `json:"enabled"`                   // 缓存是否启用
+	HitRate                  float64   `json:"hit_rate"`                  // 命中率
+	LookupP95Ms              int64     `json:"lookup_p95_ms"`             // 查询 P95 延迟（毫秒）
+	IsolationGuardPassed     bool      `json:"isolation_guard_passed"`    // 隔离性守卫是否通过
+	LatencyGuardPassed       bool      `json:"latency_guard_passed"`      // 延迟守卫是否通过
+	ObservabilityGuardPassed bool      `json:"observability_guard_passed"` // 可观测性守卫是否通过
+	RollbackReady            bool      `json:"rollback_ready"`            // 回滚是否就绪
+	HitCount                 int       `json:"hit_count"`                 // 命中数
+	LookupCount              int       `json:"lookup_count"`              // 查询数
+	Risks                    []string  `json:"risks"`                     // 风险列表
 }
 
+// embeddingCacheAcceptanceResponse Embedding Cache L5 验收响应。
 type embeddingCacheAcceptanceResponse struct {
-	GeneratedAt     time.Time                  `json:"generated_at"`
-	Phase           string                     `json:"phase"`
-	Gate            embeddingCacheGateResponse `json:"gate"`
-	CanaryPlan      []string                   `json:"canary_plan"`
-	RollbackPlan    []string                   `json:"rollback_plan"`
-	Accepted        bool                       `json:"accepted"`
-	AcceptanceNotes []string                   `json:"acceptance_notes"`
+	GeneratedAt     time.Time                  `json:"generated_at"`     // 生成时间
+	Phase           string                     `json:"phase"`           // 阶段标识
+	Gate            embeddingCacheGateResponse `json:"gate"`            // Gate 判定结果
+	CanaryPlan      []string                   `json:"canary_plan"`     // 灰度计划
+	RollbackPlan    []string                   `json:"rollback_plan"`   // 回滚计划
+	Accepted        bool                       `json:"accepted"`        // 是否通过验收
+	AcceptanceNotes []string                   `json:"acceptance_notes"` // 验收备注
 }
 
+// GetEmbeddingCacheGate 处理获取 Embedding Cache Gate 判定结果的请求。
+// 请求：需管理员权限；计算过去 24 小时的缓存命中率、P95 延迟等指标，
+// 返回 embeddingCacheGateResponse。
 func GetEmbeddingCacheGate(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -51,6 +56,9 @@ func GetEmbeddingCacheGate(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, computeEmbeddingCacheGate(time.Now().UTC()))
 }
 
+// GetEmbeddingCacheAcceptance 处理获取 Embedding Cache L5 验收报告的请求。
+// 请求：需管理员权限；基于 Gate 结果生成验收判定、灰度计划和回滚计划，
+// 返回 embeddingCacheAcceptanceResponse。
 func GetEmbeddingCacheAcceptance(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

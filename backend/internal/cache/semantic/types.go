@@ -43,12 +43,15 @@ type Entry struct {
 	LastHitAt        time.Time       `json:"last_hit_at"`
 }
 
+// LookupResult 语义缓存候选查询结果，包含 scope 信息和候选条目列表。
 type LookupResult struct {
 	Scope          Scope
 	Candidates     []*Entry
 	CandidateCount int
 }
 
+// Normalize 对 Scope 做标准化：排序并去重 KBIDs，去除字段前后空白。
+// 确保 [1,2] 和 [2,1] 等价 scope 生成同一组 key。
 func (s Scope) Normalize() Scope {
 	// 先排序再去重，是为了让 [1,2] 和 [2,1] 这种等价 scope 生成同一组 key。
 	normalized := Scope{
@@ -72,6 +75,7 @@ func (s Scope) Normalize() Scope {
 	return normalized
 }
 
+// Validate 校验 Scope 的必填字段：TenantID、KBIDs、StrategyVersion、QueryType 均不能为空。
 func (s Scope) Validate() error {
 	normalized := s.Normalize()
 	if normalized.TenantID == 0 {
@@ -89,6 +93,8 @@ func (s Scope) Validate() error {
 	return nil
 }
 
+// Validate 校验 Entry 的完整性：Scope、Query、QueryEmbedding、ResponsePayload、TopK 均需合法。
+// 当前阶段只允许缓存 retrieve 结果（ResultPayload 为 "retrieve_result_only"）。
 func (e *Entry) Validate() error {
 	if e == nil {
 		return fmt.Errorf("entry is nil")
@@ -119,6 +125,7 @@ func (e *Entry) Validate() error {
 	return nil
 }
 
+// Scope 从 Entry 中提取其所属的 Scope 信息。
 func (e *Entry) Scope() Scope {
 	return Scope{
 		TenantID:        e.TenantID,

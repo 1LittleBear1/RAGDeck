@@ -11,10 +11,13 @@ import (
 
 // CreateDatasetRequest 创建评估数据集的 application 层请求。
 type CreateDatasetRequest struct {
-	Name        string
-	Description string
-	KBID        uint64
-	CreatedBy   uint
+	TenantID            uint64
+	Name                string
+	Description         string
+	CoverageDescription string
+	Purpose             string
+	KBID                uint64
+	CreatedBy           uint
 }
 
 // CreateCaseRequest 创建评估用例的 application 层请求。
@@ -94,17 +97,59 @@ func (s *EvalDatasetService) CreateDataset(ctx context.Context, req CreateDatase
 	}
 
 	dataset := &domain.EvalDataset{
-		Name:        name,
-		Description: strings.TrimSpace(req.Description),
-		KbID:        kbID,
-		CaseCount:   0,
-		Status:      domain.EvalDatasetStatusDraft,
-		CreatedBy:   req.CreatedBy,
+		TenantID:            req.TenantID,
+		Version:             1,
+		Name:                name,
+		Description:         strings.TrimSpace(req.Description),
+		CoverageDescription: strings.TrimSpace(req.CoverageDescription),
+		Purpose:             normalizeDatasetPurpose(req.Purpose),
+		KbID:                kbID,
+		CaseCount:           0,
+		Status:              domain.EvalDatasetStatusDraft,
+		CreatedBy:           req.CreatedBy,
 	}
 	if err := s.datasetRepo.Create(ctx, dataset); err != nil {
 		return nil, fmt.Errorf("failed to create evaluation dataset: %w", err)
 	}
 	return dataset, nil
+}
+
+// CloneDataset 将任意历史版本复制为新的草稿版本，避免修改 ready 数据。
+func (s *EvalDatasetService) CloneDataset(ctx context.Context, sourceID uint64, createdBy uint) (*domain.EvalDataset, error) {
+	source, err := s.datasetRepo.GetByID(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	clone := &domain.EvalDataset{TenantID: source.TenantID, Version: source.Version + 1, ParentID: &source.ID, Name: source.Name, Description: source.Description, CoverageDescription: source.CoverageDescription, Purpose: source.Purpose, KbID: source.KbID, Status: domain.EvalDatasetStatusDraft, CreatedBy: createdBy}
+	if err := s.datasetRepo.Create(ctx, clone); err != nil {
+		return nil, fmt.Errorf("failed to clone evaluation dataset: %w", err)
+	}
+	cases, err := s.caseRepo.ListAllByDatasetID(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range cases {
+		copied := *item
+		copied.ID = 0
+		copied.DatasetID = clone.ID
+		copied.ValidationStatus = domain.EvalCaseValidationStatusUnchecked
+		copied.ValidationErrors = []string{}
+		if err := s.caseRepo.Create(ctx, &copied); err != nil {
+			return nil, err
+		}
+	}
+	clone.CaseCount = len(cases)
+	if err := s.datasetRepo.UpdateCaseCount(ctx, clone.ID, len(cases)); err != nil {
+		return nil, err
+	}
+	return clone, nil
+}
+
+func normalizeDatasetPurpose(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), domain.EvalDatasetPurposeGroundTruth) {
+		return domain.EvalDatasetPurposeGroundTruth
+	}
+	return domain.EvalDatasetPurposeRegression
 }
 
 // GetDataset 根据 ID 获取评估数据集。
@@ -127,6 +172,9 @@ func (s *EvalDatasetService) CreateCase(ctx context.Context, req CreateCaseReque
 	dataset, err := s.datasetRepo.GetByID(ctx, req.DatasetID)
 	if err != nil {
 		return nil, err
+	}
+	if !dataset.Editable() {
+		return nil, myerrors.NewInvalidParamError("ready or archived dataset is immutable; clone a new version before editing")
 	}
 
 	evalCase, err := buildEvalCase(dataset, req)
@@ -156,6 +204,9 @@ func (s *EvalDatasetService) ImportCases(ctx context.Context, datasetID uint64, 
 	dataset, err := s.datasetRepo.GetByID(ctx, datasetID)
 	if err != nil {
 		return nil, err
+	}
+	if !dataset.Editable() {
+		return nil, myerrors.NewInvalidParamError("ready or archived dataset is immutable; clone a new version before importing")
 	}
 
 	seenInPayload := make(map[string]struct{}, len(items))
