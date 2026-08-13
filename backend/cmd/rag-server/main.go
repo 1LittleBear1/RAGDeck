@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -24,9 +25,11 @@ import (
 	evalpersistence "interview-agents/internal/contexts/evaluation/infrastructure/persistence"
 	appMiddleware "interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
+	"interview-agents/internal/milvus/retrieval"
 	ragmq "interview-agents/internal/ragplatform/mq"
 	"interview-agents/internal/ragqueue"
 	"interview-agents/internal/repository"
+	"interview-agents/internal/service"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -136,6 +139,11 @@ func main() {
 	// 检索诊断接口的 Repository、审计适配器和应用服务只在组合根创建。
 	ragrouter.InitRetrievalDiagnosisHandler(repository.GetDB())
 	// 生产适配器只在组合根创建，Handler 仅持有应用服务接口。
+	modelCipher, err := service.NewModelCredentialCipher([]byte(os.Getenv("MODEL_CREDENTIAL_ENCRYPTION_KEY")))
+	if err != nil {
+		log.Fatalf("[RAG-Server] Failed to initialize model credential cipher: %v", err)
+	}
+	modelCenter := service.NewModelCenterService(repository.GetDB(), modelCipher)
 	kbhandler.InitAnswerHandler(answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{
 		RAGEnabled:                  cfg.RAG.Enabled,
 		AllowDevBypass:              cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled,
@@ -148,7 +156,42 @@ func main() {
 		KnowledgeCollection:         cfg.Milvus.GetCollection("knowledge"),
 		DefaultCollection:           cfg.Milvus.CollectionName,
 		LLM:                         cfg.LLM,
-		MilvusManager:               milvusManager,
+		ResolveLLM: func(ctx context.Context, tenantID, userID uint64) (config.LLMConfig, error) {
+			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfig(tenantID, userID, "knowledge_answer")
+			if errors.Is(resolveErr, service.ErrModelCenterNotFound) {
+				return cfg.LLM, nil
+			}
+			if resolveErr != nil {
+				return config.LLMConfig{}, resolveErr
+			}
+			return config.LLMConfig{
+				APIKey:       runtimeConfig.Primary.APIKey,
+				BaseURL:      runtimeConfig.Primary.BaseURL,
+				ModelName:    runtimeConfig.Primary.ModelID,
+				ProviderName: "openai-compatible",
+			}, nil
+		},
+		ResolveReranker: func(ctx context.Context, tenantID, userID uint64) (retrieval.Reranker, error) {
+			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfig(tenantID, userID, "knowledge_rerank")
+			if errors.Is(resolveErr, service.ErrModelCenterNotFound) {
+				return nil, nil
+			}
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			topN := 10
+			if configured, ok := runtimeConfig.Primary.Parameters["top_n"].(float64); ok && configured > 0 {
+				topN = int(configured)
+			}
+			return retrieval.NewOnlineReranker(
+				strings.TrimRight(runtimeConfig.Primary.BaseURL, "/")+"/rerank",
+				runtimeConfig.Primary.APIKey,
+				runtimeConfig.Primary.ModelID,
+				topN,
+				time.Duration(cfg.RAG.Phase2.RerankTimeoutMS)*time.Millisecond,
+			)
+		},
+		MilvusManager: milvusManager,
 	}), cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled)
 
 	var cancelEvalScheduler context.CancelFunc

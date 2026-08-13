@@ -40,8 +40,17 @@ function renderHome(overrides: Partial<HomePageProps> = {}) {
 
 describe('HomePage', () => {
   it('为桌面端保留人物安全区并使用分级玻璃卡片', () => {
-    renderHome();
+    const { container } = renderHome();
 
+    expect(container.querySelector('main')).toHaveClass('workspace-home-layout', 'max-w-[1440px]');
+    expect(screen.getByRole('heading', { name: '开始' }).closest('header')).toHaveClass(
+      'workspace-home-heading',
+      'w-full'
+    );
+    expect(screen.getByText('从资料到应用').closest('div.workspace-home-left-column')).toBeInTheDocument();
+    expect(screen.getByText('从资料到应用').closest('div.workspace-home-grid')).toHaveClass(
+      '2xl:grid-cols-[360px_minmax(400px,1fr)_minmax(400px,0.95fr)]'
+    );
     expect(screen.getByTestId('workspace-home-subject-safe')).toBeInTheDocument();
     expect(screen.getByText('从资料到应用').closest('section')).toHaveClass(
       'workspace-glass--strong'

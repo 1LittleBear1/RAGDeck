@@ -446,7 +446,8 @@ type RAGPhase2Config struct {
 	RewriteMaxExpansions int     `yaml:"rewrite_max_expansions"`
 	RerankTimeoutMS      int     `yaml:"rerank_timeout_ms"`
 	RerankModel          string  `yaml:"rerank_model"`
-	RerankServerAddress  string  `yaml:"rerank_server_address"`
+	RerankAPIURL         string  `yaml:"rerank_api_url"`
+	RerankAPIKey         string  `yaml:"-"`
 }
 
 // RAGPhase3Config Phase 3 高级检索策略配置，包含父子检索、策略 TopK、证据拒绝和引用一致性检查
@@ -701,6 +702,12 @@ func (c *Config) ValidateRAGPrerequisites() error {
 		}
 		if strings.TrimSpace(c.RAG.Phase2.RerankModel) == "" {
 			return fmt.Errorf("rag advanced rerank enabled but rag.phase2.rerank_model is empty")
+		}
+		if strings.TrimSpace(c.RAG.Phase2.RerankAPIURL) == "" {
+			return fmt.Errorf("rag advanced rerank enabled but rag.phase2.rerank_api_url is empty")
+		}
+		if strings.TrimSpace(c.RAG.Phase2.RerankAPIKey) == "" {
+			return fmt.Errorf("rag advanced rerank enabled but RAG_RERANK_API_KEY is empty")
 		}
 	}
 	if c.RAG.FeatureFlags.EnableParentChildRetrieval {
@@ -1265,8 +1272,11 @@ func (c *Config) applyRAGEnvOverrides() error {
 	if value, ok := os.LookupEnv("RAG_RERANK_MODEL"); ok {
 		c.RAG.Phase2.RerankModel = strings.TrimSpace(value)
 	}
-	if value, ok := os.LookupEnv("RAG_RERANK_SERVER_ADDRESS"); ok {
-		c.RAG.Phase2.RerankServerAddress = strings.TrimSpace(value)
+	if value, ok := os.LookupEnv("RAG_RERANK_API_URL"); ok {
+		c.RAG.Phase2.RerankAPIURL = strings.TrimSpace(value)
+	}
+	if value, ok := os.LookupEnv("RAG_RERANK_API_KEY"); ok {
+		c.RAG.Phase2.RerankAPIKey = strings.TrimSpace(value)
 	}
 	if value, ok := os.LookupEnv("RAG_PARENT_CHILD_FILL_STRATEGY"); ok {
 		c.RAG.Phase3.ParentChildFillStrategy = strings.TrimSpace(value)

@@ -19,12 +19,53 @@ import (
 
 // JWTClaims 自定义 JWT Claims
 type JWTClaims struct {
-	UserID    uint64 `json:"user_id"`
-	TenantID  uint64 `json:"tenant_id"`
-	Role      string `json:"role"`
-	AuthType  string `json:"auth_type"`
-	TokenType string `json:"token_type"`
+	UserID      uint64   `json:"user_id"`
+	TenantID    uint64   `json:"tenant_id"`
+	Role        string   `json:"role"`
+	AuthType    string   `json:"auth_type"`
+	TokenType   string   `json:"token_type"`
+	AppID       string   `json:"app_id,omitempty"`
+	KBIDs       []uint64 `json:"kb_ids,omitempty"`
+	Permissions []string `json:"permissions,omitempty"`
 	jwt.RegisteredClaims
+}
+
+const InternalAgentTokenType = "internal_agent"
+
+// GenerateInternalAgentToken 为内置 Agent 生成短期、受知识库范围约束的调用凭证。
+func (m *JWTManager) GenerateInternalAgentToken(userID, tenantID uint64, role string, kbIDs []uint64, ttl time.Duration) (string, error) {
+	if ttl <= 0 || ttl > 15*time.Minute {
+		return "", fmt.Errorf("internal agent token ttl must be between 1ns and 15m")
+	}
+	claims := JWTClaims{
+		UserID: userID, TenantID: tenantID, Role: role,
+		AuthType: string(AuthTypeInternalAgent), TokenType: InternalAgentTokenType,
+		AppID: "ragdeck-pi-agent", KBIDs: append([]uint64(nil), kbIDs...),
+		Permissions: []string{"retrieve", "diagnosis:read"},
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Issuer:    m.config.Issuer,
+			Audience:  jwt.ClaimStrings{"ragdeck-pi-agent"},
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString([]byte(m.config.Secret))
+}
+
+// ValidateInternalAgentToken 验证内置 Agent 凭证及其专用用途。
+func (m *JWTManager) ValidateInternalAgentToken(tokenString string) (*JWTClaims, error) {
+	claims, err := m.ValidateToken(tokenString)
+	if err != nil {
+		return nil, err
+	}
+	if claims.TokenType != InternalAgentTokenType || claims.AuthType != string(AuthTypeInternalAgent) || claims.AppID != "ragdeck-pi-agent" {
+		return nil, fmt.Errorf("invalid internal agent token purpose")
+	}
+	if len(claims.KBIDs) == 0 {
+		return nil, fmt.Errorf("internal agent token has no knowledge base scope")
+	}
+	return claims, nil
 }
 
 // JWTConfig JWT 配置

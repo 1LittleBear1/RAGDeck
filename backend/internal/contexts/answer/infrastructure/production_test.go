@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	authpkg "interview-agents/internal/auth"
+	"interview-agents/internal/config"
 	answerapp "interview-agents/internal/contexts/answer/application"
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
 	"interview-agents/internal/model"
@@ -54,6 +55,29 @@ func TestAnswerKBAuthorizerEnforcesTenantOwnership(t *testing.T) {
 	}
 	if err := authorizer.Authorize(ctx, []uint64{99999}); answerapp.ErrorCodeOf(err) != answerapp.ErrorCodeKnowledgeBaseNotFound {
 		t.Fatalf("不存在知识库错误码 = %q，期望 knowledge_base_not_found", answerapp.ErrorCodeOf(err))
+	}
+}
+
+func TestAnswerGeneratorResolvesRuntimeModelPerRequest(t *testing.T) {
+	called := false
+	generator := &answerOpenAIGenerator{
+		resolve: func(_ context.Context, tenantID, userID uint64) (config.LLMConfig, error) {
+			called = true
+			if tenantID != 3 || userID != 7 {
+				t.Fatalf("身份 = (%d, %d)，期望 (3, 7)", tenantID, userID)
+			}
+			return config.LLMConfig{}, nil
+		},
+	}
+	ctx := authpkg.WithIdentity(context.Background(), &authpkg.Identity{
+		AuthType: authpkg.AuthTypeJWT, TenantID: 3, UserID: 7,
+	})
+	_, err := generator.Stream(ctx, answerapp.GenerationRequest{Query: "测试"})
+	if !called {
+		t.Fatal("应在每次回答请求中解析模型中心绑定")
+	}
+	if answerapp.ErrorCodeOf(err) != answerapp.ErrorCodeServiceUnavailable {
+		t.Fatalf("错误码 = %q，期望 service_unavailable", answerapp.ErrorCodeOf(err))
 	}
 }
 

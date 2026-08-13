@@ -6,6 +6,7 @@ import {
   BarChartOutlined,
   BookOutlined,
   ControlOutlined,
+  CloudServerOutlined,
   DatabaseOutlined,
   ExperimentOutlined,
   FileSearchOutlined,
@@ -49,6 +50,12 @@ export const workspaceNavItems: NavItem[] = [
     icon: <MessageOutlined />,
   },
   {
+    key: '/model-settings',
+    label: '我的模型',
+    href: '/model-settings',
+    icon: <CloudServerOutlined />,
+  },
+  {
     key: '/agent-diagnostics',
     label: 'Agent 检索诊断',
     href: '/agent-diagnostics',
@@ -75,6 +82,12 @@ export const advancedNavItems: NavItem[] = [
     label: '接入密钥',
     href: '/api-keys',
     icon: <ControlOutlined />,
+  },
+  {
+    key: '/model-settings',
+    label: '我的模型',
+    href: '/model-settings',
+    icon: <CloudServerOutlined />,
   },
   {
     key: '/retrieval-lab',
@@ -259,6 +272,9 @@ export function getSelectedNavKey(pathname: string): string {
   if (pathname.startsWith('/api-keys')) {
     return '/api-keys';
   }
+  if (pathname.startsWith('/model-settings')) {
+    return '/model-settings';
+  }
   if (pathname.startsWith('/agent-diagnostics')) {
     return '/agent-diagnostics';
   }
@@ -360,6 +376,9 @@ export function getBreadcrumbItems(
   }
   if (pathname.startsWith('/api-keys')) {
     return [home, { label: '接入密钥' }];
+  }
+  if (pathname.startsWith('/model-settings')) {
+    return [home, { label: '我的模型' }];
   }
   if (pathname.startsWith('/docs/integration')) {
     return [home, { label: '接入文档' }, { label: '集成指南' }];

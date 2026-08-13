@@ -295,6 +295,17 @@ body {
   min-height: 680px;
 }
 
+@media (min-width: 1536px) {
+  .workspace-home-layout {
+    margin-right: 0;
+    margin-left: 0;
+  }
+
+  .workspace-home-heading {
+    width: 360px;
+  }
+}
+
 @media (max-width: 1279px) {
   .workspace-home-subject-safe {
     display: none;

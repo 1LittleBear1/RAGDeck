@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	kb "interview-agents/api/handler/kb"
 	"interview-agents/api/response"
@@ -68,13 +69,83 @@ type RAGRequestCost struct {
 const (
 	systemTenantID uint64 = 1
 	systemUserID   uint   = 1
+	// internalAgentAPIKeyID 为内置 Agent 检索日志提供稳定的内部作用域，不对应数据库 API Key。
+	internalAgentAPIKeyID uint64 = ^uint64(0)
 )
 
 var (
 	kbTenantRepo             *repository.KBTenantRepository
 	kbPermService            *service.KBPermissionService
 	consumeDailyAPICallQuota = service.ConsumeDailyAPICallQuota
+	internalAgentJWTManager  *auth.JWTManager
 )
+
+// SetInternalAgentJWTManager 注入内置 Agent 短期凭证管理器。
+func SetInternalAgentJWTManager(manager *auth.JWTManager) {
+	internalAgentJWTManager = manager
+}
+
+type issueInternalAgentTokenRequest struct {
+	KBIDs []uint64 `json:"kb_ids"`
+}
+
+// IssueInternalAgentToken 为当前登录用户签发仅供内置 Pi Agent 使用的短期凭证。
+func IssueInternalAgentToken(ctx context.Context, c *app.RequestContext) {
+	identity, ok := auth.GetIdentityOk(ctx)
+	if !ok || identity.AuthType != auth.AuthTypeJWT || identity.TenantID == 0 || identity.UserID == 0 {
+		writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Authenticated user is required")
+		return
+	}
+	if internalAgentJWTManager == nil {
+		writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "Internal Agent token service is unavailable")
+		return
+	}
+	var req issueInternalAgentTokenRequest
+	if err := c.BindAndValidate(&req); err != nil {
+		response.BadRequest(ctx, c, "Invalid request: "+err.Error())
+		return
+	}
+	scope := resolveRequestedKBIDs(RAGRetrieveRequest{KBIDs: req.KBIDs})
+	if len(scope) == 0 {
+		response.BadRequest(ctx, c, "kb_ids is required")
+		return
+	}
+	if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, RAGRetrieveRequest{KBIDs: scope}, true) {
+		return
+	}
+	token, err := internalAgentJWTManager.GenerateInternalAgentToken(uint64(identity.UserID), identity.TenantID, identity.Role, scope, 5*time.Minute)
+	if err != nil {
+		writeRAGError(ctx, c, 500, auth.ErrCodeAPIKeyInactive, "Failed to issue Internal Agent token")
+		return
+	}
+	response.Success(ctx, c, map[string]interface{}{
+		"token": token, "token_type": "Bearer", "expires_in": 300, "kb_ids": scope,
+	})
+}
+
+func containsUint64(values []uint64, expected uint64) bool {
+	for _, value := range values {
+		if value == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func internalAgentIdentity(token string) (*auth.Identity, bool) {
+	if internalAgentJWTManager == nil {
+		return nil, false
+	}
+	claims, err := internalAgentJWTManager.ValidateInternalAgentToken(token)
+	if err != nil {
+		return nil, false
+	}
+	return &auth.Identity{
+		AuthType: auth.AuthTypeInternalAgent, TenantID: claims.TenantID, UserID: uint(claims.UserID),
+		Role: claims.Role, AppID: claims.AppID, APIKeyID: internalAgentAPIKeyID,
+		Permissions: claims.Permissions, KBIDs: claims.KBIDs,
+	}, true
+}
 
 func writeRAGError(ctx context.Context, c *app.RequestContext, status int, code string, message string) {
 	response.ErrorWithData(ctx, c, status, message, map[string]interface{}{"error_code": code})
@@ -242,44 +313,49 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		authHeader := string(c.GetHeader("Authorization"))
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			token := strings.TrimPrefix(authHeader, "Bearer ")
-			if !auth.ValidateAPIKeyFormat(token) {
-				writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
-				return
-			}
-			apiKeyRepo := getAPIKeyRepo()
-			if apiKeyRepo == nil {
-				writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "API key service is unavailable")
-				return
-			}
-			keyHash := auth.HashAPIKey(token)
-			apiKey, err := apiKeyRepo.GetByKeyHash(keyHash)
-			if err != nil {
-				writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
-				return
-			}
-			if apiKey.Status == "revoked" {
-				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyRevoked, "API key is revoked")
-				return
-			}
-			if apiKey.Status != "active" {
-				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyInactive, "API key is inactive")
-				return
-			}
-			if auth.IsAPIKeyExpired(apiKey.ExpiresAt) {
-				writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyExpired, "API key is expired")
-				return
-			}
+			if agentIdentity, valid := internalAgentIdentity(token); valid {
+				identity = agentIdentity
+				ctx = setIdentityContext(ctx, c, identity)
+			} else {
+				if !auth.ValidateAPIKeyFormat(token) {
+					writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
+					return
+				}
+				apiKeyRepo := getAPIKeyRepo()
+				if apiKeyRepo == nil {
+					writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "API key service is unavailable")
+					return
+				}
+				keyHash := auth.HashAPIKey(token)
+				apiKey, err := apiKeyRepo.GetByKeyHash(keyHash)
+				if err != nil {
+					writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")
+					return
+				}
+				if apiKey.Status == "revoked" {
+					writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyRevoked, "API key is revoked")
+					return
+				}
+				if apiKey.Status != "active" {
+					writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyInactive, "API key is inactive")
+					return
+				}
+				if auth.IsAPIKeyExpired(apiKey.ExpiresAt) {
+					writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyExpired, "API key is expired")
+					return
+				}
 
-			identity = &auth.Identity{
-				AuthType:    auth.AuthTypeAPIKey,
-				TenantID:    apiKey.TenantID,
-				UserID:      uint(apiKey.UserID),
-				Role:        "member",
-				AppID:       apiKey.AppID,
-				APIKeyID:    apiKey.ID,
-				Permissions: auth.ParsePermissions(apiKey.Permissions),
+				identity = &auth.Identity{
+					AuthType:    auth.AuthTypeAPIKey,
+					TenantID:    apiKey.TenantID,
+					UserID:      uint(apiKey.UserID),
+					Role:        "member",
+					AppID:       apiKey.AppID,
+					APIKeyID:    apiKey.ID,
+					Permissions: auth.ParsePermissions(apiKey.Permissions),
+				}
+				ctx = setIdentityContext(ctx, c, identity)
 			}
-			ctx = setIdentityContext(ctx, c, identity)
 		}
 	}
 
@@ -313,6 +389,19 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	case auth.AuthTypeJWT:
 		if req.AppID == "" {
 			req.AppID = identity.AppID
+		}
+		ctx = setIdentityContext(ctx, c, identity)
+		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
+			return
+		}
+
+	case auth.AuthTypeInternalAgent:
+		req.AppID = identity.AppID
+		for _, kbID := range resolveRequestedKBIDs(req) {
+			if !containsUint64(identity.KBIDs, kbID) {
+				writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "Internal Agent token does not allow this knowledge base")
+				return
+			}
 		}
 		ctx = setIdentityContext(ctx, c, identity)
 		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {

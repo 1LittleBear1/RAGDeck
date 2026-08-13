@@ -108,3 +108,20 @@ export interface RunAgentDiagnosisPayload {
   kbId: number;
   topK: number;
 }
+
+export interface AgentDiagnosisSnapshotSummary {
+  id: number;
+  kbId: number;
+  requestId: string;
+  question: string;
+  reliability: AgentReliability;
+  snapshotVersion: 'agent-diagnosis-snapshot-v1';
+  createdAt: string;
+}
+
+export interface AgentDiagnosisSnapshotDetail {
+  id: number;
+  snapshotVersion: 'agent-diagnosis-snapshot-v1';
+  createdAt: string;
+  snapshot: AgentDiagnosisDemoResult;
+}

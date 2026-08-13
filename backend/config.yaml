@@ -111,8 +111,8 @@ rag:
     rewrite_timeout_ms: 120
     rewrite_max_expansions: 3
     rerank_timeout_ms: 250
-    rerank_model: "cross-encoder-v1"
-    rerank_server_address: "cross-encoder:50051"
+    rerank_model: "BAAI/bge-reranker-v2-m3"
+    rerank_api_url: "https://api.example.com/v1/rerank"
   phase3:
     parent_child_fill_strategy: section_window
     parent_child_window_size: 1

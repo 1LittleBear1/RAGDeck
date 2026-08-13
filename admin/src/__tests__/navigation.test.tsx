@@ -15,10 +15,11 @@ describe('导航配置', () => {
       ['/dashboard', '开始'],
       ['/knowledge-bases', '知识库'],
       ['/chat', '知识问答'],
+      ['/model-settings', '我的模型'],
       ['/agent-diagnostics', 'Agent 检索诊断'],
       ['/integrations', 'Agent 接入'],
     ]);
-    expect(workspaceNavItems).toHaveLength(5);
+    expect(workspaceNavItems).toHaveLength(6);
     const chatItem = workspaceNavItems.find((item) => item.key === '/chat');
     const integrationsItem = workspaceNavItems.find((item) => item.key === '/integrations');
 
@@ -69,6 +70,7 @@ describe('导航配置', () => {
       '/dashboard',
       '/knowledge-bases',
       '/chat',
+      '/model-settings',
       '/agent-diagnostics',
       '/integrations',
     ]);
@@ -78,6 +80,7 @@ describe('导航配置', () => {
     expect(getSelectedNavKey('/evaluation/reports/42')).toBe('/evaluation/runs');
     expect(getSelectedNavKey('/knowledge-bases/12')).toBe('/knowledge-bases');
     expect(getSelectedNavKey('/chat/conversations/9')).toBe('/chat');
+    expect(getSelectedNavKey('/model-settings')).toBe('/model-settings');
     expect(getSelectedNavKey('/agent-diagnostics')).toBe('/agent-diagnostics');
     expect(getSelectedNavKey('/integrations/mcp')).toBe('/integrations');
     expect(getSelectedNavKey('/vector-ops')).toBe('/vector-ops');
@@ -102,6 +105,7 @@ describe('导航配置', () => {
     expect(isAdvancedPath('/dashboard')).toBe(false);
     expect(isAdvancedPath('/knowledge-bases/12')).toBe(false);
     expect(isAdvancedPath('/chat')).toBe(false);
+    expect(isAdvancedPath('/model-settings')).toBe(false);
     expect(isAdvancedPath('/integrations')).toBe(false);
     expect(isAdvancedPath('/agent-diagnostics')).toBe(false);
   });
