@@ -18,6 +18,7 @@ import (
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/milvus"
+	"interview-agents/internal/milvus/retrieval"
 
 	openai "github.com/cloudwego/eino-ext/components/model/openai"
 	einomodel "github.com/cloudwego/eino/components/model"
@@ -46,6 +47,8 @@ type ProductionOptions struct {
 	KnowledgeCollection         string
 	DefaultCollection           string
 	LLM                         config.LLMConfig
+	ResolveLLM                  func(context.Context, uint64, uint64) (config.LLMConfig, error)
+	ResolveReranker             func(context.Context, uint64, uint64) (retrieval.Reranker, error)
 	MilvusManager               *milvus.MilvusManager
 }
 
@@ -60,7 +63,7 @@ func NewProductionUseCase(options ProductionOptions) *answerapp.AnswerService {
 	return answerapp.NewAnswerService(
 		newKBAuthorizer(kbRepo, options.AllowDevBypass, options.UserQPSLimit),
 		&answerEvidenceRetriever{options: options, binder: binder, documents: docRepo},
-		&answerOpenAIGenerator{config: options.LLM},
+		&answerOpenAIGenerator{config: options.LLM, resolve: options.ResolveLLM},
 		answerUUIDGenerator{},
 	)
 }
@@ -183,6 +186,25 @@ func (r *answerEvidenceRetriever) Retrieve(ctx context.Context, req answerapp.Re
 
 	retrievalapp.AnnotateRetrieveDocs(result.Documents, collection, result.Metrics.RetrieverVersion, useHybrid)
 	sortDocumentsByScore(result.Documents)
+	if r.options.ResolveReranker != nil {
+		identity := authpkg.GetIdentity(ctx)
+		if identity == nil || identity.TenantID == 0 || identity.UserID == 0 {
+			return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "无法解析 Rerank 模型所属用户", nil)
+		}
+		reranker, resolveErr := r.options.ResolveReranker(ctx, identity.TenantID, uint64(identity.UserID))
+		if resolveErr != nil {
+			return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "读取 Rerank 模型配置失败", resolveErr)
+		}
+		if reranker != nil {
+			reranked, rerankErr := reranker.Rerank(ctx, req.Query, result.Documents)
+			if rerankErr != nil {
+				return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeRetrievalFailed, "Rerank 执行失败", rerankErr)
+			}
+			if reranked != nil {
+				result.Documents = reranked.Documents
+			}
+		}
+	}
 	citations := r.buildCitations(ctx, result.Documents, req.KBIDs)
 	outcome := retrievalapp.ResolveEvidenceGateOutcome(req.Query, result.Documents, result.Metrics, retrievalapp.EvidenceGateConfig{
 		Enabled: r.options.EnableEvidenceRefusal, MinRerankScore: r.options.EvidenceMinRerankScore,
@@ -230,17 +252,32 @@ func (r *answerEvidenceRetriever) buildCitations(ctx context.Context, docs []*sc
 	return citations
 }
 
-type answerOpenAIGenerator struct{ config config.LLMConfig }
+type answerOpenAIGenerator struct {
+	config  config.LLMConfig
+	resolve func(context.Context, uint64, uint64) (config.LLMConfig, error)
+}
 
 func (g *answerOpenAIGenerator) Stream(ctx context.Context, req answerapp.GenerationRequest) (answerapp.StreamReader, error) {
-	provider := strings.ToLower(strings.TrimSpace(g.config.ProviderName))
+	runtimeConfig := g.config
+	if g.resolve != nil {
+		identity := authpkg.GetIdentity(ctx)
+		if identity == nil || identity.TenantID == 0 || identity.UserID == 0 {
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "无法解析知识问答模型所属用户", nil)
+		}
+		resolved, err := g.resolve(ctx, identity.TenantID, uint64(identity.UserID))
+		if err != nil {
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "读取知识问答模型配置失败", err)
+		}
+		runtimeConfig = resolved
+	}
+	provider := strings.ToLower(strings.TrimSpace(runtimeConfig.ProviderName))
 	if provider != "" && provider != "openai" && provider != "openai-compatible" && provider != "openai_compatible" {
 		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "当前 LLM provider 暂不支持知识问答", nil)
 	}
-	if strings.TrimSpace(g.config.APIKey) == "" || strings.TrimSpace(g.config.ModelName) == "" {
+	if strings.TrimSpace(runtimeConfig.APIKey) == "" || strings.TrimSpace(runtimeConfig.ModelName) == "" {
 		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识问答 LLM 尚未配置", nil)
 	}
-	model, err := newAnswerChatModel(ctx, g.config)
+	model, err := newAnswerChatModel(ctx, runtimeConfig)
 	if err != nil {
 		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "初始化知识问答 LLM 失败", err)
 	}

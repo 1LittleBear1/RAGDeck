@@ -102,7 +102,16 @@ func GetRetrieveDiagnosis(ctx context.Context, c *app.RequestContext) {
 // authenticateDiagnosisRequest 解析 Bearer API Key，失败时直接写出错误响应。
 // 鉴权依赖不可用返回 503，不把数据库故障伪装成无效 API Key。
 func authenticateDiagnosisRequest(ctx context.Context, c *app.RequestContext) (*service.APIKeyIdentity, bool) {
-	identity, err := diagnosisAuthService.AuthenticateBearer(string(c.GetHeader("Authorization")))
+	authorization := strings.TrimSpace(string(c.GetHeader("Authorization")))
+	if strings.HasPrefix(authorization, "Bearer ") {
+		if agentIdentity, valid := internalAgentIdentity(strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))); valid {
+			return &service.APIKeyIdentity{
+				TenantID: agentIdentity.TenantID, UserID: agentIdentity.UserID, APIKeyID: agentIdentity.APIKeyID,
+				AppID: agentIdentity.AppID, Permissions: agentIdentity.Permissions, KBIDs: agentIdentity.KBIDs,
+			}, true
+		}
+	}
+	identity, err := diagnosisAuthService.AuthenticateBearer(authorization)
 	if err == nil {
 		return identity, true
 	}

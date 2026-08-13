@@ -32,7 +32,9 @@ services:
       OCR_PROVIDER: ${OCR_PROVIDER:-http}
       OCR_ENDPOINT: ${OCR_ENDPOINT:-}
       OCR_TIMEOUT_MS: ${OCR_TIMEOUT_MS:-30000}
-      RAG_RERANK_SERVER_ADDRESS: ${RAG_RERANK_SERVER_ADDRESS:-cross-encoder:50051}
+      RAG_RERANK_API_URL: ${RAG_RERANK_API_URL:-}
+      RAG_RERANK_API_KEY: ${RAG_RERANK_API_KEY:-}
+      MODEL_CREDENTIAL_ENCRYPTION_KEY: ${MODEL_CREDENTIAL_ENCRYPTION_KEY:-}
     depends_on:
       mysql:
         condition: service_healthy
@@ -110,6 +112,32 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+    networks:
+      - rag-network
+
+  pi-agent:
+    env_file:
+      - .env
+    build:
+      context: ./agent/pi-ragdeck
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      PI_RAGDECK_DEMO_HOST: 0.0.0.0
+      PI_RAGDECK_DEMO_PORT: 8765
+      PI_RAGDECK_PROVIDER: ${PI_RAGDECK_PROVIDER:-openai}
+      PI_RAGDECK_MODEL: ${PI_RAGDECK_MODEL:-}
+      RAGDECK_BASE_URL: http://rag-server:8899
+      RAGDECK_TIMEOUT_MS: ${RAGDECK_TIMEOUT_MS:-15000}
+    depends_on:
+      rag-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8765/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
       - rag-network
 
@@ -195,27 +223,6 @@ services:
     networks:
       - rag-network
 
-  # Cross-Encoder 重排序服务（Python gRPC）
-  cross-encoder:
-    profiles: ["rerank"]
-    build:
-      context: ./backend/services/cross-encoder
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      MODEL_NAME: /app/local_model
-      PORT: "50051"
-      MODEL_LOAD_RETRIES: "10"
-      MODEL_LOAD_RETRY_INTERVAL: "30"
-    networks:
-      - rag-network
-    healthcheck:
-      test: ["CMD", "python", "-c", "import grpc; channel = grpc.insecure_channel('localhost:50051'); grpc.channel_ready_future(channel).result(timeout=5)"]
-      interval: 10s
-      timeout: 10s
-      retries: 20
-      start_period: 120s
-
   rag-admin:
     build:
       context: ./admin
@@ -233,8 +240,11 @@ services:
       NEXT_PUBLIC_RAG_PUBLIC_BASE_URL: ${RAG_PUBLIC_BASE_URL:-http://localhost:8899}
       NEXT_PUBLIC_MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:8898/mcp}
       API_PROXY_TARGET: http://rag-server:8899
+      PI_RAGDECK_DEMO_URL: http://pi-agent:8765
     depends_on:
       rag-server:
+        condition: service_healthy
+      pi-agent:
         condition: service_healthy
     networks:
       - rag-network

@@ -30,6 +30,8 @@ var jwtManager *authpkg.JWTManager
 // SetJWTManager 设置路由层使用的 JWT 管理器（在 Register 之前调用）
 func SetJWTManager(m *authpkg.JWTManager) {
 	jwtManager = m
+	rag.SetInternalAgentJWTManager(m)
+	authhandler.SetModelCenterJWTManager(m)
 }
 
 // Register wires the RAG admin and public retrieval routes.
@@ -54,7 +56,26 @@ func Register(h *server.Hertz, adminGroup *route.RouterGroup) {
 	{
 		protectedAuth.GET("/me", authhandler.Me)
 		protectedAuth.PUT("/password", authhandler.ChangePassword)
+		protectedAuth.POST("/agent-token", rag.IssueInternalAgentToken)
 	}
+	modelCenterGroup := h.Group("/v1/me")
+	modelCenterGroup.Use(middleware.JWTAuth(jwtManager))
+	{
+		modelCenterGroup.GET("/model-providers", authhandler.ListModelProviders)
+		modelCenterGroup.POST("/model-providers", authhandler.CreateModelProvider)
+		modelCenterGroup.GET("/models", authhandler.ListUserModels)
+		modelCenterGroup.POST("/models", authhandler.CreateUserModel)
+		modelCenterGroup.PUT("/models/:id", authhandler.UpdateUserModel)
+		modelCenterGroup.DELETE("/models/:id", authhandler.DeleteUserModel)
+		modelCenterGroup.POST("/models/:id/test", authhandler.TestUserModel)
+		modelCenterGroup.GET("/model-bindings", authhandler.ListModelBindings)
+		modelCenterGroup.PUT("/model-bindings", authhandler.SaveModelBinding)
+		modelCenterGroup.GET("/agent-diagnosis-snapshots", authhandler.ListAgentDiagnosisSnapshots)
+		modelCenterGroup.POST("/agent-diagnosis-snapshots", authhandler.CreateAgentDiagnosisSnapshot)
+		modelCenterGroup.GET("/agent-diagnosis-snapshots/:id", authhandler.GetAgentDiagnosisSnapshot)
+		modelCenterGroup.DELETE("/agent-diagnosis-snapshots/:id", authhandler.DeleteAgentDiagnosisSnapshot)
+	}
+	h.GET("/v1/internal/agent-model", authhandler.GetPiAgentRuntimeConfig)
 
 	// API Key 管理路由（需要 JWT 认证）
 	if jwtManager != nil {
@@ -107,6 +128,10 @@ func registerRAGPublicRoutes(r *route.RouterGroup) {
 func InitAuthHandler(db *gorm.DB, cfg *config.Config) {
 	authhandler.InitAuthHandler(db, cfg)
 	authhandler.InitAPIKeyHandler(db)
+	authhandler.InitAgentDiagnosisSnapshotHandler(db)
+	if err := authhandler.InitModelCenterHandler(db); err != nil {
+		log.Printf("[RAG] model center disabled: %v", err)
+	}
 }
 
 // InitRetrievalDiagnosisHandler 组装检索诊断接口依赖，是该接口的组合根。

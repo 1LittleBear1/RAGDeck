@@ -94,15 +94,15 @@ func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, pro
 			Version:   retrieval.DefaultRerankVersion,
 		})
 		if resolved.advancedRerank {
-			primary, rerankErr := retrieval.NewCrossEncoderReranker(
-				cfg.RAG.Phase2.RerankServerAddress,
+			primary, rerankErr := retrieval.NewOnlineReranker(
+				cfg.RAG.Phase2.RerankAPIURL,
+				cfg.RAG.Phase2.RerankAPIKey,
 				resolved.rerankModel,
 				resolved.candidateTopK,
 				resolved.rerankTimeout,
-				true,
 			)
 			if rerankErr != nil {
-				fmt.Printf("Warning: Failed to initialize Cross-Encoder reranker: %v, using Jaccard instead\n", rerankErr)
+				fmt.Printf("Warning: Failed to initialize online reranker: %v, using Jaccard instead\n", rerankErr)
 				hybridConfig.RerankerImpl = fallbackReranker
 			} else {
 				hybridConfig.RerankerImpl = primary

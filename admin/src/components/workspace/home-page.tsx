@@ -77,8 +77,8 @@ export function HomePage({
   const recentKnowledgeBaseId = recentKnowledgeBases[0]?.id;
 
   const content = (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(260px,0.72fr)_minmax(0,1fr)]">
-      <div className="space-y-6">
+    <div className="workspace-home-grid grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(260px,0.72fr)_minmax(0,1fr)] 2xl:grid-cols-[360px_minmax(400px,1fr)_minmax(400px,0.95fr)]">
+      <div className="workspace-home-left-column space-y-6">
         <OnboardingSteps chatAvailable={chatAvailable} progress={progress} />
 
         <Card className="workspace-glass workspace-glass--standard h-full" title="最近更新的知识库">
@@ -198,8 +198,8 @@ export function HomePage({
   );
 
   return (
-    <main className="mx-auto w-full max-w-7xl space-y-6">
-      <header className="workspace-glass workspace-glass--light rounded-2xl px-5 py-4 w-[400px]">
+    <main className="workspace-home-layout mx-auto w-full max-w-[1440px] space-y-6">
+      <header className="workspace-home-heading workspace-glass workspace-glass--light w-full rounded-2xl px-5 py-4">
         <Title className="mb-1" level={2}>
           开始
         </Title>

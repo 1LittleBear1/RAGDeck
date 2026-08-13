@@ -8,6 +8,9 @@ import {
   ExperimentOutlined,
   LinkOutlined,
   LoadingOutlined,
+  HistoryOutlined,
+  DeleteOutlined,
+  RedoOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import {
@@ -21,6 +24,8 @@ import {
   Input,
   InputNumber,
   List,
+  Drawer,
+  Popconfirm,
   Progress,
   Row,
   Select,
@@ -30,8 +35,15 @@ import {
   Typography,
 } from 'antd';
 import { useAgentDiagnosisMutation } from '@/services/agent-diagnostics/client';
+import {
+  getAgentDiagnosisSnapshot,
+  useAgentDiagnosisSnapshots,
+  useDeleteAgentDiagnosisSnapshot,
+  useSaveAgentDiagnosisSnapshot,
+} from '@/services/agent-diagnostics/history';
 import type {
   AgentDiagnosisDemoResult,
+  AgentDiagnosisSnapshotSummary,
   AgentGenerationFinding,
   AgentReliability,
   AgentRetrievalFinding,
@@ -404,6 +416,11 @@ export function AgentDiagnosticsPage() {
   const [status, setStatus] = useState<AgentExecutionStatus>('idle');
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<AgentDiagnosisDemoResult>();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [restoringId, setRestoringId] = useState<number>();
+  const history = useAgentDiagnosisSnapshots();
+  const saveSnapshot = useSaveAgentDiagnosisSnapshot();
+  const deleteSnapshot = useDeleteAgentDiagnosisSnapshot();
 
   useEffect(() => {
     if (selectedBase?.id) {
@@ -422,6 +439,7 @@ export function AgentDiagnosticsPage() {
       const nextResult = await mutation.mutateAsync({ payload: values, signal: controller.signal });
       setResult(nextResult);
       setStatus('success');
+      saveSnapshot.mutate(nextResult);
     } catch (runError: unknown) {
       const message = runError instanceof Error ? runError.message : 'Agent 诊断执行失败';
       setError(message);
@@ -436,15 +454,45 @@ export function AgentDiagnosticsPage() {
     setStatus('cancelled');
   };
 
+  const restoreSnapshot = async (id: number) => {
+    setRestoringId(id);
+    try {
+      const detail = await getAgentDiagnosisSnapshot(id);
+      const snapshot = detail.snapshot;
+      setResult(snapshot);
+      setStatus('success');
+      setError(undefined);
+      setSelectedBaseId(snapshot.kbId);
+      form.setFieldsValue({ question: snapshot.question, kbId: snapshot.kbId, topK: snapshot.topK });
+      setHistoryOpen(false);
+    } catch (restoreError: unknown) {
+      setError(restoreError instanceof Error ? restoreError.message : '读取诊断历史失败');
+      setStatus('error');
+    } finally {
+      setRestoringId(undefined);
+    }
+  };
+
+  const rerunSnapshot = (snapshot: AgentDiagnosisDemoResult) => {
+    const values = { question: snapshot.question, kbId: snapshot.kbId, topK: snapshot.topK };
+    form.setFieldsValue(values);
+    void run(values);
+  };
+
   return (
     <Space direction="vertical" size={16} className="w-full">
       <PageHeader
         title="Agent 检索诊断"
         subtitle="由 Pi Agent 真实调用 RAGDeck 检索与诊断接口，并展示经过引用校验的最终报告。"
         extra={
+          <Space>
+            <Button icon={<HistoryOutlined />} onClick={() => setHistoryOpen(true)}>
+              历史记录
+            </Button>
           <Tag color="green" icon={<ExperimentOutlined />}>
             真实模式
           </Tag>
+          </Space>
         }
       />
 
@@ -511,12 +559,54 @@ export function AgentDiagnosticsPage() {
       </Card>
 
       <ExecutionStateAlert status={status} error={error} />
-      {result ? <AgentDiagnosisResultPanel result={result} /> : null}
+      {saveSnapshot.isError ? (
+        <Alert type="warning" showIcon message="诊断已完成，但结果快照保存失败" />
+      ) : null}
+      {result ? (
+        <>
+          <Card size="small">
+            <Space wrap>
+              <Text type="secondary">当前展示：{result.question}</Text>
+              <Button icon={<RedoOutlined />} onClick={() => rerunSnapshot(result)} disabled={status === 'running'}>
+                使用当前条件重新诊断
+              </Button>
+            </Space>
+          </Card>
+          <AgentDiagnosisResultPanel result={result} />
+        </>
+      ) : null}
       {!result && status === 'idle' ? (
         <Card>
           <Empty description="完成一次真实 Agent 诊断后，将在这里展示答案、引用、可靠性和 Trace。" />
         </Card>
       ) : null}
+      <Drawer title="Agent 诊断历史" width={520} open={historyOpen} onClose={() => setHistoryOpen(false)}>
+        <List
+          loading={history.isLoading}
+          locale={{ emptyText: '暂无已保存的诊断结果' }}
+          dataSource={history.data ?? []}
+          renderItem={(item: AgentDiagnosisSnapshotSummary) => (
+            <List.Item
+              actions={[
+                <Button key="restore" type="link" loading={restoringId === item.id} onClick={() => void restoreSnapshot(item.id)}>还原</Button>,
+                <Popconfirm key="delete" title="确认删除这条诊断历史？" onConfirm={() => deleteSnapshot.mutate(item.id)}>
+                  <Button type="text" danger icon={<DeleteOutlined />} aria-label="删除诊断历史" />
+                </Popconfirm>,
+              ]}
+            >
+              <List.Item.Meta
+                title={<Button type="link" className="p-0 text-left" onClick={() => void restoreSnapshot(item.id)}>{item.question}</Button>}
+                description={
+                  <Space direction="vertical" size={2}>
+                    <Text type="secondary">{new Date(item.createdAt).toLocaleString()} · KB {item.kbId}</Text>
+                    <Space><Tag color={RELIABILITY_META[item.reliability].color}>{RELIABILITY_META[item.reliability].label}</Tag><Text code>{item.requestId}</Text></Space>
+                  </Space>
+                }
+              />
+            </List.Item>
+          )}
+        />
+      </Drawer>
     </Space>
   );
 }

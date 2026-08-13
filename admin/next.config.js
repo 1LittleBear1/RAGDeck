@@ -7,21 +7,21 @@
 //     移除 'unsafe-inline' / 'unsafe-eval'，并叠加 Reporting-API 上报违规。
 //   - 改动前先在预发环境验证不阻断页面渲染与 API 调用。
 const cspDirectives = [
-  'default-src \'self\'',
+  "default-src 'self'",
   // Next.js 内联脚本 + AntD 内联样式需 'unsafe-inline'；dev HMR 需 'unsafe-eval'
-  'script-src \'self\' \'unsafe-inline\' \'unsafe-eval\'',
-  'style-src \'self\' \'unsafe-inline\'',
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
   // 图片允许 self / data URI / https（覆盖头像、图表等远程图）
-  'img-src \'self\' data: https:',
-  'font-src \'self\' data:',
+  "img-src 'self' data: https:",
+  "font-src 'self' data:",
   // API 走 Next.js /api 代理（见 rewrites），同源即可
-  'connect-src \'self\'',
-  'media-src \'self\'',
-  'object-src \'none\'',
-  'frame-ancestors \'self\'',
-  'base-uri \'self\'',
-  'form-action \'self\'',
-  'frame-src \'self\'',
+  "connect-src 'self'",
+  "media-src 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-src 'self'",
 ].join('; ');
 
 module.exports = {
@@ -39,7 +39,9 @@ module.exports = {
       process.env.API_PROXY_TARGET ||
       process.env.NEXT_PUBLIC_API_BASE_URL ||
       'http://rag-server:8899'
-    ).replace(/\/api\/?$/, '').replace(/\/$/, '');
+    )
+      .replace(/\/api\/?$/, '')
+      .replace(/\/$/, '');
 
     return [
       {
@@ -53,6 +55,10 @@ module.exports = {
       {
         source: '/api/v1/tenant/:path*',
         destination: `${apiBase}/v1/tenant/:path*`,
+      },
+      {
+        source: '/api/v1/me/:path*',
+        destination: `${apiBase}/v1/me/:path*`,
       },
       {
         source: '/api/v1/retrieve',

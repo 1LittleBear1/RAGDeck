@@ -29,6 +29,14 @@ async function readBody(response: Response): Promise<unknown> {
   return response.json().catch(() => null) as Promise<unknown>;
 }
 
+function readInternalToken(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const envelope = value as { data?: unknown; token?: unknown };
+  const payload = envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope;
+  const token = (payload as { token?: unknown }).token;
+  return typeof token === 'string' && token.trim() ? token : undefined;
+}
+
 /** 服务端代理先校验 RAGDeck 登录态，再调用仅绑定本机的 Pi 演示入口。 */
 export async function proxyAgentDiagnosis(
   authorization: string | null,
@@ -50,12 +58,15 @@ export async function proxyAgentDiagnosis(
     options.ragDeckUrl ?? process.env.API_PROXY_TARGET,
     DEFAULT_RAGDECK_URL
   );
-  const authResponse = await fetchImpl(`${ragDeckUrl}/v1/auth/me`, {
-    headers: { Authorization: authorization },
+  const authResponse = await fetchImpl(`${ragDeckUrl}/v1/auth/agent-token`, {
+    method: 'POST',
+    headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kb_ids: [payload.kbId] }),
     cache: 'no-store',
     signal: options.signal,
   });
-  if (!authResponse.ok) {
+  const internalToken = readInternalToken(await readBody(authResponse));
+  if (!authResponse.ok || !internalToken) {
     return { status: 401, body: { error: 'UNAUTHORIZED', message: 'RAGDeck 登录状态已失效' } };
   }
 
@@ -77,7 +88,10 @@ export async function proxyAgentDiagnosis(
     );
     const response = await fetchImpl(`${piDemoUrl}/v1/demo/agent-diagnosis`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${internalToken}`,
+      },
       body: JSON.stringify(payload),
       cache: 'no-store',
       signal: requestController.signal,

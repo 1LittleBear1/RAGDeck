@@ -266,19 +266,17 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 	})
 	if cfg.RAG.FeatureFlags.EnableAdvancedRerank {
 		timeout := time.Duration(cfg.RAG.Phase2.RerankTimeoutMS) * time.Millisecond
-		// 20260609 edit by allen：调整为启动Cross-Encoder重排器，CrossEncoder内部实现自动降级
-		primary, err := retrieval.NewCrossEncoderReranker(
-			cfg.RAG.Phase2.RerankServerAddress,
+		primary, err := retrieval.NewOnlineReranker(
+			cfg.RAG.Phase2.RerankAPIURL,
+			cfg.RAG.Phase2.RerankAPIKey,
 			cfg.RAG.Phase2.RerankModel,
 			candidateTopK,
 			timeout,
-			true,
 		)
 		if err != nil {
-			log.Printf("Failed to initialize Cross-Encoder reranker: %v, will use Jaccard instead", err)
+			log.Printf("Failed to initialize online reranker: %v, will use Jaccard instead", err)
 			hybridConfig.RerankerImpl = fallbackReranker
 		} else {
-			// 20260611 fix: 直接使用 CrossEncoderReranker，它内部已实现降级，不需要 ConfigurableReranker 包装
 			hybridConfig.RerankerImpl = primary
 		}
 	} else {

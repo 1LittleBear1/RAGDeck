@@ -8,6 +8,7 @@ type AuthType string
 const (
 	AuthTypeJWT            AuthType = "jwt"
 	AuthTypeAPIKey         AuthType = "api_key"
+	AuthTypeInternalAgent  AuthType = "internal_agent"
 	AuthTypeLegacyAppID    AuthType = "legacy_app_id"
 	AuthTypeDevAdminBypass AuthType = "dev_admin_bypass"
 	AuthTypeBootstrap      AuthType = "bootstrap"
@@ -22,6 +23,7 @@ type Identity struct {
 	AppID       string   `json:"app_id"`
 	APIKeyID    uint64   `json:"api_key_id"`
 	Permissions []string `json:"permissions"`
+	KBIDs       []uint64 `json:"kb_ids,omitempty"`
 	IsLegacy    bool     `json:"is_legacy"`
 }
 
