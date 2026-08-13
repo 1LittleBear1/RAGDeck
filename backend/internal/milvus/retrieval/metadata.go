@@ -6,6 +6,7 @@ import (
 	"github.com/bytedance/sonic"
 )
 
+// parseMilvusMetadata 解析 Milvus 返回的原始元数据，支持 map、JSON 字符串和字节数组格式。
 func parseMilvusMetadata(raw interface{}) map[string]interface{} {
 	switch value := raw.(type) {
 	case nil:

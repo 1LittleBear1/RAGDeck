@@ -68,11 +68,11 @@ type ParentChildPort interface {
 
 // ParentChildStats 包含父子补全的统计信息。
 type ParentChildStats struct {
-	Strategy     string
-	FilledCount  int
+	Strategy      string
+	FilledCount   int
 	FallbackCount int
-	FilledTokens int
-	Reason       string
+	FilledTokens  int
+	Reason        string
 }
 
 // CitationCheckerPort 定义引用一致性检查端口接口。
@@ -82,12 +82,27 @@ type CitationCheckerPort interface {
 	Check(ctx context.Context, query string, candidates []CandidateDoc) CitationCheckResult
 }
 
+// RetrieveTraceReaderPort 定义检索 Trace 读取端口接口。
+// 由 infrastructure 层实现，必须按 tenant_id + api_key_id + request_id 带作用域查询，
+// 禁止先无作用域读取再在内存中过滤。
+type RetrieveTraceReaderPort interface {
+	// FindTrace 在给定作用域内读取检索 Trace；找不到时返回 ErrTraceNotFound。
+	FindTrace(ctx context.Context, scope TraceScope) (*TraceRecord, error)
+}
+
+// DiagnosisAuditPort 定义诊断读取审计端口接口。
+// 由 infrastructure 层复用现有审计表实现，不新增表。
+type DiagnosisAuditPort interface {
+	// RecordDiagnosisRead 记录一次诊断读取事件。
+	RecordDiagnosisRead(ctx context.Context, event DiagnosisAuditEvent) error
+}
+
 // CitationCheckResult 包含引用一致性检查结果。
 type CitationCheckResult struct {
-	Supported          bool
-	SupportScore       float64
-	UnsupportedClaims  []string
-	Version            string
-	LatencyMs          int64
-	Error              string
+	Supported         bool
+	SupportScore      float64
+	UnsupportedClaims []string
+	Version           string
+	LatencyMs         int64
+	Error             string
 }

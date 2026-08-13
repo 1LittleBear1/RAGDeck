@@ -62,7 +62,19 @@ type QuickAction = {
   icon: React.ReactNode;
 };
 
+/**
+ * 空结果率告警阈值（0~1）。
+ *
+ * 当最新时间桶的检索空结果率超过 15% 时，工作台判定为"需要关注风险"，
+ * 并生成"检查空结果率"待办项，引导进入检索调优。
+ */
 const EMPTY_RATE_THRESHOLD = 0.15;
+/**
+ * P95 响应耗时告警阈值（毫秒）。
+ *
+ * 当最新时间桶的 P95 耗时超过 1500ms（1.5 秒）时，工作台判定为"需要关注风险"，
+ * 并生成"检查响应耗时"待办项，引导查看链路追踪与成本情况。
+ */
 const P95_THRESHOLD_MS = 1500;
 
 function formatBucketLabel(bucket: string, range: MetricsRange) {
@@ -97,22 +109,38 @@ function formatRefreshTime(value: string | null) {
   }).format(new Date(value));
 }
 
+/**
+ * 将数值点序列转换为 SVG 折线坐标字符串（用于 TrendSparkline 迷你趋势图）。
+ *
+ * 坐标系：viewBox 为 220×88，四边留 8px padding。
+ * - X 轴：按点索引等距分布，首点贴左 padding、末点贴右 padding，
+ *   单点时退化为居中（除以 Math.max(length-1, 1) 避免除零）。
+ * - Y 轴：按值域 [min, max] 线性映射到 [padding, height-padding]，
+ *   值越大越靠上（SVG y 轴向下，故用 height - padding - 归一化值）。
+ *   span 为 0（所有点值相同）时强制为 1，避免除零导致 y 为 NaN。
+ *
+ * 返回形如 "x1,y1 x2,y2 ..." 的字符串，可直接作为 <polyline points> 属性。
+ */
 function buildPolyline(points: NumericPoint[]) {
   if (points.length === 0) {
     return '';
   }
 
+  // SVG viewBox 尺寸与边距，需与 <svg viewBox="0 0 220 88"> 保持一致
   const width = 220;
   const height = 88;
   const padding = 8;
   const values = points.map((point) => point.value);
   const max = Math.max(...values);
   const min = Math.min(...values);
+  // 值域跨度，全相等时强制为 1 避免 y 轴除零
   const span = max - min || 1;
 
   return points
     .map((point, index) => {
+      // X：按索引等距铺满 [padding, width-padding]
       const x = padding + (index * (width - padding * 2)) / Math.max(points.length - 1, 1);
+      // Y：值归一化后映射到画布，y 轴向下故取反
       const y = height - padding - ((point.value - min) / span) * (height - padding * 2);
       return `${x},${y}`;
     })

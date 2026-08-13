@@ -358,7 +358,8 @@ func TestBuildRetrievalDebugTraceResponseFallbackMarksContractGaps(t *testing.T)
 	if len(trace.ContractGaps) == 0 {
 		t.Fatal("ContractGaps = empty, want fallback gaps")
 	}
-	if !trace.Degradation.Enabled || trace.Degradation.ErrorCode != "debug_trace_unavailable" {
+	// 缺少完整 Debug Trace 只标记 contract gaps，不得组装成真实链路降级。
+	if trace.Degradation.Enabled || trace.Degradation.ErrorCode != "debug_trace_unavailable" {
 		t.Fatalf("Degradation = %#v", trace.Degradation)
 	}
 	if len(trace.RouteHits) != 2 {

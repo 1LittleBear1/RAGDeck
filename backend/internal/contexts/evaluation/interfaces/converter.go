@@ -25,16 +25,17 @@ type FailureDeltaDTO struct {
 
 // FailureCaseDTO 失败用例的完整信息。
 type FailureCaseDTO struct {
-	CaseID             string           `json:"case_id"`
-	Query              string           `json:"query"`
-	QueryType          string           `json:"query_type,omitempty"`
-	Tags               []string         `json:"tags,omitempty"`
-	FailureReason      string           `json:"failure_reason"`
+	CaseID             string            `json:"case_id"`
+	Query              string            `json:"query"`
+	QueryType          string            `json:"query_type,omitempty"`
+	Tags               []string          `json:"tags,omitempty"`
+	FailureReason      string            `json:"failure_reason"`
+	FailureReasons     []string          `json:"failure_reasons"`
 	BaselineMetrics    FailureMetricsDTO `json:"baseline_metrics"`
 	CandidateMetrics   FailureMetricsDTO `json:"candidate_metrics"`
 	Delta              FailureDeltaDTO   `json:"delta"`
-	BaselineRequestID  string           `json:"baseline_request_id,omitempty"`
-	CandidateRequestID string           `json:"candidate_request_id,omitempty"`
+	BaselineRequestID  string            `json:"baseline_request_id,omitempty"`
+	CandidateRequestID string            `json:"candidate_request_id,omitempty"`
 }
 
 // FailureCaseListResponse 失败用例列表响应。
@@ -48,11 +49,12 @@ type FailureCaseListResponse struct {
 // ConvertFailureCase 将 application 层 FailureCase 转换为 DTO。
 func ConvertFailureCase(fc application.FailureCase) FailureCaseDTO {
 	return FailureCaseDTO{
-		CaseID:        fc.CaseID,
-		Query:         fc.Query,
-		QueryType:     fc.QueryType,
-		Tags:          fc.Tags,
-		FailureReason: fc.FailureReason,
+		CaseID:         fc.CaseID,
+		Query:          fc.Query,
+		QueryType:      fc.QueryType,
+		Tags:           fc.Tags,
+		FailureReason:  fc.FailureReason,
+		FailureReasons: append([]string(nil), fc.FailureReasons...),
 		BaselineMetrics: FailureMetricsDTO{
 			RecallAtK:        fc.BaselineMetrics.RecallAtK,
 			MRR:              fc.BaselineMetrics.MRR,
@@ -102,12 +104,12 @@ type ValidationIssueDTO struct {
 
 // ValidationResponseDTO 校验结果响应 DTO。
 type ValidationResponseDTO struct {
-	DatasetID      uint64              `json:"dataset_id"`
-	Status         string              `json:"status"`
-	CaseCount      int                 `json:"case_count"`
-	ValidCount     int                 `json:"valid_count"`
-	InvalidCount   int                 `json:"invalid_count"`
-	UncheckedCount int                 `json:"unchecked_count"`
+	DatasetID      uint64               `json:"dataset_id"`
+	Status         string               `json:"status"`
+	CaseCount      int                  `json:"case_count"`
+	ValidCount     int                  `json:"valid_count"`
+	InvalidCount   int                  `json:"invalid_count"`
+	UncheckedCount int                  `json:"unchecked_count"`
 	Issues         []ValidationIssueDTO `json:"issues"`
 }
 
@@ -134,9 +136,9 @@ func ConvertValidationResult(result *application.ValidationResult) ValidationRes
 
 // ImportResultDTO 导入结果响应 DTO。
 type ImportResultDTO struct {
-	Imported int                  `json:"imported"`
-	Failed   int                  `json:"failed"`
-	Errors   []ImportErrorDTO     `json:"errors"`
+	Imported int              `json:"imported"`
+	Failed   int              `json:"failed"`
+	Errors   []ImportErrorDTO `json:"errors"`
 }
 
 // ImportErrorDTO 导入错误 DTO。

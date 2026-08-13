@@ -8,10 +8,12 @@ import (
 )
 
 const (
-	DefaultIndexName   = "idx_vector"
-	DefaultVectorField = "vector"
+	DefaultIndexName   = "idx_vector" // 默认索引名称
+	DefaultVectorField = "vector"     // 默认向量字段名
 )
 
+// DefaultProfiles 返回预定义的索引 profile 列表，包含 HNSW 和 IVF 两族共 5 个参数组合。
+// 覆盖基线、均衡、高召回、低内存、低延迟等典型场景。
 func DefaultProfiles() []IndexProfile {
 	return []IndexProfile{
 		{
@@ -115,6 +117,7 @@ func SortResults(results []ProfileResult) {
 	})
 }
 
+// recommendationScore 计算 profile 的综合推荐得分，权重：Recall@K 45%、MRR 30%、NDCG 25%。
 func recommendationScore(result ProfileResult) float64 {
 	return result.Metrics.RecallAtK*0.45 + result.Metrics.MRR*0.30 + result.Metrics.NDCG*0.25
 }

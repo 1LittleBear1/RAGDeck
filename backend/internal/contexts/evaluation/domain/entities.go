@@ -32,8 +32,11 @@ const (
 // EvalRun 评估运行实体，不带 GORM tag。
 type EvalRun struct {
 	ID               uint64            `json:"id"`
+	TenantID         uint64            `json:"tenant_id"`
 	RunID            string            `json:"run_id"`
 	DatasetID        uint64            `json:"dataset_id"`
+	DatasetVersion   int               `json:"dataset_version"`
+	ScheduleID       *uint64           `json:"schedule_id,omitempty"`
 	BaselineProfile  string            `json:"baseline_profile"`
 	CandidateProfile string            `json:"candidate_profile"`
 	Profiles         []StrategyProfile `json:"profiles,omitempty"`
@@ -60,16 +63,27 @@ type EvalRunProgress struct {
 
 // EvalDataset 评估数据集实体。
 type EvalDataset struct {
-	ID          uint64    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	KbID        *uint64   `json:"kb_id"`
-	CaseCount   int       `json:"case_count"`
-	Status      string    `json:"status"`
-	CreatedBy   uint      `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                  uint64     `json:"id"`
+	TenantID            uint64     `json:"tenant_id"`
+	Version             int        `json:"version"`
+	ParentID            *uint64    `json:"parent_dataset_id,omitempty"`
+	Name                string     `json:"name"`
+	Description         string     `json:"description"`
+	CoverageDescription string     `json:"coverage_description"`
+	Purpose             string     `json:"purpose"`
+	KbID                *uint64    `json:"kb_id"`
+	CaseCount           int        `json:"case_count"`
+	Status              string     `json:"status"`
+	CreatedBy           uint       `json:"created_by"`
+	LastValidatedAt     *time.Time `json:"last_validated_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
+
+const (
+	EvalDatasetPurposeRegression  = "regression"
+	EvalDatasetPurposeGroundTruth = "ground_truth"
+)
 
 // EvalDatasetMetadata 表达数据集可编辑元信息，不包含 GORM 更新字段。
 type EvalDatasetMetadata struct {
@@ -100,6 +114,7 @@ type EvalCase struct {
 
 // EvalRunFilter 评估运行列表过滤条件。
 type EvalRunFilter struct {
+	TenantID  *uint64
 	DatasetID *uint64
 	Status    *string
 	Page      int
@@ -108,11 +123,53 @@ type EvalRunFilter struct {
 
 // EvalDatasetFilter 评估数据集列表过滤条件。
 type EvalDatasetFilter struct {
+	TenantID *uint64
 	KBID     *uint64
 	Status   *string
 	Keyword  *string
 	Page     int
 	PageSize int
+}
+
+// Editable 判断数据集是否允许原地修改样本；ready/archived 版本保持不可变。
+func (d *EvalDataset) Editable() bool {
+	return d != nil && (d.Status == EvalDatasetStatusDraft || d.Status == EvalDatasetStatusInvalid)
+}
+
+const (
+	EvalScheduleStatusEnabled  = "enabled"
+	EvalScheduleStatusDisabled = "disabled"
+)
+
+// EvalSchedule 是可持久化、可租约领取的定时回归计划。
+type EvalSchedule struct {
+	ID              uint64     `json:"id"`
+	TenantID        uint64     `json:"tenant_id"`
+	DatasetID       uint64     `json:"dataset_id"`
+	Status          string     `json:"status"`
+	IntervalSeconds int        `json:"interval_seconds"`
+	MaxRetries      int        `json:"max_retries"`
+	RetryCount      int        `json:"retry_count"`
+	NextRunAt       time.Time  `json:"next_run_at"`
+	LeaseOwner      string     `json:"lease_owner,omitempty"`
+	LeaseUntil      *time.Time `json:"lease_until,omitempty"`
+	LastRunID       string     `json:"last_run_id,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+// QualityAlert 是评测失败的持久化事实记录。
+type QualityAlert struct {
+	ID        uint64    `json:"id"`
+	TenantID  uint64    `json:"tenant_id"`
+	DedupeKey string    `json:"dedupe_key"`
+	RunID     string    `json:"run_id"`
+	Severity  string    `json:"severity"`
+	Status    string    `json:"status"`
+	Summary   string    `json:"summary"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // EvalCaseFilter 评估用例列表过滤条件。
@@ -128,6 +185,7 @@ type EvalCaseFilter struct {
 
 // RunExecutionSpec 表达执行评估运行所需的策略配置，不依赖 GORM 模型。
 type RunExecutionSpec struct {
+	RunID            string
 	Profiles         []StrategyProfile
 	GateThresholds   GateThresholds
 	BaselineProfile  string
@@ -153,6 +211,7 @@ func (c *EvalCase) ToDatasetCase() DatasetCase {
 // ToExecutionSpec 从 EvalRun 提取执行评估所需的策略配置。
 func (r *EvalRun) ToExecutionSpec() RunExecutionSpec {
 	return RunExecutionSpec{
+		RunID:            r.RunID,
 		Profiles:         r.Profiles,
 		GateThresholds:   r.GateThresholds,
 		BaselineProfile:  r.BaselineProfile,
@@ -161,6 +220,6 @@ func (r *EvalRun) ToExecutionSpec() RunExecutionSpec {
 }
 
 // BuildEvalRequestID 构建评估检索追踪用的 request_id，需与 searcher 适配器保持一致。
-func BuildEvalRequestID(profileName string, caseID string) string {
-	return fmt.Sprintf("eval-%s-%s", profileName, caseID)
+func BuildEvalRequestID(runID string, profileName string, caseID string) string {
+	return fmt.Sprintf("eval-%s-%s-%s", runID, profileName, caseID)
 }

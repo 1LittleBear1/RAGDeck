@@ -59,6 +59,9 @@ type semanticCacheAcceptanceResponse struct {
 	AcceptanceNotes []string                  `json:"acceptance_notes"`
 }
 
+// GetSemanticCacheGate 处理获取语义缓存 Gate 判定结果的请求。
+// 请求：需管理员权限；计算过去 24 小时的命中率、lookup P95、误命中、成本节省等指标，
+// 返回 semanticCacheGateResponse。
 func GetSemanticCacheGate(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -66,6 +69,9 @@ func GetSemanticCacheGate(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, computeSemanticCacheGate(time.Now().UTC()))
 }
 
+// GetSemanticCacheAcceptance 处理获取语义缓存 L5 验收报告的请求。
+// 请求：需管理员权限；基于 Gate 结果生成验收判定、灰度计划和回滚计划，
+// 返回 semanticCacheAcceptanceResponse。
 func GetSemanticCacheAcceptance(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

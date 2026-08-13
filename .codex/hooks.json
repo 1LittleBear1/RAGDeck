@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash 'D:\\Bear\\RAGDeck\\.codex\\hooks\\pre-edit-guard.sh'"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash 'D:\\Bear\\RAGDeck\\.codex\\hooks\\post-edit-lint.sh'"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash 'D:\\Bear\\RAGDeck\\.codex\\hooks\\stop-check.sh'"
+          }
+        ]
+      }
+    ]
+  }
+}

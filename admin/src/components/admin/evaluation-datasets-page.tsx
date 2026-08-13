@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import dayjs from 'dayjs';
 import {
   DownloadOutlined,
+  MinusCircleOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -16,6 +17,7 @@ import {
   Alert,
   Button,
   Card,
+  Collapse,
   Descriptions,
   Empty,
   Form,
@@ -35,7 +37,6 @@ import type { UploadFile } from 'antd/es/upload/interface';
 import { KB_ADMIN_API } from '@/config/api';
 import apiClient from '@/services/api/client';
 import type {
-  CitationTarget,
   EvalCase,
   EvalCaseImportResult,
   EvalDataset,
@@ -44,6 +45,10 @@ import type {
   ListResponse,
 } from '@/types/kb';
 import { useKnowledgeBaseContext } from './knowledge-base-provider';
+import {
+  buildCreateEvalCasePayload,
+  type CreateCaseFormValues,
+} from './evaluation-case-form.helpers';
 
 const { Title, Paragraph, Text } = Typography;
 const { TextArea } = Input;
@@ -70,19 +75,6 @@ type CreateDatasetFormValues = {
   name: string;
   description?: string;
   kb_id?: number;
-};
-
-type CreateCaseFormValues = {
-  case_key: string;
-  query: string;
-  top_k: number;
-  query_type?: string;
-  tags_text?: string;
-  kb_ids_text?: string;
-  relevant_ids_text?: string;
-  citation_targets_json?: string;
-  collection?: string;
-  notes?: string;
 };
 
 const datasetStatusOptions: Array<{ label: string; value: EvalDatasetStatus }> = [
@@ -170,74 +162,6 @@ function formatValidationStatus(status: EvalCaseValidationStatus): string {
     default:
       return '未检查';
   }
-}
-
-function parseStringList(raw?: string): string[] {
-  if (!raw) {
-    return [];
-  }
-
-  return raw
-    .split(/[\r\n,]+/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function parseNumericList(raw?: string): number[] {
-  return parseStringList(raw).map((item) => {
-    const value = Number(item);
-    if (!Number.isInteger(value) || value <= 0) {
-      throw new Error(`kb_ids 中包含非法值：${item}`);
-    }
-    return value;
-  });
-}
-
-function parseCitationTargets(raw?: string): CitationTarget[] {
-  if (!raw?.trim()) {
-    return [];
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error('citation_targets JSON 解析失败');
-  }
-
-  if (!Array.isArray(parsed)) {
-    throw new Error('citation_targets 必须是 JSON 数组');
-  }
-
-  return parsed.map((item, index) => {
-    if (!item || typeof item !== 'object') {
-      throw new Error(`citation_targets[${index}] 不是对象`);
-    }
-
-    const target = item as Record<string, unknown>;
-    const documentId = target.document_id;
-    const chunkId = target.chunk_id;
-    const fileName = target.file_name;
-
-    if (
-      documentId !== undefined &&
-      (!Number.isInteger(Number(documentId)) || Number(documentId) < 0)
-    ) {
-      throw new Error(`citation_targets[${index}].document_id 非法`);
-    }
-    if (chunkId !== undefined && typeof chunkId !== 'string') {
-      throw new Error(`citation_targets[${index}].chunk_id 必须是字符串`);
-    }
-    if (fileName !== undefined && typeof fileName !== 'string') {
-      throw new Error(`citation_targets[${index}].file_name 必须是字符串`);
-    }
-
-    return {
-      document_id: documentId !== undefined ? Number(documentId) : undefined,
-      chunk_id: typeof chunkId === 'string' ? chunkId : undefined,
-      file_name: typeof fileName === 'string' ? fileName : undefined,
-    };
-  });
 }
 
 function buildDatasetParams(filters: DatasetFilterFormValues, page: number) {
@@ -643,18 +567,7 @@ export function EvaluationDatasetsPage() {
       const values = await createCaseForm.validateFields();
       setCreateCaseSubmitting(true);
 
-      const payload = {
-        case_key: values.case_key.trim(),
-        query: values.query.trim(),
-        top_k: values.top_k,
-        query_type: values.query_type?.trim() || undefined,
-        tags: parseStringList(values.tags_text),
-        kb_ids: parseNumericList(values.kb_ids_text),
-        relevant_ids: parseStringList(values.relevant_ids_text),
-        citation_targets: parseCitationTargets(values.citation_targets_json),
-        collection: values.collection?.trim() || undefined,
-        notes: values.notes?.trim() || undefined,
-      };
+      const payload = buildCreateEvalCasePayload(values);
 
       await apiClient.post(KB_ADMIN_API.CREATE_EVAL_CASE(selectedDataset.id), payload);
       setCreateCaseOpen(false);
@@ -1005,7 +918,7 @@ export function EvaluationDatasetsPage() {
       <Modal
         title="新建评测集"
         open={createDatasetOpen}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={createDatasetSubmitting}
         onCancel={() => {
           setCreateDatasetOpen(false);
@@ -1034,7 +947,7 @@ export function EvaluationDatasetsPage() {
         title={selectedDataset ? `新增样本 · ${selectedDataset.name}` : '新增样本'}
         open={createCaseOpen}
         width={760}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={createCaseSubmitting}
         onCancel={() => {
           setCreateCaseOpen(false);
@@ -1056,35 +969,96 @@ export function EvaluationDatasetsPage() {
             <TextArea rows={3} placeholder="输入用于检索回归的查询" />
           </Form.Item>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <Form.Item label="查询类型" name="query_type">
-              <Input placeholder="例如 factual / multi-hop" />
-            </Form.Item>
-            <Form.Item label="Collection" name="collection">
-              <Input placeholder="可选 collection 名称" />
-            </Form.Item>
-          </div>
+          <Form.Item label="查询类型" name="query_type">
+            <Select
+              allowClear
+              placeholder="选择最接近的业务类型"
+              options={[
+                { label: '事实问答', value: 'factual' },
+                { label: '多跳推理', value: 'multi-hop' },
+                { label: '操作指引', value: 'how-to' },
+                { label: '对比分析', value: 'comparison' },
+              ]}
+            />
+          </Form.Item>
 
           <div className="grid gap-4 md:grid-cols-2">
             <Form.Item label="Tags" name="tags_text">
               <TextArea rows={3} placeholder="逗号或换行分隔标签，例如：core, faq" />
             </Form.Item>
-            <Form.Item label="KB IDs" name="kb_ids_text">
-              <TextArea rows={3} placeholder="逗号或换行分隔知识库 ID，例如：1,2" />
+            <Form.Item label="预期命中文档或分块" name="relevant_ids_text">
+              <TextArea rows={3} placeholder="一行一个文档或分块 ID，也支持逗号分隔" />
             </Form.Item>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <Form.Item label="Relevant IDs" name="relevant_ids_text">
-              <TextArea rows={5} placeholder="一行一个 ID，也支持逗号分隔" />
-            </Form.Item>
-            <Form.Item label="Citation Targets JSON" name="citation_targets_json">
-              <TextArea
-                rows={5}
-                placeholder='例如: [{"document_id":1,"chunk_id":"chunk-1","file_name":"faq.md"}]'
-              />
-            </Form.Item>
-          </div>
+          <Form.Item label="预期引用来源" extra="按业务信息逐条添加；文件名、文档 ID、分块 ID 至少填写一项。">
+            <Form.List name="citation_targets">
+              {(fields, { add, remove }) => (
+                <Space direction="vertical" className="w-full">
+                  {fields.map(({ key, name, ...restField }) => (
+                    <Space key={key} align="baseline" wrap>
+                      <Form.Item {...restField} name={[name, 'file_name']}>
+                        <Input aria-label={`引用文件名 ${name + 1}`} placeholder="来源文件名" />
+                      </Form.Item>
+                      <Form.Item {...restField} name={[name, 'document_id']}>
+                        <InputNumber
+                          aria-label={`引用文档 ID ${name + 1}`}
+                          min={0}
+                          precision={0}
+                          placeholder="文档 ID"
+                        />
+                      </Form.Item>
+                      <Form.Item {...restField} name={[name, 'chunk_id']}>
+                        <Input aria-label={`引用分块 ID ${name + 1}`} placeholder="分块 ID" />
+                      </Form.Item>
+                      <Button
+                        type="text"
+                        danger
+                        aria-label={`删除引用来源 ${name + 1}`}
+                        icon={<MinusCircleOutlined />}
+                        onClick={() => remove(name)}
+                      />
+                    </Space>
+                  ))}
+                  <Button type="dashed" icon={<PlusOutlined />} onClick={() => add()} block>
+                    添加引用来源
+                  </Button>
+                </Space>
+              )}
+            </Form.List>
+          </Form.Item>
+
+          <Collapse
+            ghost
+            items={[
+              {
+                key: 'advanced',
+                label: '高级设置（可选）',
+                children: (
+                  <>
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <Form.Item label="KB IDs" name="kb_ids_text">
+                        <TextArea rows={3} placeholder="逗号或换行分隔知识库 ID，例如：1,2" />
+                      </Form.Item>
+                      <Form.Item label="Collection" name="collection">
+                        <Input placeholder="指定底层 collection 名称" />
+                      </Form.Item>
+                    </div>
+                    <Form.Item
+                      label="额外 Citation Targets JSON"
+                      name="citation_targets_json"
+                      extra="仅用于批量粘贴专业字段，会与上方引用来源合并。"
+                    >
+                      <TextArea
+                        rows={4}
+                        placeholder='例如: [{"document_id":1,"chunk_id":"chunk-1","file_name":"faq.md"}]'
+                      />
+                    </Form.Item>
+                  </>
+                ),
+              },
+            ]}
+          />
 
           <Form.Item label="Notes" name="notes">
             <TextArea rows={4} placeholder="补充样本背景、预期或人工标注说明" />
@@ -1095,7 +1069,7 @@ export function EvaluationDatasetsPage() {
       <Modal
         title={selectedDataset ? `导入样本 · ${selectedDataset.name}` : '导入样本'}
         open={importOpen}
-        destroyOnClose
+        destroyOnHidden
         confirmLoading={importSubmitting}
         onCancel={() => {
           setImportOpen(false);

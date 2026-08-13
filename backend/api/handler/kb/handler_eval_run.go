@@ -52,6 +52,7 @@ func ListEvalRuns(ctx context.Context, c *app.RequestContext) {
 
 	page, pageSize := getPagination(c)
 	filter := domain.EvalRunFilter{
+		TenantID: func() *uint64 { value := getCurrentTenantID(c); return &value }(),
 		Page:     page,
 		PageSize: pageSize,
 	}
@@ -103,6 +104,7 @@ func CreateEvalRun(ctx context.Context, c *app.RequestContext) {
 
 	service := newEvalRunService()
 	run, err := service.CreateAndExecuteRun(ctx, application.CreateRunRequest{
+		TenantID:         getCurrentTenantID(c),
 		DatasetID:        req.DatasetID,
 		BaselineProfile:  req.BaselineProfile,
 		CandidateProfile: req.CandidateProfile,

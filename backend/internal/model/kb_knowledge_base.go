@@ -4,17 +4,22 @@ import (
 	"time"
 )
 
+// KBKnowledgeBaseStatus 知识库状态类型。
 type KBKnowledgeBaseStatus string
 
+// 知识库状态常量：active（启用）、disabled（禁用）。
 const (
 	KBKnowledgeBaseStatusActive   KBKnowledgeBaseStatus = "active"
 	KBKnowledgeBaseStatusDisabled KBKnowledgeBaseStatus = "disabled"
 )
 
+// KBKnowledgeBaseDao 知识库的全局 DAO 实例。
 var KBKnowledgeBaseDao _KBKnowledgeBase
 
 type (
+	// _KBKnowledgeBase 知识库的 DAO 类型，封装 kb_knowledge_base 表的读写。
 	_KBKnowledgeBase struct{}
+	// KBKnowledgeBase 知识库模型，记录租户/用户归属、名称、描述、向量集合与状态。
 	KBKnowledgeBase  struct {
 		ID               uint64                `json:"id" gorm:"primaryKey;autoIncrement"`
 		TenantID         uint64                `json:"tenant_id" gorm:"index"`
@@ -28,10 +33,12 @@ type (
 	}
 )
 
+// TableName 指定 KBKnowledgeBase 对应的数据库表名。
 func (KBKnowledgeBase) TableName() string {
 	return "kb_knowledge_base"
 }
 
+// Create 写入一条知识库记录。
 func (d *_KBKnowledgeBase) Create(kb *KBKnowledgeBase) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -39,6 +46,7 @@ func (d *_KBKnowledgeBase) Create(kb *KBKnowledgeBase) error {
 	return getDB().Create(kb).Error
 }
 
+// GetByID 按主键 ID 查询单条知识库记录。
 func (d *_KBKnowledgeBase) GetByID(id uint64) (*KBKnowledgeBase, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -51,6 +59,7 @@ func (d *_KBKnowledgeBase) GetByID(id uint64) (*KBKnowledgeBase, error) {
 	return &kb, nil
 }
 
+// GetByUserIDAndName 按用户 ID 与名称查询单条知识库记录（用于同一用户下的重名校验）。
 func (d *_KBKnowledgeBase) GetByUserIDAndName(userID uint, name string) (*KBKnowledgeBase, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -63,6 +72,7 @@ func (d *_KBKnowledgeBase) GetByUserIDAndName(userID uint, name string) (*KBKnow
 	return &kb, nil
 }
 
+// GetByName 按名称查询单条知识库记录。
 func (d *_KBKnowledgeBase) GetByName(name string) (*KBKnowledgeBase, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -75,6 +85,7 @@ func (d *_KBKnowledgeBase) GetByName(name string) (*KBKnowledgeBase, error) {
 	return &kb, nil
 }
 
+// GetByVectorCollection 按向量集合名查询单条知识库记录。
 func (d *_KBKnowledgeBase) GetByVectorCollection(collection string) (*KBKnowledgeBase, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -87,6 +98,7 @@ func (d *_KBKnowledgeBase) GetByVectorCollection(collection string) (*KBKnowledg
 	return &kb, nil
 }
 
+// List 分页查询全部知识库，按创建时间倒序返回，返回列表与总数。
 func (d *_KBKnowledgeBase) List(page, pageSize int) ([]*KBKnowledgeBase, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -109,6 +121,7 @@ func (d *_KBKnowledgeBase) List(page, pageSize int) ([]*KBKnowledgeBase, int64, 
 	return list, total, nil
 }
 
+// ListByUserID 按用户 ID 分页查询知识库，按创建时间倒序返回，返回列表与总数。
 func (d *_KBKnowledgeBase) ListByUserID(userID uint, page, pageSize int) ([]*KBKnowledgeBase, int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -131,6 +144,7 @@ func (d *_KBKnowledgeBase) ListByUserID(userID uint, page, pageSize int) ([]*KBK
 	return list, total, nil
 }
 
+// ListByIDs 按 ID 列表批量查询知识库，空列表返回空切片。
 func (d *_KBKnowledgeBase) ListByIDs(ids []uint64) ([]*KBKnowledgeBase, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -146,6 +160,7 @@ func (d *_KBKnowledgeBase) ListByIDs(ids []uint64) ([]*KBKnowledgeBase, error) {
 	return list, nil
 }
 
+// ListIDsByStatus 按状态查询知识库 ID 列表，status 为空时查询全部。
 func (d *_KBKnowledgeBase) ListIDsByStatus(status KBKnowledgeBaseStatus) ([]uint64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -162,6 +177,7 @@ func (d *_KBKnowledgeBase) ListIDsByStatus(status KBKnowledgeBaseStatus) ([]uint
 	return ids, nil
 }
 
+// UpdateByID 按主键 ID 更新知识库的指定字段，updates 为空时不执行更新。
 func (d *_KBKnowledgeBase) UpdateByID(id uint64, updates map[string]interface{}) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -172,6 +188,7 @@ func (d *_KBKnowledgeBase) UpdateByID(id uint64, updates map[string]interface{})
 	return getDB().Model(&KBKnowledgeBase{}).Where("id = ?", id).Updates(updates).Error
 }
 
+// DeleteByID 按主键 ID 物理删除知识库记录。
 func (d *_KBKnowledgeBase) DeleteByID(id uint64) error {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")
@@ -179,6 +196,7 @@ func (d *_KBKnowledgeBase) DeleteByID(id uint64) error {
 	return getDB().Where("id = ?", id).Delete(&KBKnowledgeBase{}).Error
 }
 
+// Count 统计知识库总记录数。
 func (d *_KBKnowledgeBase) Count() (int64, error) {
 	if getDB == nil {
 		panic("getDB function not initialized, please call model.SetDBGetter first")

@@ -42,6 +42,7 @@ func captureResourceSnapshot() resourceSnapshot {
 	}
 }
 
+// filetimeToMS 将 Windows Filetime 转换为毫秒。
 func filetimeToMS(ft syscall.Filetime) int64 {
 	value := (uint64(ft.HighDateTime) << 32) | uint64(ft.LowDateTime)
 	return int64(value / 10000)

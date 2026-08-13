@@ -110,8 +110,10 @@ func RequireTenantActive(tenantRepo *repository.RAGTenantRepository) app.Handler
 	return func(ctx context.Context, c *app.RequestContext) {
 		identity := authpkg.GetIdentity(ctx)
 
+		// REL-05：TenantID=0 表示未认证或 legacy 路径，直接拒绝（返回 401），不得放行
 		if identity.TenantID == 0 {
-			c.Next(ctx)
+			c.JSON(401, utils.H{"error": "tenant id is required"})
+			c.Abort()
 			return
 		}
 

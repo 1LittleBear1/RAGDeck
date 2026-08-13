@@ -37,8 +37,64 @@ func TestEvaluateGatePassesWhenAllChecksMet(t *testing.T) {
 	if !result.Passed {
 		t.Fatalf("expected gate to pass, but failed: %v", result.Error())
 	}
-	if len(result.Checks) != 12 {
-		t.Fatalf("expected 12 base checks, got %d", len(result.Checks))
+	if len(result.Checks) != 11 {
+		t.Fatalf("expected 11 base checks after citation alias deduplication, got %d", len(result.Checks))
+	}
+}
+
+func TestEvaluateGateSkipsOptionalMetricWithoutApplicableSamples(t *testing.T) {
+	comparison := ComparisonSummary{
+		RecallDelta:          0.10,
+		P95LatencyDeltaRatio: 0.10,
+		Applicability: map[string]MetricApplicability{
+			"recall_at_k":               {ApplicableCount: 2, TotalCount: 2},
+			"mrr":                       {ApplicableCount: 2, TotalCount: 2},
+			"ndcg":                      {ApplicableCount: 2, TotalCount: 2},
+			"citation_target_precision": {ApplicableCount: 0, TotalCount: 2},
+			"citation_target_recall":    {ApplicableCount: 0, TotalCount: 2},
+			"p95_latency_ms":            {ApplicableCount: 2, TotalCount: 2},
+		},
+	}
+	result := EvaluateGate(comparison, DefaultGateThresholds())
+	if !result.Passed {
+		t.Fatalf("optional citation checks should be skipped: %v", result.Error())
+	}
+	for _, check := range result.Checks {
+		if check.Name == "citation_recall_delta" && check.Status != "skipped" {
+			t.Fatalf("citation recall status = %q, want skipped", check.Status)
+		}
+	}
+}
+
+func TestEvaluateGateFailsWhenRequiredMetricHasNoApplicableSamples(t *testing.T) {
+	comparison := ComparisonSummary{Applicability: map[string]MetricApplicability{
+		"recall_at_k": {ApplicableCount: 0, TotalCount: 2},
+	}}
+	result := EvaluateGate(comparison, DefaultGateThresholds())
+	if result.Passed {
+		t.Fatal("required recall metric without applicable samples must fail")
+	}
+	if result.Checks[0].Status != "failed" {
+		t.Fatalf("recall status = %q, want failed", result.Checks[0].Status)
+	}
+}
+
+func TestEvaluateGateRejectsConflictingCitationCompatibilityThresholds(t *testing.T) {
+	thresholds := DefaultGateThresholds()
+	thresholds.MinCitationAccuracyDelta = 0.01
+	thresholds.MinCitationRecallDelta = 0.02
+	result := EvaluateGate(ComparisonSummary{RecallDelta: 0.10}, thresholds)
+	if result.Passed {
+		t.Fatal("conflicting citation thresholds must fail")
+	}
+	found := false
+	for _, check := range result.Checks {
+		if check.Name == "citation_threshold_conflict" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected citation_threshold_conflict check")
 	}
 }
 

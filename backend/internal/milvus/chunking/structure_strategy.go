@@ -10,11 +10,13 @@ import (
 	"interview-agents/internal/documentparser"
 )
 
+// StructureAwareStrategy 结构感知切分策略，按文档结构块（block）滑动窗口组装切片，超限时落盘。
 type StructureAwareStrategy struct {
 	fallback      Strategy
 	maxChunkBytes int
 }
 
+// NewStructureAwareStrategy 创建结构感知策略实例，fallback 为无有效结构块时的兜底策略。
 func NewStructureAwareStrategy(fallback Strategy) *StructureAwareStrategy {
 	return &StructureAwareStrategy{
 		fallback:      fallback,
@@ -22,6 +24,7 @@ func NewStructureAwareStrategy(fallback Strategy) *StructureAwareStrategy {
 	}
 }
 
+// Split 按结构块滑动窗口组装切片，窗口超过 maxChunkBytes 时落盘；无有效块或产出为空时回退到 fallback。
 func (s *StructureAwareStrategy) Split(ctx context.Context, req Request) ([]*schema.Document, error) {
 	if req.Document == nil {
 		return nil, fmt.Errorf("normalized document is nil")

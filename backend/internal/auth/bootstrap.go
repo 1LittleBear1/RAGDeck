@@ -51,6 +51,20 @@ func BootstrapAdmin(cfg *config.Config, db *gorm.DB) error {
 	if err == nil && existingUser.ID > 0 {
 		log.Printf("[Bootstrap] User already exists: email=%s, user_id=%d, tenant_id=%d",
 			email, existingUser.ID, existingUser.TenantID)
+		// 若密码不匹配配置，更新为当前配置的密码（确保 bootstrap admin 可登录）
+		if !CheckPassword(password, existingUser.PasswordHash) {
+			passwordHash, err := HashPassword(password)
+			if err != nil {
+				log.Printf("[Bootstrap] Hash password failed: %v", err)
+				return err
+			}
+			existingUser.PasswordHash = passwordHash
+			if err := userRepo.Update(existingUser); err != nil {
+				log.Printf("[Bootstrap] Update password failed: %v", err)
+				return err
+			}
+			log.Printf("[Bootstrap] Password updated for existing user: email=%s", email)
+		}
 		return nil
 	}
 

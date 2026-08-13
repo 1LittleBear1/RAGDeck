@@ -8,6 +8,17 @@
     "backend-milvus": ["backend/internal/milvus/**"],
     "backend-rag": ["backend/internal/rag/**"],
     "backend-business": ["backend/internal/agents/**", "backend/internal/service/interview/**"],
+    "backend-errors": ["backend/internal/errors/**"],
+    "backend-config": ["backend/internal/config/**"],
+    "backend-observability": ["backend/internal/observability/**"],
+    "backend-cache": ["backend/internal/cache/**"],
+    "backend-platform": ["backend/internal/platform/**"],
+    "backend-cleaner": ["backend/internal/cleaner/**"],
+    "backend-adapters": ["backend/internal/adapters/**"],
+    "backend-contexts-application": ["backend/internal/contexts/*/application/**"],
+    "backend-contexts-interfaces": ["backend/internal/contexts/*/interfaces/**"],
+    "backend-contexts-domain": ["backend/internal/contexts/*/domain/**"],
+    "backend-contexts-infrastructure": ["backend/internal/contexts/*/infrastructure/**"],
     "admin-page": ["admin/src/app/**"],
     "admin-component": ["admin/src/components/**"],
     "admin-service": ["admin/src/services/**"]
@@ -19,13 +30,18 @@
     "backend-domain": [],
     "backend-milvus": [],
     "backend-rag": ["backend-milvus"],
+    "backend-platform": ["backend-model", "backend-errors", "backend-config", "backend-observability", "backend-cache"],
+    "backend-cleaner": ["backend-config", "backend-errors"],
+    "backend-adapters": ["backend-contexts-application", "backend-contexts-interfaces", "backend-contexts-domain"],
     "admin-page": ["admin-component", "admin-service"],
     "admin-component": ["admin-service"]
   },
   "forbidden_cross": {
     "backend-milvus": ["backend-handler", "backend-service", "backend-business"],
     "backend-rag": ["backend-handler", "backend-business"],
-    "backend-business": ["backend-milvus", "backend-rag"]
+    "backend-business": ["backend-milvus", "backend-rag"],
+    "backend-platform": ["backend-handler", "backend-service", "backend-milvus", "backend-contexts-application", "backend-contexts-interfaces", "backend-contexts-domain", "backend-contexts-infrastructure"],
+    "backend-cleaner": ["backend-handler", "backend-service", "backend-repository", "backend-milvus", "backend-contexts-application", "backend-contexts-interfaces", "backend-contexts-domain", "backend-contexts-infrastructure"]
   },
   "ignore": [
     "**/*_test.go",

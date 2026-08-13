@@ -38,22 +38,22 @@ func SetCompensationEnqueuer(enq CompensationEnqueuer) {
 }
 
 const (
-	StrategyTypeRewrite       = "rewrite"
-	StrategyTypeCandidateTopK = "candidate_topk"
+	StrategyTypeRewrite       = "rewrite"       // 改写策略
+	StrategyTypeCandidateTopK = "candidate_topk" // 候选 TopK 策略
 
-	GroupBaseline  = "baseline"
-	GroupCandidate = "candidate"
-	GroupShadow    = "shadow"
+	GroupBaseline  = "baseline"  // 基线组
+	GroupCandidate = "candidate" // 候选组
+	GroupShadow    = "shadow"    // 影子组
 
-	StatusDraft    = "draft"
-	StatusRunning  = "running"
-	StatusPaused   = "paused"
-	StatusStopped  = "stopped"
-	StatusFinished = "finished"
+	StatusDraft    = "draft"    // 草稿
+	StatusRunning  = "running"  // 运行中
+	StatusPaused   = "paused"   // 已暂停
+	StatusStopped  = "stopped"  // 已停止
+	StatusFinished = "finished" // 已完成
 
-	EnvAll      = "all"
-	EnvInternal = "internal"
-	EnvExternal = "external"
+	EnvAll      = "all"      // 全部环境
+	EnvInternal = "internal" // 内部环境（管理员）
+	EnvExternal = "external" // 外部环境（普通用户）
 )
 
 // experimentConfigRecord 实验配置记录（infrastructure 内部类型，外部使用 domain.ExperimentRecord）。
@@ -123,6 +123,7 @@ type experimentSummary struct {
 	UpdatedAt             time.Time `json:"updated_at"`
 }
 
+// requestScope 请求上下文作用域，用于实验分组决策。
 type requestScope struct {
 	userID    uint
 	userRole  string
@@ -281,6 +282,9 @@ type RetrieveLogLike interface {
 	GetResultStatus() string
 }
 
+// decideOne 对单个实验配置执行分组决策。
+// 依次校验：特性开关、运行状态、时间窗口、环境匹配、KB 匹配、查询类型匹配，
+// 通过后按 shadow/traffic ratio 分配到 baseline/candidate 组。
 func decideOne(cfg *config.Config, record experimentConfigRecord, scope requestScope) experimentDecision {
 	decision := experimentDecision{
 		ExperimentID:      record.ExperimentID,
@@ -342,6 +346,7 @@ func decideOne(cfg *config.Config, record experimentConfigRecord, scope requestS
 	return decision
 }
 
+// buildOverride 根据实验策略类型构建参数覆盖。
 func buildOverride(record experimentConfigRecord, scope requestScope) experimentOverride {
 	override := experimentOverride{
 		QueryType: scope.queryType,
@@ -359,6 +364,7 @@ func buildOverride(record experimentConfigRecord, scope requestScope) experiment
 	return override
 }
 
+// summarizeRecord 根据实验配置和检索日志构建实验汇总统计。
 func summarizeRecord(record experimentConfigRecord, logs []RetrieveLogLike) experimentSummary {
 	summary := experimentSummary{
 		ExperimentID:     record.ExperimentID,
@@ -414,6 +420,7 @@ func summarizeRecord(record experimentConfigRecord, logs []RetrieveLogLike) expe
 	return summary
 }
 
+// classifyLogGroup 根据日志中的实验分组字段判断所属组别。
 func classifyLogGroup(experimentGroup string, shadowMode bool) string {
 	if strings.TrimSpace(experimentGroup) != "" {
 		return strings.TrimSpace(experimentGroup)
@@ -424,6 +431,7 @@ func classifyLogGroup(experimentGroup string, shadowMode bool) string {
 	return GroupBaseline
 }
 
+// validateRecord 校验实验配置记录的必填字段和取值范围。
 func validateRecord(record experimentConfigRecord) error {
 	if record.ExperimentName == "" {
 		return fmt.Errorf("experiment_name is required")
@@ -458,6 +466,7 @@ func validateRecord(record experimentConfigRecord) error {
 	return nil
 }
 
+// parseCandidateTopK 解析候选 TopK 版本字符串（如 "topk:8"）。
 func parseCandidateTopK(version string) (int, error) {
 	value := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(version), "topk:"))
 	switch value {
@@ -473,6 +482,7 @@ func parseCandidateTopK(version string) (int, error) {
 	}
 }
 
+// classifyQueryType 根据查询内容推断查询类型（reasoning/entity/general/unknown）。
 func classifyQueryType(query string) string {
 	trimmed := strings.TrimSpace(strings.ToLower(query))
 	switch {
@@ -487,6 +497,7 @@ func classifyQueryType(query string) string {
 	}
 }
 
+// matchesEnvironment 判断用户角色是否匹配目标环境。
 func matchesEnvironment(userRole, target string) bool {
 	switch normalizeEnvironment(target) {
 	case EnvInternal:
@@ -498,6 +509,7 @@ func matchesEnvironment(userRole, target string) bool {
 	}
 }
 
+// matchesAnyKB 判断请求 KB 列表是否与目标 KB 列表存在交集。
 func matchesAnyKB(requestKBs, targetKBs []uint64) bool {
 	lookup := make(map[uint64]struct{}, len(targetKBs))
 	for _, kbID := range targetKBs {
@@ -511,6 +523,7 @@ func matchesAnyKB(requestKBs, targetKBs []uint64) bool {
 	return false
 }
 
+// matchesBucket 通过 FNV 哈希确定用户请求是否落入指定百分比的流量桶。
 func matchesBucket(userID uint, requestID string, percent int) bool {
 	if percent <= 0 {
 		return false
@@ -527,6 +540,7 @@ func matchesBucket(userID uint, requestID string, percent int) bool {
 	return int(hasher.Sum32()%100) < percent
 }
 
+// containsFold 忽略大小写检查切片中是否包含目标字符串。
 func containsFold(items []string, target string) bool {
 	for _, item := range items {
 		if strings.EqualFold(strings.TrimSpace(item), strings.TrimSpace(target)) {
@@ -536,6 +550,7 @@ func containsFold(items []string, target string) bool {
 	return false
 }
 
+// normalizeEnvironment 标准化环境字符串为空值默认为 "all"。
 func normalizeEnvironment(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", EnvAll:
@@ -549,10 +564,12 @@ func normalizeEnvironment(value string) string {
 	}
 }
 
+// normalizeStrategyType 标准化策略类型字符串为小写。
 func normalizeStrategyType(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
+// normalizeStatus 标准化实验状态字符串，空值默认为 "draft"。
 func normalizeStatus(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", StatusDraft:
@@ -570,6 +587,7 @@ func normalizeStatus(value string) string {
 	}
 }
 
+// normalizeStrings 去重并排序字符串切片，去除空白项。
 func normalizeStrings(items []string) []string {
 	if len(items) == 0 {
 		return nil
@@ -592,12 +610,14 @@ func normalizeStrings(items []string) []string {
 	return result
 }
 
+// cloneRecord 深拷贝实验配置记录的切片字段，防止外部修改影响内部状态。
 func cloneRecord(record experimentConfigRecord) experimentConfigRecord {
 	record.TargetKBIDs = append([]uint64(nil), record.TargetKBIDs...)
 	record.TargetQueryTypes = append([]string(nil), record.TargetQueryTypes...)
 	return record
 }
 
+// avgInt64 计算 int64 平均值。
 func avgInt64(total int64, count int) float64 {
 	if count <= 0 {
 		return 0
@@ -605,6 +625,7 @@ func avgInt64(total int64, count int) float64 {
 	return float64(total) / float64(count)
 }
 
+// avgInt 计算 int 平均值。
 func avgInt(total int, count int) float64 {
 	if count <= 0 {
 		return 0
@@ -612,6 +633,7 @@ func avgInt(total int, count int) float64 {
 	return float64(total) / float64(count)
 }
 
+// rate 计算比率（分子/分母），分母为 0 时返回 0。
 func rate(numerator, denominator int) float64 {
 	if denominator <= 0 {
 		return 0
@@ -619,6 +641,7 @@ func rate(numerator, denominator int) float64 {
 	return float64(numerator) / float64(denominator)
 }
 
+// firstNonEmpty 返回参数列表中第一个非空字符串。
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {

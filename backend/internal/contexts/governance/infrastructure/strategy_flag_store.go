@@ -1,3 +1,12 @@
+// Package infrastructure 提供治理层策略特性开关的内存存储实现。
+//
+// 主要能力：
+//   - 策略特性开关（Feature Flag）的状态管理与灰度控制
+//   - 策略版本记录与操作审计
+//   - 策略回滚与副作用同步
+//
+// 典型使用场景：Handler 通过 governance service 调用本包函数，
+// 管理 Phase3 策略开关的启停、灰度比例调整和版本回滚。
 package infrastructure
 
 import (
@@ -13,6 +22,7 @@ import (
 	"interview-agents/internal/milvus"
 )
 
+// strategyFlagState 策略特性开关状态快照，记录单个开关的当前配置。
 type strategyFlagState struct {
 	FlagKey           string    `json:"flag_key"`
 	Label             string    `json:"label"`
@@ -24,6 +34,7 @@ type strategyFlagState struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
+// strategyVersionRecord 策略版本记录，用于回滚时恢复到指定快照。
 type strategyVersionRecord struct {
 	VersionID         string                 `json:"version_id"`
 	FlagKey           string                 `json:"flag_key"`
@@ -36,6 +47,7 @@ type strategyVersionRecord struct {
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 }
 
+// strategyOperationRecord 策略操作审计记录，追踪每次状态变更。
 type strategyOperationRecord struct {
 	ID                    string    `json:"id"`
 	OperatorID            uint      `json:"operator_id"`
@@ -49,6 +61,7 @@ type strategyOperationRecord struct {
 	CreatedAt             time.Time `json:"created_at"`
 }
 
+// strategyRollbackResult 策略回滚结果，记录回滚操作的状态和受影响的开关。
 type strategyRollbackResult struct {
 	RollbackID    string              `json:"rollback_id"`
 	Status        string              `json:"status"`
@@ -59,6 +72,7 @@ type strategyRollbackResult struct {
 	ErrorMsg      string              `json:"error_msg,omitempty"`
 }
 
+// pendingRollbackChange 待执行的回滚变更，记录回滚前后的开关状态。
 type pendingRollbackChange struct {
 	Previous strategyFlagState
 	Next     strategyFlagState
@@ -107,6 +121,8 @@ var (
 	}
 )
 
+// ListFlags 列出所有受管理的策略特性开关状态。
+// 从配置初始化内存状态后按 ManagedFeatureFlags 顺序返回。
 func ListFlags(cfg *config.Config) []strategyFlagState {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -119,6 +135,9 @@ func ListFlags(cfg *config.Config) []strategyFlagState {
 	return items
 }
 
+// UpdateFlag 更新策略特性开关的启用状态、灰度比例和发布状态。
+// 高风险开关必须经过 shadow 或 canary 阶段才能启用；变更通过 reconfigureManager 同步到 Milvus。
+// 返回更新后的开关状态，若参数校验失败或同步出错则返回错误。
 func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled bool, status string, rolloutPercentage int, reason string, operatorID uint) (strategyFlagState, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -164,6 +183,8 @@ func UpdateFlag(ctx context.Context, cfg *config.Config, flagKey string, enabled
 	return current, nil
 }
 
+// ListVersions 列出策略版本记录。
+// 当 flagKey 为空时返回所有开关的版本记录，按创建时间倒序排列；否则仅返回指定开关的版本记录。
 func ListVersions(cfg *config.Config, flagKey string) []strategyVersionRecord {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -182,6 +203,8 @@ func ListVersions(cfg *config.Config, flagKey string) []strategyVersionRecord {
 	return append([]strategyVersionRecord(nil), versionRecords[flagKey]...)
 }
 
+// GetVersion 根据版本 ID 获取策略版本记录。
+// 返回版本记录和是否存在标识。
 func GetVersion(cfg *config.Config, versionID string) (strategyVersionRecord, bool) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -191,6 +214,9 @@ func GetVersion(cfg *config.Config, versionID string) (strategyVersionRecord, bo
 	return record, ok
 }
 
+// Rollback 回滚策略到指定版本或 Phase2 基线。
+// targetVersion 为版本 ID 或 "phase2-baseline"；flagKeys 指定回滚范围，为空时回滚所有开关。
+// 回滚成功后通过 reconfigureManager 同步 Milvus 配置，失败时自动恢复快照。
 func Rollback(ctx context.Context, cfg *config.Config, targetVersion string, flagKeys []string, reason string, operatorID uint) (strategyRollbackResult, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -258,6 +284,8 @@ func Rollback(ctx context.Context, cfg *config.Config, targetVersion string, fla
 	return result, nil
 }
 
+// ListOperations 列出策略操作审计记录。
+// 当 flagKey 为空时返回所有操作记录；否则仅返回指定开关的操作记录。
 func ListOperations(cfg *config.Config, flagKey string) []strategyOperationRecord {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -275,6 +303,8 @@ func ListOperations(cfg *config.Config, flagKey string) []strategyOperationRecor
 	return filtered
 }
 
+// ensureStateLocked 确保内存状态已从配置初始化。
+// 若配置版本发生变化，重新读取配置并同步所有开关状态。
 func ensureStateLocked(cfg *config.Config) {
 	if cfg == nil {
 		return
@@ -311,6 +341,8 @@ func ensureStateLocked(cfg *config.Config) {
 	lastConfigVersion = cfg.ConfigVersion
 }
 
+// buildRollbackChangesLocked 构建回滚变更列表。
+// targetVersion 为 "phase2-baseline" 时禁用所有指定开关；否则从版本快照恢复。
 func buildRollbackChangesLocked(targetVersion string, flagKeys []string) ([]pendingRollbackChange, error) {
 	if targetVersion == govdomain.StrategyTargetPhase2Baseline {
 		targets, err := resolveRollbackTargets(flagKeys)
@@ -362,6 +394,7 @@ func buildRollbackChangesLocked(targetVersion string, flagKeys []string) ([]pend
 	}}, nil
 }
 
+// stateFromVersionRecord 从版本记录元数据恢复开关状态。
 func stateFromVersionRecord(current strategyFlagState, record strategyVersionRecord) (strategyFlagState, error) {
 	metadata := record.Metadata
 	if metadata == nil {
@@ -394,6 +427,7 @@ func stateFromVersionRecord(current strategyFlagState, record strategyVersionRec
 	return next, nil
 }
 
+// appendVersionLocked 追加策略版本记录，将当前开关状态快照入栈。
 func appendVersionLocked(state strategyFlagState, operatorID uint) {
 	versionCounter++
 	record := strategyVersionRecord{
@@ -414,6 +448,7 @@ func appendVersionLocked(state strategyFlagState, operatorID uint) {
 	versionByID[record.VersionID] = record
 }
 
+// recordOperationLocked 记录策略操作审计日志。
 func recordOperationLocked(operation, flagKey, fromStatus, toStatus string, fromRollout, toRollout int, reason string, operatorID uint) {
 	operationCounter++
 	operationRecords = append([]strategyOperationRecord{
@@ -432,6 +467,8 @@ func recordOperationLocked(operation, flagKey, fromStatus, toStatus string, from
 	}, operationRecords...)
 }
 
+// resolveRollbackTargets 解析回滚目标开关列表。
+// 未指定 flagKeys 时按 RollbackOrder 返回全部开关；否则校验并按回滚顺序排列。
 func resolveRollbackTargets(flagKeys []string) ([]string, error) {
 	if len(flagKeys) == 0 {
 		return govdomain.RollbackOrder(), nil
@@ -454,6 +491,8 @@ func resolveRollbackTargets(flagKeys []string) ([]string, error) {
 	return targets, nil
 }
 
+// applyRolloutSideEffects 根据开关状态同步配置副作用。
+// 例如 ModelAssistedRewrite 开关会同步更新 ModelRewriteShadowRatio。
 func applyRolloutSideEffects(cfg *config.Config, flagKey, status string, rolloutPercentage int) {
 	if cfg == nil {
 		return
@@ -470,6 +509,7 @@ func applyRolloutSideEffects(cfg *config.Config, flagKey, status string, rollout
 	}
 }
 
+// resolveStatus 根据开关启用状态和配置推断当前发布状态（disabled/shadow/enabled）。
 func resolveStatus(flagKey string, enabled bool, cfg *config.Config) string {
 	if !enabled {
 		return govdomain.FlagStatusDisabled
@@ -480,6 +520,7 @@ func resolveStatus(flagKey string, enabled bool, cfg *config.Config) string {
 	return govdomain.FlagStatusEnabled
 }
 
+// resolveRollout 根据开关启用状态和配置推断灰度百分比。
 func resolveRollout(flagKey string, enabled bool, cfg *config.Config) int {
 	if !enabled {
 		return 0
@@ -490,10 +531,12 @@ func resolveRollout(flagKey string, enabled bool, cfg *config.Config) int {
 	return 100
 }
 
+// isHighRiskFlag 判断是否为高风险开关（如模型辅助改写）。
 func isHighRiskFlag(flagKey string) bool {
 	return flagKey == govdomain.FlagModelAssistedRewrite
 }
 
+// createdByLabel 生成操作者标签，operatorID 为 0 时返回 "system"。
 func createdByLabel(operatorID uint) string {
 	if operatorID == 0 {
 		return "system"
@@ -501,6 +544,7 @@ func createdByLabel(operatorID uint) string {
 	return fmt.Sprintf("user:%d", operatorID)
 }
 
+// boolMetadata 从元数据 map 中提取布尔值。
 func boolMetadata(metadata map[string]interface{}, key string) (bool, bool) {
 	value, ok := metadata[key]
 	if !ok {
@@ -510,6 +554,7 @@ func boolMetadata(metadata map[string]interface{}, key string) (bool, bool) {
 	return typed, ok
 }
 
+// intMetadata 从元数据 map 中提取整数值，兼容多种数值类型。
 func intMetadata(metadata map[string]interface{}, key string) (int, bool) {
 	value, ok := metadata[key]
 	if !ok {
@@ -531,6 +576,7 @@ func intMetadata(metadata map[string]interface{}, key string) (int, bool) {
 	}
 }
 
+// stringMetadata 从元数据 map 中提取字符串值。
 func stringMetadata(metadata map[string]interface{}, key string) (string, bool) {
 	value, ok := metadata[key]
 	if !ok {

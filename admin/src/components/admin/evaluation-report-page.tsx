@@ -61,11 +61,24 @@ type MetricRow = {
 };
 
 type FailureCaseWithDebugHints = EvalFailureCase & {
+	 failure_reasons?: EvalFailureReason[];
   baseline_debug_available?: boolean;
   candidate_debug_available?: boolean;
   baseline_debug_request_id?: string;
   candidate_debug_request_id?: string;
 };
+
+type ReportConclusion = {
+  status: 'inconclusive' | 'improved' | 'regressed';
+  conclusive: boolean;
+  improvement: 'yes' | 'no' | 'unknown';
+  release_decision: 'approved' | 'rejected' | 'hold';
+  summary: string;
+  regressions: string[];
+  next_actions: string[];
+};
+
+type EvaluationReport = EvalReport & { conclusion: ReportConclusion };
 
 type FailureTraceSide = 'baseline' | 'candidate';
 
@@ -154,6 +167,15 @@ function formatDelta(
 
 function gateColor(passed: boolean): string {
   return passed ? 'success' : 'error';
+}
+
+export function formatGateCheckStatus(check: EvalGateCheck): { color: string; label: string } {
+  if (check.status === 'skipped') {
+    return { color: 'default', label: '不适用' };
+  }
+  return check.passed
+    ? { color: 'success', label: '通过' }
+    : { color: 'error', label: '未通过' };
 }
 
 function failureReasonColor(reason: EvalFailureReason): string {
@@ -301,7 +323,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
   const [failureForm] = Form.useForm<FailureFilterValues>();
 
   const [run, setRun] = useState<EvalRun | null>(null);
-  const [report, setReport] = useState<EvalReport | null>(null);
+  const [report, setReport] = useState<EvaluationReport | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -344,7 +366,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
       },
       {
         key: 'citation',
-        metric: 'Citation Accuracy',
+        metric: 'Citation Target Recall',
         baseline: baselineResult?.metrics.citation_accuracy,
         candidate: candidateResult?.metrics.citation_accuracy,
         delta: report.comparison.citation_accuracy_delta,
@@ -410,7 +432,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
 
       const [runResponse, reportResponse] = await Promise.all([
         apiClient.get(KB_ADMIN_API.GET_EVAL_RUN(runId)) as Promise<EvalRun>,
-        apiClient.get(KB_ADMIN_API.GET_EVAL_REPORT(runId)) as Promise<EvalReport>,
+        apiClient.get(KB_ADMIN_API.GET_EVAL_REPORT(runId)) as Promise<EvaluationReport>,
       ]);
 
       setRun(runResponse);
@@ -524,7 +546,19 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
         dataIndex: 'passed',
         key: 'passed',
         width: 120,
-        render: (value: boolean) => <Tag color={gateColor(value)}>{formatGateResult(value)}</Tag>,
+        render: (_: boolean, record) => {
+          const status = formatGateCheckStatus(record);
+          return <Tag color={status.color}>{status.label}</Tag>;
+        },
+      },
+      {
+        title: '适用样本',
+        key: 'applicability',
+        width: 110,
+        render: (_, record) =>
+          record.total_count === undefined
+            ? '-'
+            : `${record.applicable_count ?? 0}/${record.total_count}`,
       },
       { title: '说明', dataIndex: 'message', key: 'message', ellipsis: true },
     ],
@@ -551,9 +585,12 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
         dataIndex: 'failure_reason',
         key: 'failure_reason',
         width: 160,
-        render: (value: EvalFailureReason) => (
-          <Tag color={failureReasonColor(value)}>{formatFailureReason(value)}</Tag>
-        ),
+        render: (value: EvalFailureReason, rawRecord) => {
+          const reasons = (rawRecord as FailureCaseWithDebugHints).failure_reasons ?? [value];
+          return <Space size={[0, 4]} wrap>{reasons.map((reason) => (
+            <Tag key={reason} color={failureReasonColor(reason)}>{formatFailureReason(reason)}</Tag>
+          ))}</Space>;
+        },
       },
       {
         title: 'Recall 变化',
@@ -693,6 +730,22 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
         </Card>
       ) : (
         <>
+          <Card title="评测结论">
+            <Space direction="vertical" size="middle" className="w-full">
+              <Alert
+                showIcon
+                type={report.conclusion.release_decision === 'approved' ? 'success' : report.conclusion.release_decision === 'rejected' ? 'error' : 'warning'}
+                message={report.conclusion.summary}
+                description={`发布建议：${report.conclusion.release_decision === 'approved' ? '可进入受控发布' : report.conclusion.release_decision === 'rejected' ? '禁止发布' : '暂缓发布'}`}
+              />
+              <Descriptions bordered size="small" column={2}>
+                <Descriptions.Item label="是否变好">{report.conclusion.improvement === 'yes' ? '是' : report.conclusion.improvement === 'no' ? '否' : '证据不足'}</Descriptions.Item>
+                <Descriptions.Item label="哪里退化">{report.conclusion.regressions.length ? report.conclusion.regressions.join('、') : '未发现明确退化'}</Descriptions.Item>
+                <Descriptions.Item label="下一步查看" span={2}>{report.conclusion.next_actions.join('；')}</Descriptions.Item>
+              </Descriptions>
+            </Space>
+          </Card>
+
           <Descriptions bordered size="small" column={2}>
             <Descriptions.Item label="运行 ID">{run?.run_id ?? runId}</Descriptions.Item>
             <Descriptions.Item label="门禁结果">
@@ -721,7 +774,7 @@ export function EvaluationReportPage({ runId }: EvaluationReportPageProps) {
               <Statistic title="nDCG 变化" value={report.comparison.ndcg_delta} precision={4} />
             </Card>
             <Card>
-              <Statistic title="引用准确率变化" value={report.comparison.citation_accuracy_delta} precision={4} />
+              <Statistic title="Citation Target 召回率变化" value={report.comparison.citation_accuracy_delta} precision={4} />
             </Card>
             <Card>
               <Statistic title="基线 P50" value={baselineResult?.metrics.p50_latency_ms} precision={0} suffix="ms" />

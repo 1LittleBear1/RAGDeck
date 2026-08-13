@@ -63,6 +63,8 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 				resultIDs = append(resultIDs, result.ResultID)
 			}
 			refusalExpected := expectsRefusal(item)
+			retrievalMetricsApplicable := hasNormalizedIDs(item.RelevantIDs)
+			citationMetricsApplicable := hasCitationTargets(item.CitationTargets) || retrievalMetricsApplicable
 			queryMetrics = append(queryMetrics, QueryMetrics{
 				QueryID:                     item.ID,
 				Query:                       item.Query,
@@ -111,6 +113,8 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 				ResultIDs:                   resultIDs,
 				RelevantIDs:                 item.RelevantIDs,
 				CitationTargets:             item.CitationTargets,
+				RetrievalMetricsApplicable:  retrievalMetricsApplicable,
+				CitationMetricsApplicable:   citationMetricsApplicable,
 			})
 			latencies = append(latencies, latency)
 			totalLatency += latency
@@ -143,6 +147,7 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 		Candidate:      candidate.Strategy.Name,
 	}
 	report.Gate = EvaluateGate(report.Comparison, thresholds)
+	report.Conclusion = BuildReportConclusion(report)
 	return report, nil
 }
 
@@ -228,7 +233,46 @@ func buildComparison(baseline, candidate StrategyResult) ComparisonSummary {
 		P95LatencyDeltaMS:            candidate.Metrics.P95LatencyMS - baseline.Metrics.P95LatencyMS,
 		P95LatencyDeltaRatio:         computeDeltaRatio(baseline.Metrics.P95LatencyMS, candidate.Metrics.P95LatencyMS),
 		CandidateModelRewrite:        candidate.Strategy.EnableModelAssistedRewrite,
+		Applicability:                intersectApplicability(baseline.Metrics.Applicability, candidate.Metrics.Applicability),
 	}
+}
+
+func hasNormalizedIDs(ids []string) bool {
+	for _, id := range ids {
+		if strings.TrimSpace(id) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCitationTargets(targets []CitationTarget) bool {
+	for _, target := range targets {
+		if target.DocumentID > 0 || strings.TrimSpace(target.ChunkID) != "" || strings.TrimSpace(target.FileName) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func intersectApplicability(baseline, candidate map[string]MetricApplicability) map[string]MetricApplicability {
+	result := make(map[string]MetricApplicability, len(baseline))
+	for name, base := range baseline {
+		current, ok := candidate[name]
+		if !ok {
+			continue
+		}
+		applicable := base.ApplicableCount
+		if current.ApplicableCount < applicable {
+			applicable = current.ApplicableCount
+		}
+		total := base.TotalCount
+		if current.TotalCount < total {
+			total = current.TotalCount
+		}
+		result[name] = MetricApplicability{ApplicableCount: applicable, TotalCount: total}
+	}
+	return result
 }
 
 func resolveReportFusionStrategy(baseline, candidate StrategyResult) string {

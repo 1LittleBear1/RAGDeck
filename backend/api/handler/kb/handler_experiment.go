@@ -63,6 +63,10 @@ func ListExperiments(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, experimentListResponse{Items: items})
 }
 
+// SaveExperiment 处理保存/更新实验配置的请求。
+// 请求：需管理员权限，请求体为 saveExperimentRequest（experiment_id 必填）；
+// 调用 ExperimentGovernanceService().SaveExperiment 幂等保存，记录审计日志，
+// 返回 ExperimentRecordDTO。
 func SaveExperiment(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -118,6 +122,10 @@ func SaveExperiment(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, govinterfaces.ToExperimentRecordDTO(record))
 }
 
+// RollbackExperiment 处理回滚实验的请求。
+// 请求：需管理员权限，路径参数 experiment_id，请求体为 rollbackExperimentRequest（reason 可选）；
+// 调用 ExperimentGovernanceService().RollbackExperiment 回滚，记录审计日志，
+// 返回 ExperimentRecordDTO。
 func RollbackExperiment(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -150,6 +158,9 @@ func RollbackExperiment(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, govinterfaces.ToExperimentRecordDTO(record))
 }
 
+// GetExperimentSummaries 处理获取实验摘要统计的请求。
+// 请求：需管理员权限；加载最近 500 条检索日志，调用 ExperimentGovernanceService().BuildSummary
+// 聚合各实验组的指标对比，返回 experimentSummaryResponse。
 func GetExperimentSummaries(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return

@@ -4,26 +4,16 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  AlertOutlined,
-  AppstoreOutlined,
-  BarChartOutlined,
-  BookOutlined,
-  ControlOutlined,
   DatabaseOutlined,
-  ExperimentOutlined,
-  FileSearchOutlined,
-  FolderOpenOutlined,
-  InboxOutlined,
   LockOutlined,
   LogoutOutlined,
-  SafetyCertificateOutlined,
-  SettingOutlined,
+  MenuOutlined,
   UserOutlined,
-  WalletOutlined,
 } from '@ant-design/icons';
 import {
   Breadcrumb,
   Button,
+  Drawer,
   Dropdown,
   Form,
   Input,
@@ -37,220 +27,51 @@ import {
   message,
 } from 'antd';
 import type { MenuProps } from 'antd';
+import { ProductModeSwitcher } from '@/components/workspace/product-mode-switcher';
+import { PhotoPageBackground } from '@/components/ui/photo-page-background';
+import {
+  getBreadcrumbItems,
+  getNavigationItems,
+  getOpenKeys,
+  getSelectedNavKey,
+  isAdvancedPath,
+  type NavItem,
+} from '@/config/navigation';
+import { getWorkspacePhotoTheme } from '@/config/workspace-theme';
 import { TENANT_API } from '@/config/api';
 import apiClient from '@/services/api/client';
-import {
-  canManageAPIKey,
-  canViewTenantSettings,
-  canViewUsage,
-} from '@/services/auth/permissions';
 import { useAuth } from '@/services/auth/store';
+import { useProductModeStore, type ProductMode } from '@/services/workspace/mode-store';
 import type { TenantDetail } from '@/types/tenant';
 import { KnowledgeBaseProvider, useKnowledgeBaseContext } from './knowledge-base-provider';
 
 const { Header, Sider, Content } = Layout;
 const { Title, Text } = Typography;
 
-type NavItem = {
-  key: string;
-  label: string;
-  href?: string;
-  icon?: React.ReactNode;
-  disabled?: boolean;
-  children?: NavItem[];
-};
-
-const navItems: NavItem[] = [
-  { key: '/dashboard', label: '工作台', href: '/dashboard', icon: <BarChartOutlined /> },
-  {
-    key: '/knowledge-bases',
-    label: '知识库',
-    href: '/knowledge-bases',
-    icon: <DatabaseOutlined />,
-  },
-  {
-    key: '/api-keys',
-    label: '接入密钥',
-    href: '/api-keys',
-    icon: <ControlOutlined />,
-  },
-  {
-    key: '/retrieval-lab',
-    label: '检索调优',
-    href: '/retrieval-lab',
-    icon: <ExperimentOutlined />,
-  },
-  {
-    key: '/trace-logs',
-    label: '链路追踪',
-    href: '/trace-logs',
-    icon: <FileSearchOutlined />,
-    children: [
-      { key: '/trace-logs/retrieval', label: '检索日志', href: '/trace-logs/retrieval' },
-      { key: '/trace-logs/ingest', label: '入库日志', href: '/trace-logs/ingest' },
-    ],
-  },
-  {
-    key: '/docs',
-    label: '接入文档',
-    icon: <BookOutlined />,
-    children: [{ key: '/docs/integration', label: '集成指南', href: '/docs/integration' }],
-  },
-  {
-    key: '/evaluation',
-    label: '质量评测',
-    href: '/evaluation',
-    icon: <BookOutlined />,
-    children: [
-      { key: '/evaluation/datasets', label: '评测样本', href: '/evaluation/datasets' },
-      { key: '/evaluation/runs', label: '评测任务', href: '/evaluation/runs' },
-    ],
-  },
-  {
-    key: '/quality-monitor',
-    label: '质量监控',
-    href: '/quality-monitor',
-    icon: <AppstoreOutlined />,
-  },
-  {
-    key: '/strategy-center',
-    label: '策略管理',
-    href: '/strategy-center',
-    icon: <SettingOutlined />,
-  },
-  {
-    key: '/tenant',
-    label: '组织',
-    icon: <SettingOutlined />,
-    children: [
-      { key: '/tenant/settings', label: '组织设置', href: '/tenant/settings' },
-      { key: '/tenant/usage', label: '组织用量', href: '/tenant/usage' },
-    ],
-  },
-  {
-    key: '/cost-ops',
-    label: '成本与运维',
-    icon: <WalletOutlined />,
-    children: [
-      { key: '/cost-ops/cost', label: '成本分析', href: '/cost-ops/cost' },
-      { key: '/cost-ops/vector-db', label: '向量库运维', href: '/cost-ops/vector-db' },
-    ],
-  },
-  { key: '/audit', label: '审计中心', href: '/audit', icon: <FolderOpenOutlined /> },
-  { key: '/alerts', label: '告警中心', href: '/alerts', icon: <AlertOutlined /> },
-  {
-    key: '/reports',
-    label: '报告',
-    icon: <InboxOutlined />,
-    children: [{ key: '/reports/weekly', label: '周报', href: '/reports/weekly' }],
-  },
-  {
-    key: '/semantic-cache',
-    label: '语义缓存',
-    href: '/semantic-cache',
-    icon: <SafetyCertificateOutlined />,
-  },
-  {
-    key: '/embedding-cache',
-    label: 'Embedding 缓存',
-    href: '/embedding-cache',
-    icon: <DatabaseOutlined />,
-  },
-];
-
-function getSelectedNavKey(pathname: string): string {
-  if (pathname.startsWith('/trace-logs/ingest')) {
-    return '/trace-logs/ingest';
-  }
-  if (pathname.startsWith('/trace-logs/retrieval')) {
-    return '/trace-logs/retrieval';
-  }
-  if (pathname.startsWith('/evaluation/reports/')) {
-    return '/evaluation/runs';
-  }
-  if (pathname.startsWith('/docs/integration')) {
-    return '/docs/integration';
-  }
-  if (pathname.startsWith('/evaluation/datasets')) {
-    return '/evaluation/datasets';
-  }
-  if (pathname.startsWith('/evaluation/runs')) {
-    return '/evaluation/runs';
-  }
-  if (pathname.startsWith('/evaluation')) {
-    return '/evaluation';
-  }
-  if (pathname.startsWith('/strategy-center')) {
-    return '/strategy-center';
-  }
-  if (pathname.startsWith('/cost-ops/cost')) {
-    return '/cost-ops/cost';
-  }
-  if (pathname.startsWith('/cost-ops/vector-db')) {
-    return '/cost-ops/vector-db';
-  }
-  if (pathname.startsWith('/tenant/settings')) {
-    return '/tenant/settings';
-  }
-  if (pathname.startsWith('/tenant/usage')) {
-    return '/tenant/usage';
-  }
-  if (pathname.startsWith('/audit')) {
-    return '/audit';
-  }
-  if (pathname.startsWith('/alerts')) {
-    return '/alerts';
-  }
-  if (pathname.startsWith('/reports/weekly')) {
-    return '/reports/weekly';
-  }
-  if (pathname.startsWith('/semantic-cache')) {
-    return '/semantic-cache/overview';
-  }
-  if (pathname.startsWith('/embedding-cache')) {
-    return '/embedding-cache';
-  }
-  if (pathname.startsWith('/quality-monitor')) {
-    return '/quality-monitor';
-  }
-  if (pathname.startsWith('/knowledge-bases')) {
-    return '/knowledge-bases';
-  }
-  if (pathname.startsWith('/api-keys')) {
-    return '/api-keys';
-  }
-  if (pathname.startsWith('/retrieval-lab')) {
-    return '/retrieval-lab';
-  }
-  if (pathname.startsWith('/trace-logs')) {
-    return '/trace-logs';
-  }
-  return '/dashboard';
+function toMenuItem(item: NavItem): NonNullable<MenuProps['items']>[number] {
+  return {
+    key: item.key,
+    icon: item.icon,
+    disabled: item.disabled,
+    label: item.href ? <Link href={item.href}>{item.label}</Link> : item.label,
+    children: item.children?.map(toMenuItem),
+  };
 }
 
-function getOpenKeys(pathname: string): string[] {
-  if (pathname.startsWith('/trace-logs')) {
-    return ['/trace-logs'];
-  }
-  if (pathname.startsWith('/evaluation')) {
-    return ['/evaluation'];
-  }
-  if (pathname.startsWith('/docs')) {
-    return ['/docs'];
-  }
-  if (pathname.startsWith('/tenant')) {
-    return ['/tenant'];
-  }
-  if (pathname.startsWith('/cost-ops')) {
-    return ['/cost-ops'];
-  }
-  if (pathname.startsWith('/reports')) {
-    return ['/reports'];
-  }
-  if (pathname.startsWith('/semantic-cache') || pathname.startsWith('/embedding-cache')) {
-    return ['/semantic-cache'];
-  }
-  return [];
+function ShellBrand() {
+  return (
+    <Space align="start">
+      <div className="rounded-xl bg-blue-600 p-2 text-white">
+        <DatabaseOutlined />
+      </div>
+      <div>
+        <Title level={4} style={{ margin: 0 }}>
+          RAGDeck
+        </Title>
+        <Text type="secondary">知识资产与 RetrievalOps</Text>
+      </div>
+    </Space>
+  );
 }
 
 function AdminShellInner({ children }: { children: React.ReactNode }) {
@@ -258,8 +79,13 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, changePassword, logout } = useAuth();
   const { bases, selectedBase, setSelectedBaseId } = useKnowledgeBaseContext();
+  const storedMode = useProductModeStore((state) => state.mode);
+  const setStoredMode = useProductModeStore((state) => state.setMode);
+  const hydrateMode = useProductModeStore((state) => state.hydrateMode);
+  const mode: ProductMode = isAdvancedPath(pathname) ? 'advanced' : storedMode;
   const [tenantDetail, setTenantDetail] = useState<TenantDetail | null>(null);
   const [openKeys, setOpenKeys] = useState<string[]>(() => getOpenKeys(pathname));
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [updatingPassword, setUpdatingPassword] = useState(false);
   const [passwordForm] = Form.useForm<{
@@ -267,6 +93,21 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
     new_password: string;
     confirm_password: string;
   }>();
+
+  useEffect(() => {
+    hydrateMode();
+  }, [hydrateMode]);
+
+  useEffect(() => {
+    const requiredOpenKeys = getOpenKeys(pathname);
+    if (requiredOpenKeys.length > 0) {
+      setOpenKeys(requiredOpenKeys);
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     let cancelled = false;
@@ -291,202 +132,22 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const menuItems = useMemo<MenuProps['items']>(() => {
-    const role = user?.role;
-    const normalizedNavItems = navItems
-      .filter((item) => item.key !== '/embedding-cache')
-      .map((item) => {
-        if (item.key === '/semantic-cache') {
-          return {
-            ...item,
-            href: undefined,
-            children: [
-              { key: '/semantic-cache/overview', label: '语义缓存', href: '/semantic-cache' },
-              { key: '/embedding-cache', label: 'Embedding 缓存', href: '/embedding-cache' },
-            ],
-          };
-        }
+  const menuItems = useMemo<MenuProps['items']>(
+    () => getNavigationItems(mode, user?.role).map(toMenuItem),
+    [mode, user?.role]
+  );
+  const workspacePhotoTheme = useMemo(
+    () => getWorkspacePhotoTheme(pathname, mode),
+    [mode, pathname]
+  );
 
-        return item;
-      });
-
-    const filteredNavItems = normalizedNavItems
-      .map((item) => {
-        if (item.key === '/api-keys' && !canManageAPIKey(role)) {
-          return null;
-        }
-
-        if (item.key === '/tenant') {
-          const tenantChildren =
-            item.children?.filter((child) => {
-              if (child.key === '/tenant/settings') {
-                return canViewTenantSettings(role);
-              }
-              if (child.key === '/tenant/usage') {
-                return canViewUsage(role);
-              }
-              return true;
-            }) ?? [];
-
-          if (tenantChildren.length === 0) {
-            return null;
-          }
-
-          return { ...item, children: tenantChildren };
-        }
-
-        return item;
-      })
-      .filter(Boolean) as NavItem[];
-
-    const toMenuItem = (item: NavItem): NonNullable<MenuProps['items']>[number] => ({
-      key: item.key,
-      icon: item.icon,
-      disabled: item.disabled,
-      label: item.href ? <Link href={item.href}>{item.label}</Link> : item.label,
-      children: item.children?.map((child) => toMenuItem(child)),
-    });
-
-    return filteredNavItems.map((item) => toMenuItem(item));
-  }, [user?.role]);
-
-  const breadcrumbItems = useMemo(() => {
-    if (pathname.startsWith('/knowledge-bases/')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: <Link href="/knowledge-bases">知识库</Link> },
-        { title: selectedBase?.name ?? '知识库详情' },
-      ];
-    }
-    if (pathname.startsWith('/knowledge-bases')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '知识库' }];
-    }
-    if (pathname.startsWith('/api-keys')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '接入密钥' }];
-    }
-    if (pathname.startsWith('/docs/integration')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '接入文档' },
-        { title: '集成指南' },
-      ];
-    }
-    if (pathname.startsWith('/retrieval-lab/debug')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: <Link href="/retrieval-lab">检索调优</Link> },
-        { title: '链路分析' },
-      ];
-    }
-    if (pathname.startsWith('/retrieval-lab')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '检索调优' }];
-    }
-    if (pathname.startsWith('/trace-logs/retrieval')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: <Link href="/trace-logs">链路追踪</Link> },
-        { title: '检索日志' },
-      ];
-    }
-    if (pathname.startsWith('/trace-logs/ingest')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: <Link href="/trace-logs">链路追踪</Link> },
-        { title: '入库日志' },
-      ];
-    }
-    if (pathname.startsWith('/trace-logs')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '链路追踪' }];
-    }
-    if (pathname.startsWith('/tenant/settings')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '组织' },
-        { title: '组织设置' },
-      ];
-    }
-    if (pathname.startsWith('/tenant/usage')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '组织' },
-        { title: '组织用量' },
-      ];
-    }
-    if (pathname.startsWith('/evaluation/reports/')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: <Link href="/evaluation/datasets">质量评测</Link> },
-        { title: <Link href="/evaluation/runs">评测任务</Link> },
-        { title: '评测报告' },
-      ];
-    }
-    if (pathname.startsWith('/evaluation/runs')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: <Link href="/evaluation/datasets">质量评测</Link> },
-        { title: '评测任务' },
-      ];
-    }
-    if (pathname.startsWith('/evaluation/datasets')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: <Link href="/evaluation/datasets">质量评测</Link> },
-        { title: '评测样本' },
-      ];
-    }
-    if (pathname.startsWith('/evaluation')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '质量评测' }];
-    }
-    if (pathname.startsWith('/quality-monitor')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '质量监控' }];
-    }
-    if (pathname.startsWith('/strategy-center')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '策略管理' }];
-    }
-    if (pathname.startsWith('/cost-ops/cost')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '成本与运维' },
-        { title: '成本分析' },
-      ];
-    }
-    if (pathname.startsWith('/cost-ops/vector-db')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '成本与运维' },
-        { title: '向量库运维' },
-      ];
-    }
-    if (pathname.startsWith('/audit')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '审计中心' }];
-    }
-    if (pathname.startsWith('/alerts')) {
-      return [{ title: <Link href="/dashboard">工作台</Link> }, { title: '告警中心' }];
-    }
-    if (pathname.startsWith('/reports/weekly')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '报告' },
-        { title: '周报' },
-      ];
-    }
-    if (pathname.startsWith('/semantic-cache')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '语义缓存' },
-        { title: '语义缓存总览' },
-      ];
-    }
-    if (pathname.startsWith('/embedding-cache')) {
-      return [
-        { title: <Link href="/dashboard">工作台</Link> },
-        { title: '语义缓存' },
-        { title: 'Embedding 缓存' },
-      ];
-    }
-
-    return [{ title: '工作台' }];
-  }, [pathname, selectedBase?.name]);
+  const breadcrumbItems = useMemo(
+    () =>
+      getBreadcrumbItems(pathname, selectedBase?.name).map((item) => ({
+        title: item.href ? <Link href={item.href}>{item.label}</Link> : item.label,
+      })),
+    [pathname, selectedBase?.name]
+  );
 
   const userMenuItems: MenuProps['items'] = [
     {
@@ -502,6 +163,22 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
       onClick: () => logout(),
     },
   ];
+
+  const handleModeChange = (nextMode: ProductMode) => {
+    setStoredMode(nextMode);
+
+    if (nextMode === 'workspace' && isAdvancedPath(pathname)) {
+      router.push('/dashboard');
+      return;
+    }
+
+    if (
+      nextMode === 'advanced' &&
+      (pathname.startsWith('/chat') || pathname.startsWith('/integrations'))
+    ) {
+      router.push('/dashboard');
+    }
+  };
 
   const handleBaseChange = (value?: number) => {
     setSelectedBaseId(value ?? null);
@@ -528,55 +205,82 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
     }
   };
 
-  return (
-    <Layout className="min-h-screen">
-      <Sider width={256} theme="light" className="border-r border-slate-200">
+  const navigationMenu = (mobile = false) => (
+    <Menu
+      aria-label={mobile ? '移动端主导航' : '桌面主导航'}
+      mode="inline"
+      selectedKeys={[getSelectedNavKey(pathname)]}
+      openKeys={mode === 'advanced' ? openKeys : []}
+      onOpenChange={setOpenKeys}
+      onClick={() => {
+        if (mobile) {
+          setMobileMenuOpen(false);
+        }
+      }}
+      items={menuItems}
+    />
+  );
+
+  const shell = (
+    <Layout className={`min-h-screen ${workspacePhotoTheme ? 'workspace-photo-shell' : ''}`}>
+      <a
+        href="#main-content"
+        className="fixed left-3 top-3 z-[1100] -translate-y-20 rounded-md bg-blue-600 px-4 py-2 text-white transition-transform focus:translate-y-0"
+      >
+        跳到主要内容
+      </a>
+
+      <Sider
+        width={256}
+        theme="light"
+        className={`hidden border-r border-slate-200 lg:block ${
+          workspacePhotoTheme ? 'workspace-shell-sider' : ''
+        }`}
+        aria-label="桌面侧栏"
+      >
         <div className="flex h-full flex-col">
           <div className="border-b border-slate-200 px-5 py-5">
-            <Space align="start">
-              <div className="rounded-xl bg-blue-600 p-2 text-white">
-                <DatabaseOutlined />
-              </div>
-              <div>
-                <Title level={4} style={{ margin: 0 }}>
-                  智能知识库管理平台
-                </Title>
-                <Text type="secondary">知识资产、检索质量与运营治理</Text>
-              </div>
-            </Space>
+            <ShellBrand />
           </div>
 
-          <div className="flex-1 px-3 py-4">
-            <Menu
-              mode="inline"
-              selectedKeys={[getSelectedNavKey(pathname)]}
-              openKeys={openKeys}
-              onOpenChange={setOpenKeys}
-              items={menuItems}
-            />
-          </div>
+          <div className="flex-1 px-3 py-4">{navigationMenu()}</div>
 
           <div className="border-t border-slate-200 px-5 py-4">
             <Space direction="vertical" size={4}>
-              <Text type="secondary">当前平台状态：核心功能可用，持续完善中。</Text>
-              <Text type="secondary">帮助入口：查看组织使用规范与常见问题。</Text>
-              <Text type="secondary">接入指南入口：前往接入文档查看集成说明。</Text>
+              <Text type="secondary">
+                {mode === 'workspace' ? '按任务完成知识建设与使用。' : '查看检索、评测与治理能力。'}
+              </Text>
+              <Link href="/docs/integration">查看接入与使用说明</Link>
             </Space>
           </div>
         </div>
       </Sider>
 
-      <Layout>
-        <Header className="border-b border-slate-200 bg-white px-6">
-          <div className="flex h-full items-center justify-between gap-4">
-            <div className="min-w-0">
-              <Breadcrumb items={breadcrumbItems} />
+      <Layout className={`min-w-0 ${workspacePhotoTheme ? 'workspace-shell-main' : ''}`}>
+        <Header
+          className={`h-auto min-h-16 border-b border-slate-200 px-3 py-2 md:px-4 lg:px-6 ${
+            workspacePhotoTheme ? 'workspace-shell-header' : 'bg-white'
+          }`}
+        >
+          <div className="flex min-h-12 flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between lg:flex-nowrap">
+            <div className="flex min-w-0 items-center gap-2 md:gap-4">
+              <Button
+                aria-label="打开主导航菜单"
+                className="shrink-0 lg:hidden"
+                icon={<MenuOutlined />}
+                onClick={() => setMobileMenuOpen(true)}
+              />
+              <ProductModeSwitcher mode={mode} onModeChange={handleModeChange} />
+              <div className="min-w-0 overflow-hidden">
+                <Breadcrumb className="whitespace-nowrap" items={breadcrumbItems} />
+              </div>
             </div>
 
-            <Space wrap>
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center md:justify-end">
               <Select
                 allowClear
-                className="min-w-[240px]"
+                aria-label="选择当前知识库"
+                className="w-full min-w-0 sm:w-[220px]"
                 placeholder="选择当前知识库"
                 value={selectedBase?.id}
                 onChange={handleBaseChange}
@@ -596,12 +300,50 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
                 <Button icon={<UserOutlined />}>{user ? user.name || user.email : '账户'}</Button>
               </Dropdown>
               <Button onClick={() => router.refresh()}>刷新</Button>
-            </Space>
+            </div>
           </div>
         </Header>
 
-        <Content className="bg-slate-50 p-6">{children}</Content>
+        <Content
+          id="main-content"
+          tabIndex={-1}
+          className={`relative isolate overflow-hidden p-3 md:p-4 lg:p-6 ${
+            workspacePhotoTheme ? 'workspace-shell-content' : 'bg-slate-50'
+          }`}
+        >
+          <div data-testid="shell-content-container" className="mx-auto w-full max-w-[1440px]">
+            {children}
+          </div>
+        </Content>
       </Layout>
+
+      <Drawer
+        destroyOnClose
+        aria-label="移动端主导航"
+        title={<ShellBrand />}
+        placement="left"
+        width={288}
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        className="lg:hidden"
+        styles={{ body: { padding: 12 } }}
+      >
+        <div className="flex h-full flex-col">
+          <nav className="flex-1" aria-label="移动端导航链接">
+            {navigationMenu(true)}
+          </nav>
+          <div className="border-t border-slate-200 px-3 pt-4">
+            <Space direction="vertical" size={4}>
+              <Text type="secondary">
+                {mode === 'workspace' ? '按任务完成知识建设与使用。' : '查看检索、评测与治理能力。'}
+              </Text>
+              <Link href="/docs/integration" onClick={() => setMobileMenuOpen(false)}>
+                查看接入与使用说明
+              </Link>
+            </Space>
+          </div>
+        </div>
+      </Drawer>
 
       <Modal
         title="修改密码"
@@ -656,6 +398,22 @@ function AdminShellInner({ children }: { children: React.ReactNode }) {
         </Form>
       </Modal>
     </Layout>
+  );
+
+  if (!workspacePhotoTheme) {
+    return shell;
+  }
+
+  return (
+    <PhotoPageBackground
+      cardOpacity={workspacePhotoTheme.cardOpacity}
+      imageUrl={workspacePhotoTheme.imageUrl}
+      testId={`workspace-photo-background-${workspacePhotoTheme.pageKey}`}
+      variant="workspace-shell"
+      veilOpacity={workspacePhotoTheme.veilOpacity}
+    >
+      {shell}
+    </PhotoPageBackground>
   );
 }
 

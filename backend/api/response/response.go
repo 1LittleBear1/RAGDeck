@@ -38,6 +38,12 @@ func SuccessWithMessage(ctx context.Context, c *app.RequestContext, message stri
 	c.JSON(consts.StatusOK, resp)
 }
 
+// SuccessWithCode 以指定业务码返回成功响应，HTTP 状态固定为 200。
+// 用于外部契约明确要求 code=0 的公开 API（如 retrieval-diagnosis-v1）。
+func SuccessWithCode(ctx context.Context, c *app.RequestContext, code int, message string, data interface{}) {
+	c.JSON(consts.StatusOK, NewResponse(code, message, data))
+}
+
 // Error 错误响应
 func Error(ctx context.Context, c *app.RequestContext, code int, message string) {
 	resp := NewResponse(code, message, nil)
@@ -102,6 +108,10 @@ func getHTTPStatusCode(code int) int {
 		return consts.StatusPaymentRequired
 	case 404:
 		return consts.StatusNotFound
+	case 409:
+		return consts.StatusConflict
+	case 422:
+		return consts.StatusUnprocessableEntity
 	case 413:
 		return consts.StatusRequestEntityTooLarge
 	case 429:
@@ -112,6 +122,8 @@ func getHTTPStatusCode(code int) int {
 		return consts.StatusBadGateway
 	case 503:
 		return consts.StatusServiceUnavailable
+	case 504:
+		return consts.StatusGatewayTimeout
 	default:
 		return consts.StatusInternalServerError
 	}

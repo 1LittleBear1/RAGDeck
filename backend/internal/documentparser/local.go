@@ -6,6 +6,7 @@ import (
 	"strings"
 )
 
+// LocalRequest 本地解析请求，记录文件名、类型、路径与原始内容。
 type LocalRequest struct {
 	FileName   string
 	FileType   string
@@ -13,6 +14,7 @@ type LocalRequest struct {
 	Content    []byte
 }
 
+// NormalizeLocal 将本地文本/Markdown 文件归一化为 NormalizedDocument，Markdown 会额外解析管道表格。
 func NormalizeLocal(ctx context.Context, req LocalRequest) (*NormalizedDocument, error) {
 	_ = ctx
 
@@ -57,10 +59,8 @@ func NormalizeLocal(ctx context.Context, req LocalRequest) (*NormalizedDocument,
 	return doc, nil
 }
 
-// NormalizeMarkdownPipeTables canonicalizes Markdown pipe tables and returns
-// table spans against the canonical Markdown. It is shared by local Markdown
-// ingestion and parser-provider outputs so different source formats converge
-// before chunking.
+// NormalizeMarkdownPipeTables 规范化 Markdown 管道表格并返回规范化后的 Markdown 与表格偏移信息。
+// 该函数被本地 Markdown 摄入与解析服务输出共用，确保不同来源格式在切分前收敛为统一形态。
 func NormalizeMarkdownPipeTables(markdown string) (string, []NormalizedTable) {
 	lines := splitMarkdownLines(markdown)
 	var out strings.Builder

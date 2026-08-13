@@ -7,22 +7,29 @@ import (
 	"time"
 )
 
+// Searcher 检索执行器接口，根据查询文本和 TopK 返回命中的文档 ID 列表。
 type Searcher interface {
 	Search(ctx context.Context, query string, topK int) ([]string, error)
 }
 
+// SearcherFactory 检索器工厂函数，根据索引配置档案创建对应的 Searcher 实例。
 type SearcherFactory func(profile IndexProfile) (Searcher, error)
 
+// ProfileApplier 索引配置应用器接口，在基准测试开始前将指定的 profile 参数应用到目标索引。
 type ProfileApplier interface {
 	ApplyProfile(ctx context.Context, profile IndexProfile) error
 }
 
+// Runner 基准测试运行器，串联 profile 应用、检索执行、指标采集和报告生成的完整流程。
 type Runner struct {
 	Factory SearcherFactory
 	Applier ProfileApplier
 	Warmup  int
 }
 
+// Run 执行基准测试，遍历所有 profile 对查询数据集进行检索评测。
+// 入参：ctx 为上下文，dataset 为查询用例集，profiles 为待评测的索引配置列表。
+// 返回值：包含所有 profile 测试结果和优化建议的 Report；dataset/profiles 为空或 Factory 未设置时返回 error。
 func (r *Runner) Run(ctx context.Context, dataset []QueryCase, profiles []IndexProfile) (*Report, error) {
 	if len(dataset) == 0 {
 		return nil, fmt.Errorf("benchmark dataset is empty")
@@ -104,6 +111,7 @@ func (r *Runner) Run(ctx context.Context, dataset []QueryCase, profiles []IndexP
 	return report, nil
 }
 
+// aggregateQueryMetrics 将逐条查询指标聚合为整体度量，计算平均召回率、延迟分位数和资源增量。
 func aggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duration, totalLatency time.Duration, before, after resourceSnapshot) AggregateMetrics {
 	recall := 0.0
 	mrr := 0.0
@@ -134,6 +142,9 @@ func aggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duratio
 	}
 }
 
+// BuildRecommendation 根据所有 profile 测试结果生成优化建议。
+// 推荐综合得分最高的 profile 作为推荐项，IsBaseline 标记的作为基线。
+// 当 P95 延迟上升或索引族切换时，会在风险列表中提示。
 func BuildRecommendation(results []ProfileResult) Recommendation {
 	recommendation := Recommendation{}
 	if len(results) == 0 {

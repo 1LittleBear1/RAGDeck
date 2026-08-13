@@ -1,3 +1,13 @@
+// Package auth 提供认证与授权能力。
+//
+// 主要能力：
+//   - JWT 管理：生成/验证 access token 和 refresh token
+//   - 密码管理：bcrypt 哈希、强度校验
+//   - API Key 管理：生成/验证/轮换 API Key
+//   - RBAC 权限控制：基于角色的权限检查
+//   - 租户引导：首次启动时自动创建管理员
+//
+// 典型使用场景：Handler 层通过 Identity 上下文获取当前用户信息，Service 层通过 RBAC 校验权限。
 package auth
 
 import (

@@ -7,6 +7,7 @@ import (
 	"strings"
 )
 
+// ScopeKey 生成 scope 对应的 Redis key，用于 ZSET 维护该 scope 下的 entry 列表。
 func ScopeKey(scope Scope) (string, error) {
 	normalized := scope.Normalize()
 	if err := normalized.Validate(); err != nil {
@@ -24,6 +25,7 @@ func ScopeKey(scope Scope) (string, error) {
 	), nil
 }
 
+// EntryKey 生成单条缓存 entry 的 Redis key。
 func EntryKey(entryID string) (string, error) {
 	token := strings.TrimSpace(entryID)
 	if token == "" {
@@ -32,6 +34,8 @@ func EntryKey(entryID string) (string, error) {
 	return fmt.Sprintf("%s:entry:%s", KeyPrefix, token), nil
 }
 
+// KnowledgeBaseScopeIndexKey 生成知识库到 scope 的反向索引 key（SET 类型）。
+// 用于知识库变更时反向查找并清理关联缓存。
 func KnowledgeBaseScopeIndexKey(tenantID uint64, kbID uint64) (string, error) {
 	if tenantID == 0 {
 		return "", fmt.Errorf("tenant_id must be > 0")
@@ -42,6 +46,8 @@ func KnowledgeBaseScopeIndexKey(tenantID uint64, kbID uint64) (string, error) {
 	return fmt.Sprintf("%s:kb_scope_index:t%d:k%d", KeyPrefix, tenantID, kbID), nil
 }
 
+// BuildEntryID 基于 scope + query + top_k 生成稳定的 entry 标识。
+// 相同边界下的相同问题会得到同一个 entry_id（SHA1 哈希）。
 func BuildEntryID(scope Scope, query string, topK int) (string, error) {
 	normalized := scope.Normalize()
 	if err := normalized.Validate(); err != nil {

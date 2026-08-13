@@ -310,31 +310,31 @@ const (
 	EmptyReasonAfterFusion = "Empty-After-Fusion"
 	// EmptyReasonAfterFilter 表示后续重排/过滤/截断后结果为空。
 	EmptyReasonAfterFilter = "Empty-After-Filter"
-	EmptyReasonAfterChildRetrieve = "Empty-After-Child-Retrieve"
-	EmptyReasonAfterParentFill    = "Empty-After-Parent-Fill"
-	EmptyReasonAfterParentBudget  = "Empty-After-Parent-Budget"
+	EmptyReasonAfterChildRetrieve = "Empty-After-Child-Retrieve" // 子文档召回后候选池为空
+	EmptyReasonAfterParentFill    = "Empty-After-Parent-Fill"    // 父文档补全后结果为空
+	EmptyReasonAfterParentBudget  = "Empty-After-Parent-Budget"  // 父文档补全超出 Token 预算
 )
 
 const (
-	EvidenceGateResultDisabled     = "disabled"
-	EvidenceGateResultPass         = "pass"
-	EvidenceGateResultRefused      = "refused"
-	EvidenceGateResultDegradedPass = "degraded_pass"
+	EvidenceGateResultDisabled     = "disabled"      // 证据门控未启用
+	EvidenceGateResultPass         = "pass"          // 证据门控通过
+	EvidenceGateResultRefused      = "refused"       // 证据门控拒绝
+	EvidenceGateResultDegradedPass = "degraded_pass" // 证据门控降级通过
 
-	RefusalReasonNoRetrievalHit            = "No-Retrieval-Hit"
-	RefusalReasonLowRerankConfidence       = "Low-Rerank-Confidence"
-	RefusalReasonInsufficientCitationCover = "Insufficient-Citation-Coverage"
-	RefusalReasonContradictoryEvidence     = "Contradictory-Evidence"
-	RefusalReasonOutOfKBScope              = "Out-Of-KB-Scope"
-	EmptyReasonEvidenceRefusal             = "Evidence-Refusal"
+	RefusalReasonNoRetrievalHit            = "No-Retrieval-Hit"                    // 无检索命中
+	RefusalReasonLowRerankConfidence       = "Low-Rerank-Confidence"               // 重排置信度过低
+	RefusalReasonInsufficientCitationCover = "Insufficient-Citation-Coverage"      // 引用覆盖不足
+	RefusalReasonContradictoryEvidence     = "Contradictory-Evidence"              // 存在矛盾证据
+	RefusalReasonOutOfKBScope              = "Out-Of-KB-Scope"                     // 超出知识库范围
+	EmptyReasonEvidenceRefusal             = "Evidence-Refusal"                    // 证据门控拒绝导致结果为空
 )
 
 const (
-	RewriteStrategyNone                = "none"
-	RewriteStrategyBlacklist           = "blacklist"
-	RewriteStrategyRuleBased           = "rule_based"
-	RewriteStrategyTimeout             = "timeout_fallback"
-	RewriteStrategyDomainTerms         = "domain_terms"
-	RewriteStrategyRouteSpecific       = "route_specific"
-	RewriteStrategyModelAssistedShadow = "model_assisted_shadow"
+	RewriteStrategyNone                = "none"                  // 无改写
+	RewriteStrategyBlacklist           = "blacklist"             // 黑名单过滤
+	RewriteStrategyRuleBased           = "rule_based"            // 规则改写
+	RewriteStrategyTimeout             = "timeout_fallback"      // 超时降级
+	RewriteStrategyDomainTerms         = "domain_terms"          // 领域术语改写
+	RewriteStrategyRouteSpecific       = "route_specific"        // 路由特定改写
+	RewriteStrategyModelAssistedShadow = "model_assisted_shadow" // 模型辅助改写（影子模式）
 )
