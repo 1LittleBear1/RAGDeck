@@ -26,7 +26,7 @@ export function AuthShell({
 }) {
   const content = (
     <Content className="flex items-center justify-center px-4 py-6 sm:px-6 sm:py-10">
-      <div className="grid w-full max-w-6xl gap-6 md:grid-cols-[1fr_0.9fr] lg:grid-cols-[1.08fr_0.92fr] lg:gap-8">
+      <div className="auth-scene auth-scene--subject-safe grid w-full gap-6 md:grid-cols-[minmax(0,1fr)_minmax(380px,0.86fr)] lg:gap-8">
         <section
           aria-labelledby="ragdeck-brand-title"
           className="auth-brand-panel rounded-[24px] border border-slate-200/80 bg-white/70 p-6 shadow-[0_28px_100px_rgba(15,23,42,0.10)] backdrop-blur sm:p-8 lg:rounded-[32px] lg:p-10"

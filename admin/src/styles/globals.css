@@ -172,6 +172,100 @@ body {
   backdrop-filter: blur(20px);
 }
 
+/* 登录页使用低强度景深和入场动效，避免抢夺表单操作焦点。 */
+.photo-page-background--auth .photo-page-background__photo {
+  background-position: center;
+  background-size: cover;
+  filter: saturate(1.04) contrast(1.02);
+  animation: authBackgroundBreath 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.photo-page-background--auth .photo-page-background__blur {
+  opacity: 0.42;
+}
+
+.photo-page-background--auth .photo-page-background__veil {
+  background:
+    radial-gradient(circle at 78% 24%, rgba(196, 181, 253, 0.2), transparent 28%),
+    linear-gradient(90deg, rgba(30, 15, 48, 0.1) 0%, rgba(255, 248, 255, 0.08) 45%, rgba(41, 20, 61, 0.22) 100%),
+    rgba(248, 250, 255, var(--photo-background-veil-opacity));
+}
+
+.photo-page-background--auth .auth-brand-panel,
+.photo-page-background--auth .auth-form-panel {
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 30px 90px rgba(48, 20, 72, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(24px) saturate(1.12);
+  transition: transform 300ms ease, box-shadow 300ms ease, background-color 300ms ease;
+}
+
+.photo-page-background--auth .auth-brand-panel {
+  animation: authPanelEnterLeft 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.photo-page-background--auth .auth-form-panel {
+  animation: authPanelEnterRight 700ms 100ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.photo-page-background--auth .auth-form-panel:hover,
+.photo-page-background--auth .auth-form-panel:focus-within {
+  transform: translateY(-4px);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 38px 110px rgba(48, 20, 72, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.photo-page-background--auth .auth-form-panel .ant-btn-primary {
+  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.25);
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.photo-page-background--auth .auth-form-panel .ant-btn-primary:not(:disabled):hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 34px rgba(37, 99, 235, 0.34);
+}
+
+/* 宽屏时把两张卡片推向两侧，为画面中央的人物主体留出安全区。 */
+.photo-page-background--auth .auth-scene--subject-safe {
+  max-width: min(1720px, calc(100vw - 64px));
+}
+
+@media (min-width: 1200px) {
+  .photo-page-background--auth .auth-scene--subject-safe {
+    grid-template-columns: minmax(470px, 560px) minmax(400px, 480px);
+    justify-content: space-between;
+  }
+}
+
+@keyframes authBackgroundBreath {
+  from { transform: scale(1.01); }
+  to { transform: scale(1.045); }
+}
+
+@keyframes authPanelEnterLeft {
+  from { opacity: 0; transform: translate3d(-24px, 18px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes authPanelEnterRight {
+  from { opacity: 0; transform: translate3d(24px, 18px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-page-background--auth .photo-page-background__photo,
+  .photo-page-background--auth .auth-brand-panel,
+  .photo-page-background--auth .auth-form-panel {
+    animation: none;
+  }
+
+  .photo-page-background--auth .auth-brand-panel,
+  .photo-page-background--auth .auth-form-panel,
+  .photo-page-background--auth .auth-form-panel .ant-btn-primary {
+    transition: none;
+  }
+}
+
 .photo-page-background--workspace-shell > .photo-page-background__content {
   min-height: 100vh;
 }

@@ -58,4 +58,16 @@ describe('AuthShell 品牌表达', () => {
     expect(screen.getByRole('region', { name: '登录 RAGDeck' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument();
   });
+  it('为照片登录页提供动效场景容器', () => {
+    render(
+      <AuthShell backgroundImageUrl="/theme/login-anime.webp" title="Login" description="Welcome">
+        <button type="button">Submit</button>
+      </AuthShell>
+    );
+
+    expect(screen.getByRole('main').firstElementChild).toHaveClass(
+      'auth-scene',
+      'auth-scene--subject-safe'
+    );
+  });
 });
