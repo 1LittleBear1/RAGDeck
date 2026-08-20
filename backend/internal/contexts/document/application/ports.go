@@ -34,8 +34,9 @@ type KnowledgeBasePort interface {
 
 // IngestResult 入库结果
 type IngestResult struct {
-	TotalChunks int
-	Stats       domain.ChunkStats
+	TotalChunks   int
+	Stats         domain.ChunkStats
+	QualityReport domain.ChunkQualityReport
 }
 
 // IngestError 入库错误，携带错误分类码供 consumer 进行重试决策

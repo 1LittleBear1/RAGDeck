@@ -97,16 +97,27 @@ func (s *IngestDocumentService) Ingest(ctx context.Context, cmd domain.IngestCom
 		return IngestResult{}, NewIngestError(domain.ErrorTypeParse, "empty chunks after split", nil)
 	}
 
-	// 7. 补充缺失的 chunk ID
+	// 7. 在生成 ID、embedding 和写入索引前拒绝不可索引的 Markdown 噪声。
+	indexableChunks, qualityReport := domain.FilterIndexableChunks(chunks)
+	if len(indexableChunks) == 0 {
+		return IngestResult{}, NewIngestError(
+			domain.ErrorTypeParse,
+			fmt.Sprintf("no indexable chunks after quality validation: rejected=%d reasons=%v", qualityReport.Rejected, qualityReport.Reasons),
+			nil,
+		)
+	}
+	chunks = indexableChunks
+
+	// 8. 补充缺失的 chunk ID
 	ensureChunkIDs(chunks, cmd.KBID, cmd.DocumentID)
 
-	// 8. 为切片构建 embedding 内容
+	// 9. 为切片构建 embedding 内容
 	domain.PrepareChunks(chunks, s.ctxOptions)
 
-	// 9. 统计切片信息
+	// 10. 统计切片信息
 	stats := domain.SummarizeChunks(chunks)
 
-	// 10. 写入索引
+	// 11. 写入索引
 	totalChunks := len(chunks)
 	if strings.TrimSpace(collection) != "" {
 		if _, err := s.indexer.StoreForCollection(ctx, collection, chunks); err != nil {
@@ -119,8 +130,9 @@ func (s *IngestDocumentService) Ingest(ctx context.Context, cmd domain.IngestCom
 	}
 
 	return IngestResult{
-		TotalChunks: totalChunks,
-		Stats:       stats,
+		TotalChunks:   totalChunks,
+		Stats:         stats,
+		QualityReport: qualityReport,
 	}, nil
 }
 
