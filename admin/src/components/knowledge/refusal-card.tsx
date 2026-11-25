@@ -1,33 +1,47 @@
 'use client';
 
-import { FileSearchOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Space, Typography } from 'antd';
+import { FileSearchOutlined, FolderOpenOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Button, Card, Space, Typography } from 'antd';
+import Link from 'next/link';
 
 const { Paragraph, Text } = Typography;
 
 export interface RefusalCardProps {
   onRetry?: () => void;
+  onRetryDeep?: () => void;
 }
 
-export function RefusalCard({ onRetry }: RefusalCardProps) {
+/**
+ * 温和清晰的证据不足拒答卡片，引导用户调整资料范围或切换深度研读重试。
+ */
+export function RefusalCard({ onRetry, onRetryDeep }: RefusalCardProps) {
   return (
-    <Card className="border-amber-200 bg-amber-50">
+    <Card className="border-amber-200/80 bg-amber-500/10">
       <Space direction="vertical" size={12} className="w-full">
-        <Alert
-          showIcon
-          type="warning"
-          message="当前知识库证据不足"
-          description="系统没有找到足以支持可靠回答的证据，因此没有生成正文或引用。"
-        />
-        <Paragraph className="mb-0">
-          可以换一种更具体的问法，或先确认相关资料已经上传并完成处理。
-        </Paragraph>
-        {onRetry ? (
-          <Button icon={<FileSearchOutlined />} onClick={onRetry}>
-            基于同一问题重新生成
-          </Button>
-        ) : null}
-        <Text type="secondary">证据不足是正常拒答，不代表系统发生故障。</Text>
+        <div>
+          <Text strong className="text-base">
+            在选中的资料里没找到可靠依据
+          </Text>
+          <Paragraph type="secondary" className="mb-0 mt-1 text-sm">
+            为了不瞎编答案，系统没有直接生成结论。你可以换个资料库、换种问法，或用深度研读模式再试一次。
+          </Paragraph>
+        </div>
+
+        <Space wrap size={8}>
+          {onRetry ? (
+            <Button icon={<FileSearchOutlined />} onClick={onRetry}>
+              重新查一次
+            </Button>
+          ) : null}
+          {onRetryDeep ? (
+            <Button icon={<ThunderboltOutlined />} type="primary" onClick={onRetryDeep}>
+              切换深度研读重试
+            </Button>
+          ) : null}
+          <Link href="/knowledge-bases">
+            <Button icon={<FolderOpenOutlined />}>去查看资料库</Button>
+          </Link>
+        </Space>
       </Space>
     </Card>
   );

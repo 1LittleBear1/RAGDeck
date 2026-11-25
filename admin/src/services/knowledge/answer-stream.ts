@@ -223,6 +223,13 @@ function parseFrame(frame: string): AnswerStreamEvent {
   return parseEvent(eventName, data);
 }
 
+function parseStepStatus(value: unknown): 'running' | 'completed' | 'failed' {
+  if (value === 'completed' || value === 'failed') {
+    return value;
+  }
+  return 'running';
+}
+
 function parseEvent(eventName: string, data: unknown): AnswerStreamEvent {
   if (!isRecord(data) || !hasIdentity(data)) throw protocolError('SSE 事件缺少有效标识。');
   switch (eventName) {
@@ -236,6 +243,32 @@ function parseEvent(eventName: string, data: unknown): AnswerStreamEvent {
           ? { conversation_id: data.conversation_id }
           : {}),
       };
+    case 'answer.step':
+    case 'step':
+    case 'tool_start':
+    case 'tool_result': {
+      const title =
+        typeof data.title === 'string' && data.title.trim()
+          ? data.title.trim()
+          : typeof data.tool_name === 'string' && data.tool_name.trim()
+            ? eventName === 'tool_result'
+              ? `已完成工具：${data.tool_name.trim()}`
+              : `正在调用：${data.tool_name.trim()}`
+            : '';
+      if (!title) break;
+      const defaultStatus = eventName === 'tool_result' ? 'completed' : 'running';
+      return {
+        type: 'answer.step',
+        request_id: data.request_id,
+        message_id: data.message_id,
+        step_id: typeof data.step_id === 'string' ? data.step_id : undefined,
+        title,
+        detail: typeof data.detail === 'string' ? data.detail : undefined,
+        status: data.status !== undefined ? parseStepStatus(data.status) : defaultStatus,
+        duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : undefined,
+        tool_name: typeof data.tool_name === 'string' ? data.tool_name : undefined,
+      };
+    }
     case 'answer.delta':
       if (typeof data.text === 'string' && data.text.length > 0)
         return {

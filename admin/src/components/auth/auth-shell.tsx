@@ -1,14 +1,12 @@
 'use client';
 
-import {
-  ApiOutlined,
-  DatabaseOutlined,
-  FileSearchOutlined,
-  MessageOutlined,
-  SafetyCertificateOutlined,
-} from '@ant-design/icons';
-import { Layout, Space, Tag, Typography } from 'antd';
+import { useMemo } from 'react';
+import { DatabaseOutlined } from '@ant-design/icons';
+import { Layout, Typography } from 'antd';
+import { ThemeStudioPopover } from '@/components/theme/theme-studio-popover';
+import { ZenPeekButton } from '@/components/theme/zen-peek-button';
 import { PhotoPageBackground } from '@/components/ui/photo-page-background';
+import { resolveThemeSurface, useThemeStore } from '@/services/theme/theme-store';
 
 const { Content } = Layout;
 const { Paragraph, Text, Title } = Typography;
@@ -24,112 +22,136 @@ export function AuthShell({
   backgroundImageUrl?: string;
   children: React.ReactNode;
 }) {
+  const preferences = useThemeStore((state) => state.preferences);
+  const customPhotos = useThemeStore((state) => state.customPhotos);
+  const analyzedMetrics = useThemeStore((state) => state.analyzedMetrics);
+  const zenPeek = useThemeStore((state) => state.zenPeek);
+
+  const surface = useMemo(
+    () =>
+      resolveThemeSurface({
+        preferences,
+        customPhotos,
+        analyzedMetrics,
+        pageSlot: 'auth',
+        isAdvancedMode: false,
+      }),
+    [analyzedMetrics, customPhotos, preferences]
+  );
+
+  // 优先采用用户在主题面板选定的写真；若显式传入背景且用户仍为默认预设，则平滑兼容。
+  const effectiveImageUrl = surface.isPhotoActive
+    ? surface.activePhoto?.url || backgroundImageUrl || '/theme/login-anime.webp'
+    : '';
+
+  const isDarkCaption = surface.resolvedTone === 'dark';
+
   const content = (
-    <Content className="flex items-center justify-center px-4 py-6 sm:px-6 sm:py-10">
-      <div className="auth-scene auth-scene--subject-safe grid w-full gap-6 md:grid-cols-[minmax(0,1fr)_minmax(380px,0.86fr)] lg:gap-8">
+    <Content className="auth-scene auth-scene--cinema">
+      {/* 顶部克制浮动栏：左侧简洁品牌标识，右侧主题切换与一键赏图 */}
+      <header className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-blue-600 text-base text-white shadow-md">
+            <DatabaseOutlined aria-hidden />
+          </div>
+          <div>
+            <div
+              className={`text-base font-semibold tracking-tight ${
+                isDarkCaption ? 'text-slate-50' : 'text-slate-900'
+              }`}
+            >
+              RAGDeck
+            </div>
+            <div className={`text-xs ${isDarkCaption ? 'text-slate-300' : 'text-slate-600'}`}>
+              你的可溯源 AI 知识库
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <ThemeStudioPopover pageSlot="auth" showAdvancedToggle={false} />
+          <ZenPeekButton compact isPhotoActive={surface.isPhotoActive} />
+        </div>
+      </header>
+
+      {/* 中部主体：左侧大面积留白透出完整写真氛围，右侧单张轻磨砂悬浮表单卡 */}
+      <div className="mx-auto my-auto flex w-full max-w-[1280px] flex-1 flex-col justify-center gap-6 py-4 lg:flex-row lg:items-end lg:justify-between lg:py-6">
         <section
           aria-labelledby="ragdeck-brand-title"
-          className="auth-brand-panel rounded-[24px] border border-slate-200/80 bg-white/70 p-6 shadow-[0_28px_100px_rgba(15,23,42,0.10)] backdrop-blur sm:p-8 lg:rounded-[32px] lg:p-10"
+          className="auth-brand-caption space-y-3.5 lg:pb-4"
         >
-          <Space direction="vertical" size={20} className="w-full">
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-sky-600 text-2xl text-white shadow-lg shadow-sky-200 sm:h-14 sm:w-14">
-                <SafetyCertificateOutlined aria-hidden />
-              </div>
-              <div>
-                <Text className="text-lg font-semibold tracking-tight text-slate-950">RAGDeck</Text>
-                <div className="text-sm text-slate-500">知识资产工作台 · RetrievalOps</div>
-              </div>
-            </div>
+          <Title
+            id="ragdeck-brand-title"
+            level={1}
+            className={`!mb-0 !text-3xl !font-bold !leading-snug tracking-tight sm:!text-4xl ${
+              isDarkCaption
+                ? '!text-white drop-shadow-[0_2px_18px_rgba(0,0,0,0.45)]'
+                : '!text-slate-900 drop-shadow-[0_2px_16px_rgba(255,255,255,0.85)]'
+            }`}
+          >
+            把你的文档，变成随时查得准的 AI 知识大脑
+          </Title>
 
-            <div>
-              <Title
-                id="ragdeck-brand-title"
-                level={1}
-                className="!mb-3 !mt-1 !text-3xl sm:!text-4xl"
-              >
-                让企业知识从资料变成可信答案
-              </Title>
-              <Paragraph className="mb-0 max-w-xl text-base leading-7 text-slate-600">
-                RAGDeck 把知识资产管理与 RetrievalOps
-                放在同一条工作流中：建设知识库、提交资料入库、基于证据问答并核对引用，再把受控检索能力接入
-                Agent。
-              </Paragraph>
-            </div>
+          <Paragraph
+            className={`!mb-0 max-w-md text-sm leading-relaxed sm:text-base ${
+              isDarkCaption ? '!text-slate-200' : '!text-slate-700'
+            }`}
+          >
+            拖入文档即可开始问答，每条回答都标出原文出处，也能一键接入你常用的 AI 客户端。
+          </Paragraph>
 
-            <div aria-label="登录后可用能力" className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-2xl border border-sky-100 bg-sky-50/80 p-4">
-                <DatabaseOutlined className="text-lg text-sky-600" aria-hidden />
-                <Text className="ml-2 text-sm font-semibold text-slate-900">建库与入库</Text>
-                <Paragraph className="mb-0 mt-2 text-sm leading-6 text-slate-600">
-                  创建知识库、上传资料并跟踪解析和索引处理状态。
-                </Paragraph>
-              </div>
-              <div className="rounded-2xl border border-emerald-100 bg-emerald-50/80 p-4">
-                <MessageOutlined className="text-lg text-emerald-600" aria-hidden />
-                <Text className="ml-2 text-sm font-semibold text-slate-900">问答与引用</Text>
-                <Paragraph className="mb-0 mt-2 text-sm leading-6 text-slate-600">
-                  基于已授权知识证据生成回答，并查看引用片段和检索 Trace。
-                </Paragraph>
-              </div>
-              <div className="rounded-2xl border border-violet-100 bg-violet-50/80 p-4">
-                <ApiOutlined className="text-lg text-violet-600" aria-hidden />
-                <Text className="ml-2 text-sm font-semibold text-slate-900">Agent 接入</Text>
-                <Paragraph className="mb-0 mt-2 text-sm leading-6 text-slate-600">
-                  按知识库范围创建 API Key，生成配置并执行真实连通测试。
-                </Paragraph>
-              </div>
-              <div className="rounded-2xl border border-amber-100 bg-amber-50/80 p-4">
-                <FileSearchOutlined className="text-lg text-amber-600" aria-hidden />
-                <Text className="ml-2 text-sm font-semibold text-slate-900">高级 RetrievalOps</Text>
-                <Paragraph className="mb-0 mt-2 text-sm leading-6 text-slate-600">
-                  保留检索调试、离线评测、质量观测、策略和治理能力。
-                </Paragraph>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2" aria-label="产品能力标签">
-              <Tag color="blue">知识资产</Tag>
-              <Tag color="cyan">证据检索</Tag>
-              <Tag color="green">引用可追溯</Tag>
-              <Tag color="purple">Agent 接入</Tag>
-            </div>
-          </Space>
+          <div className="flex flex-wrap gap-2 pt-1" aria-label="核心体验标签">
+            <span className="auth-brand-pill">原文溯源问答</span>
+            <span className="auth-brand-pill">多资料库管理</span>
+            <span className="auth-brand-pill">一键接入外部 AI</span>
+          </div>
         </section>
 
         <section
           aria-labelledby="auth-form-title"
-          className="auth-form-panel self-center rounded-[24px] border border-white/80 bg-white/92 p-6 shadow-[0_28px_100px_rgba(15,23,42,0.14)] backdrop-blur sm:p-8 lg:rounded-[32px] lg:p-10"
+          className="auth-form-panel w-full max-w-[400px] self-center p-6 sm:p-8 lg:self-center"
         >
-          <div className="mb-7 sm:mb-8">
-            <Title level={2} style={{ marginBottom: 8 }}>
+          <div className="mb-6">
+            <Title level={2} className="!mb-1.5 !text-2xl !font-semibold">
               <span id="auth-form-title">{title}</span>
             </Title>
-            <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            <Text type="secondary" className="text-sm">
               {description}
-            </Paragraph>
+            </Text>
           </div>
           {children}
         </section>
       </div>
+
+      {/* 底部轻量胶囊条，确保在亮/暗写真背景下均清晰可读 */}
+      <footer className="flex items-center justify-between gap-3 text-xs">
+        <span className="auth-footer-chip">RAGDeck · 个人与团队 AI 知识库工作台</span>
+        {surface.isPhotoActive ? (
+          <span className="auth-footer-chip hidden sm:inline-flex">
+            按 Alt+H 可随时隐藏卡片欣赏背景
+          </span>
+        ) : null}
+      </footer>
     </Content>
   );
 
   return (
-    <Layout className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(14,165,233,0.12),_transparent_30%),linear-gradient(135deg,_#f8fbff_0%,_#eef5ff_48%,_#f4f7fb_100%)]">
-      {backgroundImageUrl ? (
-        <PhotoPageBackground
-          cardOpacity={0.9}
-          imageUrl={backgroundImageUrl}
-          testId="login-photo-background"
-          variant="auth"
-          veilOpacity={0.18}
-        >
-          {content}
-        </PhotoPageBackground>
-      ) : (
-        content
-      )}
+    <Layout className="min-h-screen bg-transparent">
+      <PhotoPageBackground
+        baseGradient={surface.baseGradient}
+        blurPx={preferences.blurPx}
+        cardOpacity={preferences.cardOpacity}
+        focalPoint={preferences.focalPoint}
+        glassTone={surface.resolvedTone}
+        imageUrl={effectiveImageUrl}
+        testId="login-photo-background"
+        themeMode={surface.effectiveMode}
+        variant="auth"
+        veilOpacity={preferences.veilOpacity}
+        zenPeek={zenPeek && surface.isPhotoActive}
+      >
+        {content}
+      </PhotoPageBackground>
     </Layout>
   );
 }

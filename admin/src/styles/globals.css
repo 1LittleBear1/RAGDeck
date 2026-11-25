@@ -2,6 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --ragdeck-accent: #6366f1;
+  --ragdeck-base-gradient: linear-gradient(135deg, #f8fbff 0%, #fdf4ff 48%, #eff6ff 100%);
+  --ragdeck-card-opacity: 0.82;
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -16,6 +22,16 @@ body {
   -moz-osx-font-smoothing: grayscale;
   background-color: #f8fafc;
   color: #0f172a;
+  transition: background-color 260ms ease, color 260ms ease;
+}
+
+html[data-theme-mode='dark'] body {
+  background-color: #0f1117;
+  color: #f1f5f9;
+}
+
+html[data-theme-mode='aurora'] body {
+  background: var(--ragdeck-base-gradient);
 }
 
 .strategy-flags-table .ant-table-thead > tr > th {
@@ -43,7 +59,7 @@ body {
   }
 
   .admin-page-header {
-    @apply flex flex-wrap items-start justify-between gap-4 rounded-lg border border-slate-200 bg-white px-5 py-4 shadow-sm;
+    @apply flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-200/80 bg-white px-5 py-4 shadow-sm;
   }
 
   .admin-page-header__meta {
@@ -51,11 +67,11 @@ body {
   }
 
   .admin-section-card {
-    @apply rounded-lg border border-slate-200 bg-white shadow-sm;
+    @apply rounded-xl border border-slate-200/80 bg-white shadow-sm;
   }
 
   .admin-metric-card {
-    @apply h-full rounded-lg border border-slate-200 bg-white shadow-sm;
+    @apply h-full rounded-xl border border-slate-200/80 bg-white shadow-sm;
   }
 
   .admin-metric-card__label {
@@ -87,7 +103,7 @@ body {
   }
 
   .card {
-    @apply bg-white rounded-lg shadow-sm p-6 hover:shadow-md transition;
+    @apply bg-white rounded-xl shadow-sm p-6 hover:shadow-md transition;
   }
 }
 
@@ -108,53 +124,104 @@ body {
   }
 }
 
-/* 照片背景使用同图虚化填充空白，并在上层完整保留原始场景。 */
+/* ============================================================
+ * 四层全屏柔焦写真与主题背景引擎（Full-bleed Soft Ambient）
+ * ============================================================ */
 .photo-page-background {
   position: relative;
   isolation: isolate;
   width: 100%;
-  overflow: hidden;
-  background:
-    radial-gradient(circle at top left, rgba(244, 114, 182, 0.14), transparent 34%),
-    linear-gradient(135deg, #f8fbff 0%, #fdf4ff 48%, #eff6ff 100%);
+  min-height: 100vh;
+  overflow-x: clip;
+  background: var(--photo-base-gradient, var(--ragdeck-base-gradient));
 }
 
-.photo-page-background__blur,
+.photo-page-background__base,
 .photo-page-background__photo,
 .photo-page-background__veil {
   position: absolute;
   inset: 0;
-  z-index: -3;
   pointer-events: none;
 }
 
-.photo-page-background__blur {
-  inset: -32px;
-  background-image: var(--photo-background-image);
-  background-position: center;
-  background-size: cover;
-  filter: blur(28px);
-  opacity: 0.72;
-  transform: scale(1.06);
+.photo-page-background__base {
+  z-index: -3;
+  background: var(--photo-base-gradient, var(--ragdeck-base-gradient));
 }
 
 .photo-page-background__photo {
   z-index: -2;
   background-image: var(--photo-background-image);
-  background-position: center;
+  background-position: var(--photo-focal-x, 50%) var(--photo-focal-y, 25%);
   background-repeat: no-repeat;
-  background-size: contain;
+  background-size: cover;
+  filter: blur(var(--photo-blur-px, 12px)) saturate(1.06);
+  transform: scale(1.06);
+  transform-origin: center;
+  transition:
+    filter 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-position 260ms ease,
+    opacity 320ms ease;
+  will-change: transform, filter;
+}
+
+.photo-page-background--mode-light .photo-page-background__photo,
+.photo-page-background--mode-dark .photo-page-background__photo,
+.photo-page-background--mode-aurora .photo-page-background__photo {
+  opacity: 0;
 }
 
 .photo-page-background__veil {
   z-index: -1;
-  background: rgba(248, 250, 255, var(--photo-background-veil-opacity));
+  transition: background 320ms ease, opacity 360ms ease;
+}
+
+/* 浅色写真自动匹配柔和亮调护眼遮罩 */
+.photo-page-background--mode-photo[data-glass-tone='light'] .photo-page-background__veil {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(248, 250, 255, calc(var(--photo-background-veil-opacity, 0.26) + 0.08)) 0%,
+      rgba(248, 250, 255, var(--photo-background-veil-opacity, 0.26)) 45%,
+      rgba(241, 245, 255, calc(var(--photo-background-veil-opacity, 0.26) + 0.1)) 100%
+    );
+}
+
+/* 暗色写真自动匹配深色烟熏护眼遮罩 */
+.photo-page-background--mode-photo[data-glass-tone='dark'] .photo-page-background__veil {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(10, 14, 26, calc(var(--photo-background-veil-opacity, 0.26) + 0.16)) 0%,
+      rgba(12, 17, 30, var(--photo-background-veil-opacity, 0.26)) 50%,
+      rgba(8, 12, 22, calc(var(--photo-background-veil-opacity, 0.26) + 0.22)) 100%
+    );
+}
+
+.photo-page-background--mode-light .photo-page-background__veil {
+  background: rgba(248, 250, 252, 0.96);
+}
+
+.photo-page-background--mode-dark .photo-page-background__veil {
+  background: rgba(15, 17, 23, 0.96);
+}
+
+.photo-page-background--mode-aurora .photo-page-background__veil {
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .photo-page-background__content {
   position: relative;
   z-index: 1;
   min-height: inherit;
+  transition: opacity 320ms ease, transform 320ms ease;
+}
+
+.photo-page-background--workspace-shell > .photo-page-background__base,
+.photo-page-background--workspace-shell > .photo-page-background__photo,
+.photo-page-background--workspace-shell > .photo-page-background__veil {
+  position: fixed;
 }
 
 .photo-page-background--auth,
@@ -162,120 +229,58 @@ body {
   min-height: 100vh;
 }
 
-.photo-page-background--auth .auth-brand-panel {
-  background: rgba(255, 255, 255, 0.76);
-  backdrop-filter: blur(20px);
+/* 赏图模式（Zen Peek）：前景隐去，背景平滑去虚化并恢复原始比例 */
+.photo-page-background[data-zen-peek='true'] .photo-page-background__photo {
+  filter: blur(0px) saturate(1.04);
+  transform: scale(1);
 }
 
-.photo-page-background--auth .auth-form-panel {
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(20px);
+.photo-page-background[data-zen-peek='true'] .photo-page-background__veil {
+  opacity: 0.06;
 }
 
-/* 登录页使用低强度景深和入场动效，避免抢夺表单操作焦点。 */
-.photo-page-background--auth .photo-page-background__photo {
-  background-position: center;
-  background-size: cover;
-  filter: saturate(1.04) contrast(1.02);
-  animation: authBackgroundBreath 18s ease-in-out infinite alternate;
-  will-change: transform;
+.photo-page-background[data-zen-peek='true'] .photo-page-background__content {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.99);
 }
 
-.photo-page-background--auth .photo-page-background__blur {
-  opacity: 0.42;
-}
-
-.photo-page-background--auth .photo-page-background__veil {
-  background:
-    radial-gradient(circle at 78% 24%, rgba(196, 181, 253, 0.2), transparent 28%),
-    linear-gradient(90deg, rgba(30, 15, 48, 0.1) 0%, rgba(255, 248, 255, 0.08) 45%, rgba(41, 20, 61, 0.22) 100%),
-    rgba(248, 250, 255, var(--photo-background-veil-opacity));
-}
-
-.photo-page-background--auth .auth-brand-panel,
-.photo-page-background--auth .auth-form-panel {
-  border-color: rgba(255, 255, 255, 0.72);
-  box-shadow: 0 30px 90px rgba(48, 20, 72, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(24px) saturate(1.12);
-  transition: transform 300ms ease, box-shadow 300ms ease, background-color 300ms ease;
-}
-
-.photo-page-background--auth .auth-brand-panel {
-  animation: authPanelEnterLeft 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.photo-page-background--auth .auth-form-panel {
-  animation: authPanelEnterRight 700ms 100ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.photo-page-background--auth .auth-form-panel:hover,
-.photo-page-background--auth .auth-form-panel:focus-within {
-  transform: translateY(-4px);
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 38px 110px rgba(48, 20, 72, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-}
-
-.photo-page-background--auth .auth-form-panel .ant-btn-primary {
-  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.25);
-  transition: transform 180ms ease, box-shadow 180ms ease;
-}
-
-.photo-page-background--auth .auth-form-panel .ant-btn-primary:not(:disabled):hover {
-  transform: translateY(-1px);
-  box-shadow: 0 14px 34px rgba(37, 99, 235, 0.34);
-}
-
-/* 宽屏时把两张卡片推向两侧，为画面中央的人物主体留出安全区。 */
-.photo-page-background--auth .auth-scene--subject-safe {
-  max-width: min(1720px, calc(100vw - 64px));
-}
-
-@media (min-width: 1200px) {
-  .photo-page-background--auth .auth-scene--subject-safe {
-    grid-template-columns: minmax(470px, 560px) minmax(400px, 480px);
-    justify-content: space-between;
-  }
-}
-
-@keyframes authBackgroundBreath {
-  from { transform: scale(1.01); }
-  to { transform: scale(1.045); }
-}
-
-@keyframes authPanelEnterLeft {
-  from { opacity: 0; transform: translate3d(-24px, 18px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes authPanelEnterRight {
-  from { opacity: 0; transform: translate3d(24px, 18px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .photo-page-background--auth .photo-page-background__photo,
-  .photo-page-background--auth .auth-brand-panel,
-  .photo-page-background--auth .auth-form-panel {
-    animation: none;
-  }
-
-  .photo-page-background--auth .auth-brand-panel,
-  .photo-page-background--auth .auth-form-panel,
-  .photo-page-background--auth .auth-form-panel .ant-btn-primary {
-    transition: none;
-  }
-}
-
-.photo-page-background--workspace-shell > .photo-page-background__content {
-  min-height: 100vh;
-}
-
-.photo-page-background--workspace-shell > .photo-page-background__blur,
-.photo-page-background--workspace-shell > .photo-page-background__photo,
-.photo-page-background--workspace-shell > .photo-page-background__veil {
+.zen-peek-exit-layer {
   position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 32px;
+  cursor: pointer;
 }
 
+.zen-peek-exit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.62);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(16px);
+  cursor: pointer;
+  transition: transform 180ms ease, background-color 180ms ease;
+}
+
+.zen-peek-exit-pill:hover {
+  transform: translateY(-2px);
+  background: rgba(15, 23, 42, 0.8);
+}
+
+/* ============================================================
+ * 工作台壳层：支持浅色磨砂 / 深色烟熏玻璃 / 纯净白 / 极客暗夜 / 柔光渐变
+ * ============================================================ */
 .workspace-photo-shell,
 .workspace-shell-main,
 .workspace-shell-content {
@@ -283,59 +288,166 @@ body {
 }
 
 .workspace-shell-sider {
-  background: rgba(255, 255, 255, 0.6) !important;
-  border-color: rgba(255, 255, 255, 0.46) !important;
-  box-shadow: 12px 0 42px rgba(76, 29, 149, 0.08);
-  backdrop-filter: blur(24px) saturate(1.08);
+  background: rgba(255, 255, 255, 0.68) !important;
+  border-color: rgba(255, 255, 255, 0.52) !important;
+  box-shadow: 10px 0 36px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(22px) saturate(1.1);
 }
 
 .workspace-shell-header {
-  background: rgba(255, 255, 255, 0.63);
-  border-color: rgba(255, 255, 255, 0.46) !important;
-  box-shadow: 0 10px 34px rgba(76, 29, 149, 0.07);
-  backdrop-filter: blur(24px) saturate(1.08);
+  background: rgba(255, 255, 255, 0.72) !important;
+  border-color: rgba(255, 255, 255, 0.52) !important;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.05);
+  backdrop-filter: blur(22px) saturate(1.1);
 }
 
 .workspace-shell-sider .ant-menu,
-.workspace-shell-sider .ant-menu-light {
-  background: transparent;
+.workspace-shell-sider .ant-menu-light,
+.workspace-shell-sider .ant-menu-dark {
+  background: transparent !important;
+  border-inline-end: none !important;
 }
 
 .workspace-shell-sider .ant-menu-light .ant-menu-item-selected {
-  background: rgba(219, 234, 254, 0.58);
+  background: rgba(99, 102, 241, 0.14);
 }
 
-.photo-page-background--workspace-shell .ant-card:not(.workspace-glass),
-.photo-page-background--workspace-shell .admin-page-header,
-.photo-page-background--workspace-shell .admin-section-card,
-.photo-page-background--workspace-shell .admin-metric-card,
-.photo-page-background--workspace-shell .card {
-  background-color: rgba(255, 255, 255, var(--photo-card-opacity));
-  backdrop-filter: blur(18px);
+/* 浅色写真 / 柔光渐变下的卡片通透度 */
+.photo-page-background[data-glass-tone='light'].photo-page-background--mode-photo .ant-card:not(.workspace-glass),
+.photo-page-background[data-glass-tone='light'].photo-page-background--mode-photo .admin-page-header,
+.photo-page-background[data-glass-tone='light'].photo-page-background--mode-photo .admin-section-card,
+.photo-page-background[data-glass-tone='light'].photo-page-background--mode-photo .admin-metric-card,
+.photo-page-background[data-glass-tone='light'].photo-page-background--mode-photo .card {
+  background-color: rgba(255, 255, 255, var(--photo-card-opacity, 0.82));
+  border-color: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(20px) saturate(1.08);
 }
 
+.photo-page-background--mode-aurora .workspace-shell-sider,
+.photo-page-background--mode-aurora .workspace-shell-header {
+  background: rgba(255, 255, 255, 0.74) !important;
+  border-color: rgba(226, 232, 240, 0.8) !important;
+}
+
+.photo-page-background--mode-light .workspace-shell-sider,
+.photo-page-background--mode-light .workspace-shell-header {
+  background: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+/* 深色烟熏毛玻璃（暗色写真自动触发 / 手动深色玻璃） */
+.photo-page-background[data-glass-tone='dark'] .workspace-shell-sider {
+  background: rgba(15, 23, 42, 0.68) !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  box-shadow: 12px 0 40px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(24px) saturate(1.15);
+}
+
+.photo-page-background[data-glass-tone='dark'] .workspace-shell-header {
+  background: rgba(15, 23, 42, 0.7) !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(24px) saturate(1.15);
+}
+
+.photo-page-background[data-glass-tone='dark'] .ant-card:not(.workspace-glass),
+.photo-page-background[data-glass-tone='dark'] .admin-page-header,
+.photo-page-background[data-glass-tone='dark'] .admin-section-card,
+.photo-page-background[data-glass-tone='dark'] .admin-metric-card,
+.photo-page-background[data-glass-tone='dark'] .card {
+  background-color: rgba(15, 23, 42, var(--photo-card-opacity, 0.78));
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #f1f5f9;
+  backdrop-filter: blur(22px) saturate(1.12);
+}
+
+.photo-page-background[data-glass-tone='dark'] .admin-metric-card__value {
+  color: #f8fafc;
+}
+
+.photo-page-background[data-glass-tone='dark'] .admin-metric-card__label,
+.photo-page-background[data-glass-tone='dark'] .admin-metric-card__helper,
+.photo-page-background[data-glass-tone='dark'] .admin-subtle-text {
+  color: #94a3b8;
+}
+
+/* 极客暗夜纯底色 */
+.photo-page-background--mode-dark .workspace-shell-sider {
+  background: #131722 !important;
+  border-color: rgba(148, 163, 184, 0.16) !important;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.photo-page-background--mode-dark .workspace-shell-header {
+  background: #131722 !important;
+  border-color: rgba(148, 163, 184, 0.16) !important;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.photo-page-background--mode-dark .ant-card:not(.workspace-glass),
+.photo-page-background--mode-dark .admin-page-header,
+.photo-page-background--mode-dark .admin-section-card,
+.photo-page-background--mode-dark .admin-metric-card,
+.photo-page-background--mode-dark .card {
+  background-color: #161b26;
+  border-color: rgba(148, 163, 184, 0.16);
+  backdrop-filter: none;
+}
+
+.photo-page-background[data-glass-tone='dark'] .advanced-sub-nav,
+.photo-page-background--mode-dark .advanced-sub-nav {
+  background: rgba(22, 27, 38, 0.82);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.photo-page-background[data-glass-tone='dark'] .advanced-sub-nav__item:not(.advanced-sub-nav__item--active),
+.photo-page-background--mode-dark .advanced-sub-nav__item:not(.advanced-sub-nav__item--active) {
+  color: #cbd5e1;
+}
+
+.photo-page-background[data-glass-tone='dark'] .advanced-sub-nav__item:not(.advanced-sub-nav__item--active):hover,
+.photo-page-background--mode-dark .advanced-sub-nav__item:not(.advanced-sub-nav__item--active):hover {
+  background: rgba(148, 163, 184, 0.16);
+  color: #f8fafc;
+}
+
+/* 兼容既有玻璃类 */
 .workspace-glass {
-  border: 1px solid rgba(255, 255, 255, 0.58);
-  box-shadow: 0 20px 54px rgba(76, 29, 149, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.56);
+  box-shadow: 0 20px 54px rgba(15, 23, 42, 0.08);
   backdrop-filter: blur(22px) saturate(1.08);
 }
 
-.photo-page-background--workspace-shell .workspace-glass--light {
-  background: rgba(255, 255, 255, 0.7);
+.photo-page-background[data-glass-tone='light'] .workspace-glass--light {
+  background: rgba(255, 255, 255, 0.72);
 }
 
-.photo-page-background--workspace-shell .workspace-glass--standard {
-  background: rgba(255, 255, 255, 0.82);
+.photo-page-background[data-glass-tone='light'] .workspace-glass--standard {
+  background: rgba(255, 255, 255, 0.84);
 }
 
-.photo-page-background--workspace-shell .workspace-glass--strong {
-  background: rgba(255, 255, 255, 0.91);
+.photo-page-background[data-glass-tone='light'] .workspace-glass--strong {
+  background: rgba(255, 255, 255, 0.92);
 }
 
-.photo-page-background--workspace-shell .workspace-glass--accent {
+.photo-page-background[data-glass-tone='light'] .workspace-glass--accent {
   background:
-    linear-gradient(135deg, rgba(245, 238, 255, 0.82), rgba(219, 234, 254, 0.76)),
-    rgba(255, 255, 255, 0.72);
+    linear-gradient(135deg, rgba(245, 238, 255, 0.84), rgba(219, 234, 254, 0.78)),
+    rgba(255, 255, 255, 0.76);
+}
+
+.photo-page-background[data-glass-tone='dark'] .workspace-glass,
+.photo-page-background[data-glass-tone='dark'] .workspace-glass--light,
+.photo-page-background[data-glass-tone='dark'] .workspace-glass--standard,
+.photo-page-background[data-glass-tone='dark'] .workspace-glass--strong,
+.photo-page-background[data-glass-tone='dark'] .workspace-glass--accent {
+  border-color: rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.76);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.32);
 }
 
 .photo-page-background--workspace-shell .workspace-chat-notice {
@@ -344,64 +456,300 @@ body {
 }
 
 .photo-page-background--workspace-shell .workspace-chat-selector {
-  background: rgba(255, 255, 255, 0.68);
+  background: rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(18px) saturate(1.08);
 }
 
 .photo-page-background--workspace-shell .workspace-chat-stage {
   min-height: 360px;
-  background: rgba(255, 255, 255, 0.66);
+  background: rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(16px) saturate(1.06);
 }
 
-.photo-page-background--workspace-shell .workspace-chat-stage--empty {
-  display: flex;
-  min-height: 280px;
-  align-items: center;
-  justify-content: center;
-  border-color: rgba(255, 255, 255, 0.38);
-  background: rgba(255, 255, 255, 0.2);
-  box-shadow: 0 18px 48px rgba(76, 29, 149, 0.06);
-  backdrop-filter: blur(8px) saturate(1.04);
-}
-
-.photo-page-background--workspace-shell .workspace-chat-stage--empty .ant-card-body {
-  width: 100%;
-}
-
-.photo-page-background--workspace-shell .workspace-chat-stage--empty .ant-empty {
-  display: inline-flex;
-  padding: 18px 24px;
-  border: 1px solid rgba(255, 255, 255, 0.52);
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.58);
-  box-shadow: 0 14px 36px rgba(76, 29, 149, 0.08);
-  backdrop-filter: blur(18px) saturate(1.08);
-  flex-direction: column;
+.photo-page-background[data-glass-tone='dark'] .workspace-chat-selector,
+.photo-page-background[data-glass-tone='dark'] .workspace-chat-stage,
+.photo-page-background[data-glass-tone='dark'] .workspace-chat-composer {
+  background: rgba(15, 23, 42, 0.74);
+  border-color: rgba(148, 163, 184, 0.22);
 }
 
 .photo-page-background--workspace-shell .workspace-chat-composer {
-  background: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.84);
   backdrop-filter: blur(22px) saturate(1.08);
 }
 
-.workspace-home-subject-safe {
-  min-height: 680px;
+/* ============================================================
+ * 登录 / 注册页电影海报级单侧悬浮构图
+ * ============================================================ */
+.auth-scene {
+  min-height: 100vh;
 }
 
-@media (min-width: 1536px) {
-  .workspace-home-layout {
-    margin-right: 0;
-    margin-left: 0;
-  }
+.auth-scene--cinema {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 100vh;
+  padding: 16px 24px 20px;
+}
 
-  .workspace-home-heading {
-    width: 360px;
+@media (min-width: 1024px) {
+  .auth-scene--cinema {
+    padding: 20px 44px 24px;
   }
 }
 
-@media (max-width: 1279px) {
-  .workspace-home-subject-safe {
-    display: none;
+.auth-footer-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.58);
+  color: #334155;
+  backdrop-filter: blur(10px);
+}
+
+.photo-page-background[data-glass-tone='dark'] .auth-footer-chip,
+.photo-page-background--mode-dark .auth-footer-chip {
+  background: rgba(15, 23, 42, 0.56);
+  color: #e2e8f0;
+}
+
+.photo-page-background[data-glass-tone='dark'] .auth-form-panel a,
+.photo-page-background--mode-dark .auth-form-panel a {
+  color: #93c5fd;
+}
+
+.photo-page-background[data-glass-tone='dark'] .auth-form-panel a:hover,
+.photo-page-background--mode-dark .auth-form-panel a:hover {
+  color: #bfdbfe;
+}
+
+.auth-form-panel {
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  background: rgba(255, 255, 255, var(--photo-card-opacity, 0.86));
+  box-shadow:
+    0 24px 72px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(24px) saturate(1.14);
+  transition:
+    transform 240ms ease,
+    box-shadow 240ms ease,
+    background-color 240ms ease,
+    border-color 240ms ease;
+  animation: authCardEnter 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.photo-page-background[data-glass-tone='dark'] .auth-form-panel {
+  border-color: rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, var(--photo-card-opacity, 0.8));
+  box-shadow:
+    0 28px 80px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.photo-page-background--mode-light .auth-form-panel {
+  border-color: #e2e8f0;
+  background: #ffffff;
+  box-shadow: 0 20px 56px rgba(15, 23, 42, 0.08);
+}
+
+.photo-page-background--mode-dark .auth-form-panel {
+  border-color: rgba(148, 163, 184, 0.2);
+  background: #161b26;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+
+.auth-brand-caption {
+  max-width: 520px;
+}
+
+.auth-brand-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.56);
+  color: #1e293b;
+  backdrop-filter: blur(12px);
+}
+
+.photo-page-background[data-glass-tone='dark'] .auth-brand-pill {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.46);
+  color: #e2e8f0;
+}
+
+@keyframes authCardEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* ============================================================
+ * Theme Studio 调节浮层样式
+ * ============================================================ */
+.theme-mode-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: transparent;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+
+.theme-mode-card:hover {
+  border-color: var(--ragdeck-accent);
+}
+
+.theme-mode-card--selected {
+  border-color: var(--ragdeck-accent);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.theme-mode-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.theme-mode-swatch--photo {
+  background: linear-gradient(135deg, #c084fc 0%, #60a5fa 50%, #f472b6 100%);
+}
+
+.theme-mode-swatch--light {
+  background: linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%);
+}
+
+.theme-mode-swatch--dark {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+}
+
+.theme-mode-swatch--aurora {
+  background: linear-gradient(135deg, #e0e7ff 0%, #fae8ff 50%, #cffafe 100%);
+}
+
+.theme-photo-upload-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 68px;
+  border-radius: 10px;
+  border: 1px dashed rgba(148, 163, 184, 0.55);
+  background: rgba(148, 163, 184, 0.08);
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.theme-photo-upload-tile:hover,
+.theme-photo-upload-tile--drag {
+  border-color: var(--ragdeck-accent);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.theme-photo-tile {
+  position: relative;
+  height: 68px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.theme-photo-tile--selected {
+  border-color: var(--ragdeck-accent);
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22);
+}
+
+.theme-photo-tile__label {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px;
+  background: linear-gradient(180deg, transparent 0%, rgba(15, 23, 42, 0.78) 100%);
+  color: #f8fafc;
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+.theme-photo-tile__delete {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.7);
+  color: #f8fafc;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.theme-photo-tile:hover .theme-photo-tile__delete,
+.theme-photo-tile__delete:focus-visible {
+  opacity: 1;
+}
+
+.theme-photo-tile__delete:hover {
+  background: #dc2626;
+}
+
+.theme-focal-pad {
+  position: relative;
+  height: 68px;
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background-size: cover;
+  background-position: center;
+  cursor: crosshair;
+  overflow: hidden;
+}
+
+.theme-focal-dot {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  background: var(--ragdeck-accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-page-background__photo,
+  .photo-page-background__veil,
+  .photo-page-background__content,
+  .auth-form-panel {
+    animation: none !important;
+    transition: none !important;
   }
 }

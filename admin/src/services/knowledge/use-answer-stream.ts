@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
   AnswerRequest,
+  AnswerStep,
   AnswerStreamEvent,
   ChatMessage,
   ChatStatus,
@@ -17,11 +18,13 @@ export interface UseAnswerStreamResult {
   messages: ChatMessage[];
   currentRequestID: string | null;
   citations: Citation[];
+  steps?: AnswerStep[];
   error: AnswerStreamError | null;
   send: (request: AnswerRequest) => Promise<boolean>;
   stop: () => void;
   retry: () => Promise<boolean>;
   reset: () => void;
+  hydrateConversation?: (messages: ChatMessage[], citations: Citation[]) => void;
 }
 
 interface ActiveRequest {
@@ -65,11 +68,23 @@ function removeIncompleteAssistant(messages: ChatMessage[], messageID?: string):
   });
 }
 
+function upsertStep(steps: AnswerStep[], nextStep: AnswerStep): AnswerStep[] {
+  const index = steps.findIndex((item) => item.id === nextStep.id);
+  if (index < 0) {
+    return [...steps, nextStep];
+  }
+  return steps.map((item, idx) => (idx === index ? { ...item, ...nextStep } : item));
+}
+
+/**
+ * 知识问答流式状态机 Hook，支持 SSE 增量文本、检索步骤、引用溯源与本地会话切换恢复。
+ */
 export function useAnswerStream(): UseAnswerStreamResult {
   const [state, setState] = useState<ChatStatus>('idle');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [currentRequestID, setCurrentRequestID] = useState<string | null>(null);
   const [citations, setCitations] = useState<Citation[]>([]);
+  const [steps, setSteps] = useState<AnswerStep[]>([]);
   const [error, setError] = useState<AnswerStreamError | null>(null);
 
   const activeRequestRef = useRef<ActiveRequest | null>(null);
@@ -111,6 +126,7 @@ export function useAnswerStream(): UseAnswerStreamResult {
     setState('submitting');
     setCurrentRequestID(null);
     setCitations([]);
+    setSteps([]);
     setError(null);
     setMessages((current) => {
       const next = options.clearIncompleteAssistant ? removeIncompleteAssistant(current) : current;
@@ -125,6 +141,7 @@ export function useAnswerStream(): UseAnswerStreamResult {
           content: normalizedRequest.query,
           status: 'grounded',
           createdAt: Date.now(),
+          strategyProfile: normalizedRequest.strategy_profile,
         },
       ];
     });
@@ -156,8 +173,30 @@ export function useAnswerStream(): UseAnswerStreamResult {
               createdAt: Date.now(),
               requestId: event.request_id,
               conversationId: event.conversation_id,
+              steps: [],
+              strategyProfile: normalizedRequest.strategy_profile,
             },
           ]);
+          break;
+        }
+
+        case 'answer.step': {
+          const nextStep: AnswerStep = {
+            id: event.step_id ?? `${event.tool_name ?? event.title}`,
+            title: event.title,
+            detail: event.detail,
+            status: event.status ?? 'running',
+            durationMs: event.duration_ms,
+            toolName: event.tool_name,
+          };
+          setSteps((current) => upsertStep(current, nextStep));
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === event.message_id && message.role === 'assistant'
+                ? { ...message, steps: upsertStep(message.steps ?? [], nextStep) }
+                : message
+            )
+          );
           break;
         }
 
@@ -190,10 +229,21 @@ export function useAnswerStream(): UseAnswerStreamResult {
           setCurrentRequestID(event.request_id);
           if (event.answer_status === 'grounded') {
             setState('grounded');
+            setSteps((current) =>
+              current.map((step) =>
+                step.status === 'running' ? { ...step, status: 'completed' } : step
+              )
+            );
             setMessages((current) =>
               current.map((message) =>
                 message.id === event.message_id && message.role === 'assistant'
-                  ? { ...message, status: 'grounded' }
+                  ? {
+                      ...message,
+                      status: 'grounded',
+                      steps: message.steps?.map((step) =>
+                        step.status === 'running' ? { ...step, status: 'completed' } : step
+                      ),
+                    }
                   : message
               )
             );
@@ -308,18 +358,38 @@ export function useAnswerStream(): UseAnswerStreamResult {
     setMessages([]);
     setCurrentRequestID(null);
     setCitations([]);
+    setSteps([]);
     setError(null);
   }, []);
+
+  const hydrateConversation = useCallback(
+    (nextMessages: ChatMessage[], nextCitations: Citation[]) => {
+      operationSequenceRef.current += 1;
+      activeRequestRef.current?.controller.abort();
+      activeRequestRef.current = null;
+      assistantMessageIDRef.current = null;
+      setError(null);
+      setSteps([]);
+      setMessages(nextMessages);
+      setCitations(nextCitations);
+      const lastAssistant = [...nextMessages].reverse().find((msg) => msg.role === 'assistant');
+      setCurrentRequestID(lastAssistant?.requestId ?? null);
+      setState(nextMessages.length > 0 ? 'grounded' : 'idle');
+    },
+    []
+  );
 
   return {
     state,
     messages,
     currentRequestID,
     citations,
+    steps,
     error,
     send,
     stop,
     retry,
     reset,
+    hydrateConversation,
   };
 }

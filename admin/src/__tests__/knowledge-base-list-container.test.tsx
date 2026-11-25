@@ -119,10 +119,7 @@ describe('KnowledgeBaseListContainer', () => {
   it('基于真实文档与任务生成可用和需处理状态', () => {
     render(<KnowledgeBaseListContainer />);
 
-    expect(screen.getByRole('link', { name: '查看证据' })).toHaveAttribute(
-      'href',
-      '/retrieval-lab?kb_id=1'
-    );
+    expect(screen.getByRole('link', { name: '去提问' })).toHaveAttribute('href', '/chat?kb_id=1');
     expect(screen.getByRole('link', { name: '处理失败' })).toHaveAttribute(
       'href',
       '/knowledge-bases/2?section=tasks'

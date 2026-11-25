@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ApiOutlined,
+  BgColorsOutlined,
   CheckCircleFilled,
   CloudServerOutlined,
   DatabaseOutlined,
@@ -12,6 +13,7 @@ import {
   SafetyCertificateOutlined,
   SettingOutlined,
   ThunderboltOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
@@ -28,11 +30,13 @@ import {
   Select,
   Slider,
   Space,
+  Tabs,
   Tag,
   Typography,
   message,
 } from 'antd';
-import { PageHeader } from '@/components/admin/ui/page-header';
+import { AccountSecurityPanel } from '@/components/settings/account-security-panel';
+import { AppearanceSettingsPanel } from '@/components/settings/appearance-settings-panel';
 import {
   createModelProvider,
   createUserModel,
@@ -63,9 +67,17 @@ type ModelFormValues = {
   topN?: number;
 };
 
+type ProviderFormValues = {
+  name: string;
+  provider: Provider;
+  baseUrl: string;
+  apiKey: string;
+};
+
 type ModelTypeDefinition = {
   key: ModelType;
   title: string;
+  shortTag: string;
   subtitle: string;
   description: string;
   iconClass: string;
@@ -76,28 +88,31 @@ type ModelTypeDefinition = {
 const modelTypes: ModelTypeDefinition[] = [
   {
     key: 'llm',
-    title: 'LLM',
-    subtitle: '对话与生成',
-    description: '用于知识问答、Agent 推理、查询改写和摘要生成。',
-    iconClass: 'bg-blue-50 text-blue-600',
+    title: '对话模型',
+    shortTag: '对话模型',
+    subtitle: '负责回答问题与思考推理',
+    description: '用于日常知识问答、跨文档总结以及智能诊断分析。',
+    iconClass: 'bg-blue-500/15 text-blue-600',
     icon: <ThunderboltOutlined />,
     configured: 2,
   },
   {
     key: 'embedding',
-    title: 'Embedding',
-    subtitle: '文本向量化',
-    description: '用于文档入库、查询向量化和语义缓存。维度必须与向量库一致。',
-    iconClass: 'bg-purple-50 text-purple-600',
+    title: '资料理解模型',
+    shortTag: '资料理解模型',
+    subtitle: '负责读懂文档与建立索引',
+    description: '将你上传的资料和提问转换成语义特征；更换后需要重建资料库索引。',
+    iconClass: 'bg-purple-500/15 text-purple-600',
     icon: <DatabaseOutlined />,
     configured: 1,
   },
   {
     key: 'rerank',
-    title: 'Rerank',
-    subtitle: '结果重排',
-    description: '对召回候选片段二次打分，提升最终证据排序质量。',
-    iconClass: 'bg-amber-50 text-amber-600',
+    title: '精准排序模型（可选）',
+    shortTag: '精准排序模型',
+    subtitle: '让最相关的原文排在前面',
+    description: '对初筛出来的文档片段二次精选打分，进一步提升回答准确度。',
+    iconClass: 'bg-amber-500/15 text-amber-600',
     icon: <SettingOutlined />,
     configured: 1,
   },
@@ -115,7 +130,7 @@ const providerOptions = [
 const defaultsByType: Record<ModelType, Partial<ModelFormValues>> = {
   llm: {
     provider: 'deepseek',
-    name: '日常问答模型',
+    name: '日常对话模型',
     modelId: 'deepseek-chat',
     baseUrl: 'https://api.deepseek.com',
     temperature: 0.3,
@@ -123,78 +138,125 @@ const defaultsByType: Record<ModelType, Partial<ModelFormValues>> = {
   },
   embedding: {
     provider: 'openai',
-    name: '知识库向量模型',
+    name: '默认资料理解模型',
     modelId: 'text-embedding-3-large',
     baseUrl: 'https://api.openai.com/v1',
     dimensions: 3072,
   },
   rerank: {
     provider: 'jina',
-    name: '检索重排模型',
+    name: '精准排序模型',
     modelId: 'jina-reranker-v2-base-multilingual',
     baseUrl: 'https://api.jina.ai/v1',
     topN: 10,
   },
 };
 
-const configuredModels = [
+const previewConfiguredModels = [
   {
-    type: 'llm',
+    id: 2,
+    type: 'llm' as const,
     name: '日常问答',
     model: 'deepseek-chat',
     provider: 'DeepSeek',
-    status: '默认',
-    usages: ['知识问答生成'],
+    status: '已测试',
+    usages: ['对话问答'],
   },
   {
-    type: 'llm',
-    name: '复杂推理',
+    id: 3,
+    type: 'llm' as const,
+    name: '深度推理',
     model: 'deepseek-reasoner',
     provider: 'DeepSeek',
     status: '备用',
-    usages: ['可用于查询改写'],
+    usages: ['深度研读'],
   },
   {
-    type: 'llm',
-    name: 'Agent 诊断',
+    id: 1,
+    type: 'llm' as const,
+    name: '诊断分析',
     model: 'mimo-v2.5-pro',
     provider: 'MiMo',
-    status: 'Agent',
-    usages: ['Pi Agent · 检索诊断'],
+    status: '已测试',
+    usages: ['检索诊断'],
   },
   {
-    type: 'embedding',
-    name: '知识库向量',
+    id: 4,
+    type: 'embedding' as const,
+    name: '资料理解主力',
     model: 'text-embedding-3-large',
     provider: 'OpenAI',
-    status: '默认',
-    usages: ['文档入库', '查询向量化'],
+    status: '已测试',
+    usages: ['文档整理', '语义检索'],
   },
   {
-    type: 'rerank',
-    name: '检索重排',
+    id: 5,
+    type: 'rerank' as const,
+    name: '精准排序',
     model: 'jina-reranker-v2-base-multilingual',
     provider: 'Jina AI',
-    status: '默认',
-    usages: ['检索结果重排'],
+    status: '已测试',
+    usages: ['结果精选排序'],
   },
-] as const;
+];
 
+const SCENE_DISPLAY_LABELS: Record<string, string> = {
+  knowledge_answer: '对话问答',
+  knowledge_embedding: '资料理解',
+  knowledge_rerank: '精准排序',
+  pi_agent_diagnosis: '智能诊断',
+};
+
+function buildModelOptionsForType(
+  models: UserModelItem[],
+  type: ModelType,
+  selectedId?: number
+): Array<{ label: string; value: number }> {
+  // 始终保留当前已绑定的模型，彻底解决默认模型未激活或状态不同导致下拉框无法回显名称的问题。
+  return models
+    .filter((item) => item.type === type && (item.status === 'active' || item.id === selectedId))
+    .map((item) => {
+      const statusSuffix =
+        item.test_status === 'passed' ? '' : item.status !== 'active' ? '（未启用）' : '（待测试）';
+      return {
+        label: `${item.display_name} · ${item.model_id}${statusSuffix}`,
+        value: item.id,
+      };
+    });
+}
+
+/**
+ * 「模型与偏好设置」一体化设置页：
+ * 整合「我的模型」「外观与背景图库」「账号与安全」三大板块。
+ */
 export function UserModelSettingsPage({ previewMode = true }: { previewMode?: boolean }) {
   const [form] = Form.useForm<ModelFormValues>();
+  const [providerForm] = Form.useForm<ProviderFormValues>();
   const [selectedType, setSelectedType] = useState<ModelType>('llm');
   const [modalOpen, setModalOpen] = useState(false);
+  const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [savingProvider, setSavingProvider] = useState(false);
   const [agentExecutionMode, setAgentExecutionMode] = useState<'fixed' | 'guided'>('fixed');
   const [ruleHelpOpen, setRuleHelpOpen] = useState(false);
   const [providers, setProviders] = useState<ModelProviderConnection[]>([]);
   const [models, setModels] = useState<UserModelItem[]>([]);
   const [bindings, setBindings] = useState<ModelBinding[]>([]);
-  const [primaryAgentModelID, setPrimaryAgentModelID] = useState<number>();
-  const [fallbackAgentModelID, setFallbackAgentModelID] = useState<number>();
-  const [knowledgeAnswerModelID, setKnowledgeAnswerModelID] = useState<number>();
-  const [knowledgeEmbeddingModelID, setKnowledgeEmbeddingModelID] = useState<number>();
-  const [knowledgeRerankModelID, setKnowledgeRerankModelID] = useState<number>();
+  const [primaryAgentModelID, setPrimaryAgentModelID] = useState<number | undefined>(
+    previewMode ? 1 : undefined
+  );
+  const [fallbackAgentModelID, setFallbackAgentModelID] = useState<number | undefined>(
+    previewMode ? 3 : undefined
+  );
+  const [knowledgeAnswerModelID, setKnowledgeAnswerModelID] = useState<number | undefined>(
+    previewMode ? 2 : undefined
+  );
+  const [knowledgeEmbeddingModelID, setKnowledgeEmbeddingModelID] = useState<number | undefined>(
+    previewMode ? 4 : undefined
+  );
+  const [knowledgeRerankModelID, setKnowledgeRerankModelID] = useState<number | undefined>(
+    previewMode ? 5 : undefined
+  );
   const [testingModelID, setTestingModelID] = useState<number>();
   const [editingModel, setEditingModel] = useState<UserModelItem>();
   const temperature = Form.useWatch('temperature', form) ?? 0.3;
@@ -204,7 +266,7 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
     [selectedType]
   );
 
-  const loadRealData = async () => {
+  const loadRealData = useCallback(async () => {
     if (previewMode) return;
     try {
       const [nextProviders, nextModels, nextBindings] = await Promise.all([
@@ -215,26 +277,34 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
       setProviders(nextProviders);
       setModels(nextModels);
       setBindings(nextBindings);
+
       const agentBinding = nextBindings.find((item) => item.scene === 'pi_agent_diagnosis');
+      const answerBinding = nextBindings.find((item) => item.scene === 'knowledge_answer');
+      const embeddingBinding = nextBindings.find((item) => item.scene === 'knowledge_embedding');
+      const rerankBinding = nextBindings.find((item) => item.scene === 'knowledge_rerank');
+
       setPrimaryAgentModelID(agentBinding?.primary_model_id);
       setFallbackAgentModelID(agentBinding?.fallback_model_id ?? undefined);
       setKnowledgeAnswerModelID(
-        nextBindings.find((item) => item.scene === 'knowledge_answer')?.primary_model_id
+        answerBinding?.primary_model_id ??
+          nextModels.find((item) => item.type === 'llm' && item.status === 'active')?.id
       );
       setKnowledgeEmbeddingModelID(
-        nextBindings.find((item) => item.scene === 'knowledge_embedding')?.primary_model_id
+        embeddingBinding?.primary_model_id ??
+          nextModels.find((item) => item.type === 'embedding' && item.status === 'active')?.id
       );
       setKnowledgeRerankModelID(
-        nextBindings.find((item) => item.scene === 'knowledge_rerank')?.primary_model_id
+        rerankBinding?.primary_model_id ??
+          nextModels.find((item) => item.type === 'rerank' && item.status === 'active')?.id
       );
     } catch {
-      message.error('模型配置加载失败，请确认后端服务和加密密钥已配置');
+      message.error('模型配置加载失败，请确认后端服务正常运行');
     }
-  };
+  }, [previewMode]);
 
   useEffect(() => {
     void loadRealData();
-  }, [previewMode]);
+  }, [loadRealData]);
 
   const openModelModal = (type: ModelType) => {
     setEditingModel(undefined);
@@ -268,14 +338,14 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
       return;
     }
     if (!previewMode) {
-      message.info('请先保存模型，再在“已配置模型”中执行真实连接测试');
+      message.info('请先保存模型，再点击列表中的「测试连通」验证可用性');
       return;
     }
     setTesting(true);
     window.setTimeout(() => {
       setTesting(false);
-      message.success('原型演示：接口和模型测试通过');
-    }, 500);
+      message.success('预览测试：接口和模型连通正常');
+    }, 300);
   };
 
   const handleSave = async () => {
@@ -286,7 +356,7 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
     }
     if (previewMode) {
       setModalOpen(false);
-      message.success(`原型演示：${selectedDefinition.title} 模型已添加`);
+      message.success(`预览模式：${selectedDefinition.title}已添加`);
       return;
     }
     const values = form.getFieldsValue();
@@ -305,7 +375,7 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
       setModalOpen(false);
       setEditingModel(undefined);
       await loadRealData();
-      message.success('模型已更新，请重新测试连接');
+      message.success('模型已更新，建议重新测试连通');
       return;
     }
     let providerConnection = providers.find(
@@ -328,25 +398,74 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
     });
     setModalOpen(false);
     await loadRealData();
-    message.success('已保存到我的模型，尚未影响任何功能');
+    message.success('模型已保存，可在下方测试连通并设为默认');
   };
 
-  const llmOptions = previewMode
-    ? [
-        { label: 'MiMo V2.5 Pro（当前）', value: 1 },
-        { label: 'DeepSeek Chat', value: 2 },
-        { label: 'DeepSeek Reasoner', value: 3 },
-      ]
-    : models
-        .filter((item) => item.type === 'llm' && item.status === 'active')
-        .map((item) => ({
-          label: `${item.display_name} · ${item.model_id}`,
-          value: item.id,
-        }));
+  const handleSaveProvider = async () => {
+    const values = await providerForm.validateFields();
+    if (previewMode) {
+      setProviderModalOpen(false);
+      providerForm.resetFields();
+      message.success('预览模式：供应商连接已添加');
+      return;
+    }
+    setSavingProvider(true);
+    try {
+      await createModelProvider({
+        name: values.name.trim(),
+        provider: values.provider,
+        base_url: values.baseUrl.trim(),
+        api_key: values.apiKey.trim(),
+      });
+      setProviderModalOpen(false);
+      providerForm.resetFields();
+      await loadRealData();
+      message.success('供应商连接已保存');
+    } catch {
+      message.error('保存供应商失败，请检查地址和密钥');
+    } finally {
+      setSavingProvider(false);
+    }
+  };
+
+  const llmOptions = useMemo(
+    () =>
+      previewMode
+        ? previewConfiguredModels
+            .filter((item) => item.type === 'llm')
+            .map((item) => ({ label: `${item.name} · ${item.model}`, value: item.id }))
+        : buildModelOptionsForType(models, 'llm', knowledgeAnswerModelID),
+    [knowledgeAnswerModelID, models, previewMode]
+  );
+
+  const agentLlmOptions = useMemo(
+    () => (previewMode ? llmOptions : buildModelOptionsForType(models, 'llm', primaryAgentModelID)),
+    [llmOptions, models, previewMode, primaryAgentModelID]
+  );
+
+  const embeddingOptions = useMemo(
+    () =>
+      previewMode
+        ? previewConfiguredModels
+            .filter((item) => item.type === 'embedding')
+            .map((item) => ({ label: `${item.name} · ${item.model}`, value: item.id }))
+        : buildModelOptionsForType(models, 'embedding', knowledgeEmbeddingModelID),
+    [knowledgeEmbeddingModelID, models, previewMode]
+  );
+
+  const rerankOptions = useMemo(
+    () =>
+      previewMode
+        ? previewConfiguredModels
+            .filter((item) => item.type === 'rerank')
+            .map((item) => ({ label: `${item.name} · ${item.model}`, value: item.id }))
+        : buildModelOptionsForType(models, 'rerank', knowledgeRerankModelID),
+    [knowledgeRerankModelID, models, previewMode]
+  );
 
   const saveAgentSettings = async () => {
     if (previewMode) {
-      message.success('原型演示：Pi Agent 设置已保存');
+      message.success('预览模式：诊断模型设置已保存');
       return;
     }
     if (!primaryAgentModelID) {
@@ -360,12 +479,12 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
       settings: { execution_mode: agentExecutionMode, answer_rule: 'standard-v1' },
     });
     await loadRealData();
-    message.success('Pi Agent 模型设置已生效');
+    message.success('智能诊断模型设置已生效');
   };
 
   const saveKnowledgeSettings = async () => {
     if (previewMode) {
-      message.success('原型演示：知识问答模型设置已保存');
+      message.success('预览模式：默认模型设置已保存');
       return;
     }
     if (!knowledgeAnswerModelID && !knowledgeEmbeddingModelID && !knowledgeRerankModelID) {
@@ -374,29 +493,35 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
     }
     const saves: Promise<ModelBinding>[] = [];
     if (knowledgeAnswerModelID) {
-      saves.push(saveModelBinding({
-        scene: 'knowledge_answer',
-        primary_model_id: knowledgeAnswerModelID,
-        settings: {},
-      }));
+      saves.push(
+        saveModelBinding({
+          scene: 'knowledge_answer',
+          primary_model_id: knowledgeAnswerModelID,
+          settings: {},
+        })
+      );
     }
     if (knowledgeEmbeddingModelID) {
-      saves.push(saveModelBinding({
-        scene: 'knowledge_embedding',
-        primary_model_id: knowledgeEmbeddingModelID,
-        settings: { activation: 'requires_reindex' },
-      }));
+      saves.push(
+        saveModelBinding({
+          scene: 'knowledge_embedding',
+          primary_model_id: knowledgeEmbeddingModelID,
+          settings: { activation: 'requires_reindex' },
+        })
+      );
     }
     if (knowledgeRerankModelID) {
-      saves.push(saveModelBinding({
-        scene: 'knowledge_rerank',
-        primary_model_id: knowledgeRerankModelID,
-        settings: {},
-      }));
+      saves.push(
+        saveModelBinding({
+          scene: 'knowledge_rerank',
+          primary_model_id: knowledgeRerankModelID,
+          settings: {},
+        })
+      );
     }
     await Promise.all(saves);
     await loadRealData();
-    message.success('知识问答运行模型已保存');
+    message.success('默认运行模型已保存并生效');
   };
 
   const handleSavedModelTest = async (id: number) => {
@@ -404,9 +529,9 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
     try {
       await testUserModel(id);
       await loadRealData();
-      message.success('连接测试通过');
+      message.success('连通测试通过');
     } catch {
-      message.error('连接测试失败，请检查 API 地址、密钥和模型标识');
+      message.error('连通测试失败，请检查接口地址、密钥和模型名称');
     } finally {
       setTestingModelID(undefined);
     }
@@ -414,8 +539,8 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
 
   const handleDeleteModel = (item: UserModelItem) => {
     Modal.confirm({
-      title: `删除“${item.display_name}”？`,
-      content: '删除后不会影响供应商连接；如果模型正被业务场景使用，需要先更换绑定。',
+      title: `删除「${item.display_name}」？`,
+      content: '删除后不会影响供应商密钥；若该模型正被设为默认，请先切换为其他模型。',
       okText: '删除',
       okButtonProps: { danger: true },
       cancelText: '取消',
@@ -425,48 +550,34 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
           await loadRealData();
           message.success('模型已删除');
         } catch {
-          message.error('删除失败：模型可能正在被业务场景使用');
+          message.error('删除失败：该模型可能正作为默认模型使用');
           throw new Error('模型删除失败');
         }
       },
     });
   };
 
-  return (
-    <div className="space-y-6" data-testid="user-model-settings-page">
-      <PageHeader
-        title="我的模型"
-        subtitle="像模型平台一样统一接入供应商，并分别管理 LLM、Embedding 和 Rerank 能力。"
-        extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openModelModal('llm')}>
-            添加模型
-          </Button>
-        }
-      />
-
-      <Alert
-        type="info"
-        showIcon
-        message="供应商凭据与模型配置分离"
-        description={`同一个供应商连接可复用 API 地址和密钥；每个模型再声明自己的类型、模型标识和专属参数。${previewMode ? '当前为交互预览。' : '保存后可测试连接，再绑定到具体业务场景。'}`}
-      />
-
+  const modelsTabContent = (
+    <Space direction="vertical" size={20} className="w-full">
+      {/* 三大通俗模型分类卡片 */}
       <section aria-labelledby="model-type-heading">
-        <div className="mb-4">
-          <Title id="model-type-heading" level={4} style={{ marginBottom: 4 }}>
-            按模型类型配置
+        <div className="mb-3">
+          <Title id="model-type-heading" level={4} className="!mb-1">
+            按用途添加模型
           </Title>
-          <Text type="secondary">不同类型进入不同运行链路，参数与测试方式也不同。</Text>
+          <Text type="secondary" className="text-sm">
+            对话模型负责写回答，资料理解模型负责读文档，精准排序模型可选开启。
+          </Text>
         </div>
         <Row gutter={[16, 16]}>
           {modelTypes.map((item) => (
             <Col xs={24} md={8} key={item.key}>
               <Card
                 hoverable
-                className="h-full border-slate-200 shadow-sm"
+                className="workspace-glass workspace-glass--standard h-full rounded-2xl"
                 onClick={() => openModelModal(item.key)}
               >
-                <div className="mb-5 flex items-start justify-between">
+                <div className="mb-4 flex items-start justify-between">
                   <div
                     className={`flex h-11 w-11 items-center justify-center rounded-xl text-xl ${item.iconClass}`}
                   >
@@ -479,15 +590,17 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
                     个已配置
                   </Tag>
                 </div>
-                <Title level={4} style={{ marginBottom: 2 }}>
+                <Title level={4} className="!mb-1">
                   {item.title}
                 </Title>
-                <Text strong>{item.subtitle}</Text>
-                <Paragraph type="secondary" className="mt-3" style={{ minHeight: 44 }}>
+                <Text strong className="text-sm">
+                  {item.subtitle}
+                </Text>
+                <Paragraph type="secondary" className="mt-2 min-h-[44px] text-xs leading-5">
                   {item.description}
                 </Paragraph>
                 <Button type="link" className="!px-0" onClick={() => openModelModal(item.key)}>
-                  添加 {item.title} 模型
+                  添加{item.shortTag}
                 </Button>
               </Card>
             </Col>
@@ -495,234 +608,106 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
         </Row>
       </section>
 
+      {/* 默认模型绑定（修复默认回显） */}
       <Card
-        title="知识问答运行模型"
+        className="workspace-glass workspace-glass--standard rounded-2xl"
+        title="日常问答默认模型"
         extra={
           <Button type="primary" onClick={() => void saveKnowledgeSettings()}>
-            保存并应用
+            保存默认设置
           </Button>
         }
       >
         <Alert
-          className="mb-5"
-          type="warning"
+          className="mb-4"
+          type="info"
           showIcon
-          message="Embedding 切换需要重建知识库索引"
-          description="回答模型和 Rerank 会在下一次请求生效；Embedding 必须与文档入库时使用的模型和向量维度一致，系统会在索引重建完成后启用。"
+          message="对话模型和精准排序模型保存后立即生效；更换资料理解模型需要重建索引以保持一致。"
         />
         <Row gutter={[16, 16]}>
           <Col xs={24} lg={8}>
-            <Text strong>回答 LLM</Text>
+            <div className="mb-1.5 flex items-center justify-between">
+              <Text strong>对话模型（回答问题）</Text>
+              {knowledgeAnswerModelID ? <Tag color="success">已选定</Tag> : <Tag>未设置</Tag>}
+            </div>
             <Select
-              className="mt-2 w-full"
+              className="w-full"
               aria-label="知识问答回答模型"
               value={knowledgeAnswerModelID}
               onChange={setKnowledgeAnswerModelID}
-              options={models
-                .filter((item) => item.type === 'llm' && item.status === 'active')
-                .map((item) => ({ label: `${item.display_name} · ${item.model_id}`, value: item.id }))}
-              placeholder="选择 LLM"
+              options={llmOptions}
+              placeholder="选择默认对话模型"
             />
           </Col>
           <Col xs={24} lg={8}>
-            <Text strong>Embedding</Text>
+            <div className="mb-1.5 flex items-center justify-between">
+              <Text strong>资料理解模型（读懂资料）</Text>
+              {knowledgeEmbeddingModelID ? <Tag color="success">已选定</Tag> : <Tag>未设置</Tag>}
+            </div>
             <Select
-              className="mt-2 w-full"
+              className="w-full"
               aria-label="知识问答 Embedding 模型"
               value={knowledgeEmbeddingModelID}
               onChange={setKnowledgeEmbeddingModelID}
-              options={models
-                .filter((item) => item.type === 'embedding' && item.status === 'active')
-                .map((item) => ({ label: `${item.display_name} · ${item.model_id}`, value: item.id }))}
-              placeholder="选择 Embedding"
+              options={embeddingOptions}
+              placeholder="选择默认资料理解模型"
             />
           </Col>
           <Col xs={24} lg={8}>
-            <Text strong>Rerank</Text>
+            <div className="mb-1.5 flex items-center justify-between">
+              <Text strong>精准排序模型（可选）</Text>
+              {knowledgeRerankModelID ? <Tag color="success">已选定</Tag> : <Tag>可选</Tag>}
+            </div>
             <Select
-              className="mt-2 w-full"
+              allowClear
+              className="w-full"
               aria-label="知识问答 Rerank 模型"
               value={knowledgeRerankModelID}
               onChange={setKnowledgeRerankModelID}
-              options={models
-                .filter((item) => item.type === 'rerank' && item.status === 'active')
-                .map((item) => ({ label: `${item.display_name} · ${item.model_id}`, value: item.id }))}
-              placeholder="选择 Rerank"
+              options={rerankOptions}
+              placeholder="选择精准排序模型（可选）"
             />
           </Col>
         </Row>
       </Card>
 
-      <Card
-        className="border-blue-200 bg-blue-50/40 shadow-sm"
-        title={
-          <Space>
-            <SafetyCertificateOutlined className="text-blue-600" />
-            <span>Pi Agent · 检索诊断设置</span>
-          </Space>
-        }
-        extra={
-          <Button type="primary" onClick={() => void saveAgentSettings()}>
-            保存此设置
-          </Button>
-        }
-      >
-        <Alert
-          className="mb-5"
-          type="info"
-          showIcon
-          message="它会先检索知识库，再分析召回、排序和引用是否存在问题"
-          description="这里选择的是负责思考和写诊断报告的 LLM；知识库使用的 Embedding 和 Rerank 仍在各自类型中配置。"
-        />
-        <Row gutter={[20, 18]}>
-          <Col xs={24} lg={12}>
-            <Card size="small" title="1. 选择回答模型" className="h-full bg-white">
-              <Row gutter={12}>
-                <Col xs={24} md={12}>
-                  <div className="mb-2">
-                    <Text strong>主模型</Text>
-                  </div>
-                  <Select
-                    className="w-full"
-                    aria-label="Pi Agent 主模型"
-                    value={primaryAgentModelID ?? (previewMode ? 1 : undefined)}
-                    onChange={setPrimaryAgentModelID}
-                    options={llmOptions}
-                  />
-                  <Text type="secondary">正常情况下用它分析并生成报告。</Text>
-                </Col>
-                <Col xs={24} md={12}>
-                  <div className="mb-2">
-                    <Text strong>备用模型</Text>
-                  </div>
-                  <Select
-                    className="w-full"
-                    aria-label="Pi Agent 备用模型"
-                    value={fallbackAgentModelID ?? (previewMode ? 3 : undefined)}
-                    onChange={setFallbackAgentModelID}
-                    allowClear
-                    placeholder="不自动切换"
-                    options={llmOptions.filter((item) => item.value !== primaryAgentModelID)}
-                  />
-                  <Text type="secondary">主模型超时或不可用时自动切换。</Text>
-                </Col>
-              </Row>
-            </Card>
-          </Col>
-
-          <Col xs={24} lg={12}>
-            <Card size="small" title="2. 选择执行方式" className="h-full bg-white">
-              <Radio.Group
-                aria-label="Pi Agent 执行方式"
-                value={agentExecutionMode}
-                onChange={(event) => setAgentExecutionMode(event.target.value)}
-              >
-                <Space direction="vertical">
-                  <Radio value="fixed">
-                    <Text strong>固定两步（推荐）</Text>
-                    <div>
-                      <Text type="secondary">检索一次，再生成诊断报告，结果稳定且费用可控。</Text>
-                    </div>
-                  </Radio>
-                  <Radio value="guided">
-                    <Text strong>允许多轮分析</Text>
-                    <div>
-                      <Text type="secondary">发现信息不足时可再次检索，适合复杂问题。</Text>
-                    </div>
-                  </Radio>
-                </Space>
-              </Radio.Group>
-              {agentExecutionMode === 'guided' ? (
-                <div className="mt-4 rounded-lg bg-amber-50 p-3">
-                  <Space wrap>
-                    <Text>最多分析轮数</Text>
-                    <InputNumber aria-label="最多分析轮数" min={2} max={10} defaultValue={6} />
-                    <Text type="secondary">仍保留上限，避免重复检索和费用失控。</Text>
-                  </Space>
-                </div>
-              ) : null}
-            </Card>
-          </Col>
-
-          <Col xs={24}>
-            <Card size="small" title="3. 选择回答规则" className="bg-white">
-              <Row gutter={[16, 12]} align="middle">
-                <Col xs={24} lg={10}>
-                  <Select
-                    className="w-full"
-                    aria-label="Pi Agent 回答规则"
-                    defaultValue="standard-v1"
-                    options={[
-                      { label: '标准检索诊断（推荐）', value: 'standard-v1' },
-                      { label: '严格证据模式', value: 'strict-evidence-v1' },
-                    ]}
-                  />
-                </Col>
-                <Col xs={24} lg={14}>
-                  <Space wrap>
-                    <Text type="secondary">
-                      回答规则决定 Agent 怎么检索、什么时候拒答、如何引用证据。
-                    </Text>
-                    <Button
-                      type="link"
-                      className="!px-0"
-                      onClick={() => setRuleHelpOpen((value) => !value)}
-                    >
-                      {ruleHelpOpen ? '收起说明' : '这是什么？'}
-                    </Button>
-                  </Space>
-                </Col>
-              </Row>
-              {ruleHelpOpen ? (
-                <Alert
-                  className="mt-3"
-                  type="success"
-                  showIcon
-                  message="回答规则就是给 Agent 的工作说明书"
-                  description="例如：必须先检索再回答、只能引用本轮真实切片、证据不足要明确说不知道。系统会记录规则版本，方便比较效果和出现问题时回退；普通用户不需要自己编写提示词。"
-                />
-              ) : null}
-            </Card>
-          </Col>
-        </Row>
-      </Card>
-
+      {/* 已配置模型列表 + 供应商密钥管理 */}
       <Row gutter={[20, 20]}>
         <Col xs={24} xl={17}>
           <Card
-            className="border-slate-200 shadow-sm"
+            className="workspace-glass workspace-glass--standard rounded-2xl"
             title="已配置模型"
-            extra={<Text type="secondary">按场景设置默认与备用模型</Text>}
+            extra={<Text type="secondary">支持单模型一键测试连通</Text>}
           >
             <div className="space-y-3">
               {(previewMode
-                ? configuredModels
+                ? previewConfiguredModels
                 : models.map((item) => ({
                     type: item.type,
                     id: item.id,
                     name: item.display_name,
                     model: item.model_id,
                     provider: item.provider?.name ?? '供应商',
-                    status: item.test_status === 'passed' ? '已测试' : '未测试',
+                    status: item.test_status === 'passed' ? '连通正常' : '未测试',
                     usages: bindings
                       .filter(
                         (binding) =>
                           binding.primary_model_id === item.id ||
                           binding.fallback_model_id === item.id
                       )
-                      .map((binding) => binding.scene),
+                      .map((binding) => SCENE_DISPLAY_LABELS[binding.scene] ?? binding.scene),
                   }))
               ).map((item) => (
                 <div
-                  key={`${item.type}-${item.model}`}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 px-4 py-4"
+                  key={`${item.type}-${item.id}-${item.model}`}
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-300/45 px-4 py-3.5"
                 >
                   <Space size={14}>
-                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-blue-600">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600">
                       <CloudServerOutlined />
                     </div>
                     <div>
-                      <Space wrap>
+                      <Space wrap size={6}>
                         <Text strong>{item.name}</Text>
                         <Tag
                           color={
@@ -734,66 +719,72 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
                           }
                         >
                           {item.type === 'llm'
-                            ? 'LLM'
+                            ? '对话模型'
                             : item.type === 'embedding'
-                              ? 'Embedding'
-                              : 'Rerank'}
+                              ? '资料理解模型'
+                              : '精准排序模型'}
                         </Tag>
-                        <Tag color={item.status === '默认' ? 'success' : 'default'}>
+                        <Tag
+                          color={
+                            item.status === '连通正常' || item.status === '已测试'
+                              ? 'success'
+                              : 'default'
+                          }
+                        >
                           {item.status}
                         </Tag>
                       </Space>
                       <div>
-                        <Text type="secondary">
+                        <Text type="secondary" className="text-xs">
                           {item.provider} · {item.model}
                         </Text>
                       </div>
-                      <div className="mt-1">
-                        <Text type="secondary">使用位置：</Text>
-                        {item.usages.map((usage) => (
-                          <Tag
-                            key={usage}
-                            bordered={false}
-                            color={item.type === 'llm' ? 'blue' : 'default'}
-                          >
-                            {usage}
-                          </Tag>
-                        ))}
-                      </div>
+                      {item.usages.length > 0 ? (
+                        <div className="mt-1">
+                          <Text type="secondary" className="text-xs">
+                            当前用于：
+                          </Text>
+                          {item.usages.map((usage) => (
+                            <Tag key={usage} bordered={false} color="blue" className="text-xs">
+                              {usage}
+                            </Tag>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   </Space>
                   <Space>
                     <Button
                       size="small"
-                      loading={
-                        !previewMode && testingModelID === ('id' in item ? item.id : undefined)
-                      }
+                      loading={!previewMode && testingModelID === item.id}
                       onClick={() => {
-                        if (previewMode || !('id' in item)) {
-                          message.success('原型演示：连接测试通过');
+                        if (previewMode) {
+                          message.success('预览模式：连通测试通过');
                           return;
                         }
                         void handleSavedModelTest(item.id);
                       }}
                     >
-                      测试
+                      测试连通
                     </Button>
-                    {!previewMode && 'id' in item ? (
+                    {!previewMode ? (
                       <>
                         <Button
                           size="small"
-                          onClick={() =>
-                            openEditModal(models.find((model) => model.id === item.id)!)
-                          }
+                          onClick={() => {
+                            const found = models.find((model) => model.id === item.id);
+                            if (found) openEditModal(found);
+                          }}
                         >
                           编辑
                         </Button>
                         <Button
                           danger
                           size="small"
-                          onClick={() =>
-                            handleDeleteModel(models.find((model) => model.id === item.id)!)
-                          }
+                          onClick={() => {
+                            const found = models.find((model) => model.id === item.id);
+                            if (found) handleDeleteModel(found);
+                          }}
                         >
                           删除
                         </Button>
@@ -807,8 +798,11 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
         </Col>
 
         <Col xs={24} xl={7}>
-          <Space direction="vertical" size={20} className="w-full">
-            <Card className="border-slate-200 shadow-sm" title="供应商连接">
+          <Space direction="vertical" size={16} className="w-full">
+            <Card
+              className="workspace-glass workspace-glass--standard rounded-2xl"
+              title="供应商密钥管理"
+            >
               <Space direction="vertical" size={14} className="w-full">
                 {(previewMode
                   ? [
@@ -824,49 +818,193 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
                 ).map((provider) => (
                   <div key={provider.id} className="flex items-center justify-between">
                     <Space>
-                      <CheckCircleFilled className="text-green-500" />
+                      <CheckCircleFilled className="text-emerald-500" />
                       <div>
                         <Text strong>{provider.name}</Text>
                         <div>
-                          <Text type="secondary">{provider.count} · Key 已配置</Text>
+                          <Text type="secondary" className="text-xs">
+                            {provider.count} · Key 已加密保存
+                          </Text>
                         </div>
                       </div>
                     </Space>
-                    <Button size="small" type="text">
-                      管理
-                    </Button>
                   </div>
                 ))}
-                <Button block icon={<PlusOutlined />}>
+                <Button
+                  block
+                  icon={<PlusOutlined />}
+                  onClick={() => {
+                    providerForm.resetFields();
+                    setProviderModalOpen(true);
+                  }}
+                >
                   添加供应商连接
                 </Button>
-              </Space>
-            </Card>
-
-            <Card className="border-slate-200 shadow-sm" title="配置原则">
-              <Space direction="vertical" size={12}>
-                <Space align="start">
-                  <SafetyCertificateOutlined className="mt-1 text-green-600" />
-                  <Text>凭据按用户隔离，读取时不返回明文。</Text>
-                </Space>
-                <Space align="start">
-                  <DatabaseOutlined className="mt-1 text-purple-600" />
-                  <Text>Embedding 维度变更需要新建向量索引，不能直接热切换。</Text>
-                </Space>
-                <Space align="start">
-                  <ThunderboltOutlined className="mt-1 text-amber-500" />
-                  <Text>LLM 与 Rerank 可独立设置默认和备用模型。</Text>
-                </Space>
               </Space>
             </Card>
           </Space>
         </Col>
       </Row>
 
+      {/* 进阶：智能检索诊断设置 */}
+      <Card
+        className="workspace-glass workspace-glass--standard rounded-2xl"
+        title={
+          <Space>
+            <SafetyCertificateOutlined className="text-blue-600" />
+            <span>智能检索诊断设置</span>
+          </Space>
+        }
+        extra={
+          <Button type="primary" onClick={() => void saveAgentSettings()}>
+            保存诊断设置
+          </Button>
+        }
+      >
+        <Row gutter={[16, 16]}>
+          <Col xs={24} lg={12}>
+            <div className="space-y-3 rounded-xl border border-slate-300/45 p-4">
+              <Text strong>1. 选择诊断对话模型</Text>
+              <Row gutter={12}>
+                <Col xs={24} md={12}>
+                  <Text type="secondary" className="mb-1 block text-xs">
+                    主模型
+                  </Text>
+                  <Select
+                    className="w-full"
+                    aria-label="Pi Agent 主模型"
+                    value={primaryAgentModelID}
+                    onChange={setPrimaryAgentModelID}
+                    options={agentLlmOptions}
+                    placeholder="选择主模型"
+                  />
+                </Col>
+                <Col xs={24} md={12}>
+                  <Text type="secondary" className="mb-1 block text-xs">
+                    备用模型
+                  </Text>
+                  <Select
+                    className="w-full"
+                    aria-label="Pi Agent 备用模型"
+                    value={fallbackAgentModelID}
+                    onChange={setFallbackAgentModelID}
+                    allowClear
+                    placeholder="不自动切换"
+                    options={agentLlmOptions.filter((item) => item.value !== primaryAgentModelID)}
+                  />
+                </Col>
+              </Row>
+            </div>
+          </Col>
+
+          <Col xs={24} lg={12}>
+            <div className="space-y-2 rounded-xl border border-slate-300/45 p-4">
+              <Text strong>2. 分析步数与回答规则</Text>
+              <Radio.Group
+                aria-label="Pi Agent 执行方式"
+                value={agentExecutionMode}
+                onChange={(event) => setAgentExecutionMode(event.target.value)}
+              >
+                <Space direction="vertical" size={4}>
+                  <Radio value="fixed">固定两步（推荐，稳定省费用）</Radio>
+                  <Radio value="guided">允许多轮分析（适合复杂排障）</Radio>
+                </Space>
+              </Radio.Group>
+              {agentExecutionMode === 'guided' ? (
+                <div className="mt-2 flex items-center gap-2">
+                  <Text className="text-xs">最多分析轮数</Text>
+                  <InputNumber
+                    aria-label="最多分析轮数"
+                    size="small"
+                    min={2}
+                    max={10}
+                    defaultValue={6}
+                  />
+                </div>
+              ) : null}
+              <div className="pt-1">
+                <Button
+                  type="link"
+                  size="small"
+                  className="!px-0"
+                  onClick={() => setRuleHelpOpen((prev) => !prev)}
+                >
+                  {ruleHelpOpen ? '收起说明' : '什么是回答规则？'}
+                </Button>
+                {ruleHelpOpen ? (
+                  <Alert
+                    className="mt-2"
+                    type="success"
+                    showIcon
+                    message="回答规则就是给诊断助手的工作说明书"
+                    description="例如必须先查资料再给结论、只能引用本轮命中的原文片段、证据不足必须坦诚告知。"
+                  />
+                ) : null}
+              </div>
+            </div>
+          </Col>
+        </Row>
+      </Card>
+    </Space>
+  );
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-5 pb-6" data-testid="user-model-settings-page">
+      <header className="workspace-glass workspace-glass--light flex flex-wrap items-center justify-between gap-4 rounded-2xl px-5 py-4">
+        <div>
+          <Title level={3} className="!mb-1">
+            模型与偏好设置
+          </Title>
+          <Paragraph type="secondary" className="!mb-0 text-sm">
+            管理你的 AI 模型、个性化主题写真图库与账号安全。
+          </Paragraph>
+        </div>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => openModelModal('llm')}>
+          添加模型
+        </Button>
+      </header>
+
+      <Tabs
+        size="large"
+        items={[
+          {
+            key: 'models',
+            label: (
+              <Space size={6}>
+                <CloudServerOutlined />
+                <span>我的模型</span>
+              </Space>
+            ),
+            children: modelsTabContent,
+          },
+          {
+            key: 'appearance',
+            label: (
+              <Space size={6}>
+                <BgColorsOutlined />
+                <span>外观与背景图库</span>
+              </Space>
+            ),
+            children: <AppearanceSettingsPanel />,
+          },
+          {
+            key: 'account',
+            label: (
+              <Space size={6}>
+                <UserOutlined />
+                <span>账号与安全</span>
+              </Space>
+            ),
+            children: <AccountSecurityPanel />,
+          },
+        ]}
+      />
+
+      {/* 添加/编辑模型弹窗 */}
       <Modal
-        title={`${editingModel ? '编辑' : '添加'} ${selectedDefinition.title} 模型`}
+        title={`${editingModel ? '编辑' : '添加'}${selectedDefinition.shortTag}`}
         open={modalOpen}
-        width={720}
+        width={680}
         okText="保存模型"
         cancelText="取消"
         onOk={() => void handleSave()}
@@ -874,23 +1012,23 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
         footer={(_, { CancelBtn, OkBtn }) => (
           <Space>
             <Button loading={testing} onClick={() => void handleTest()}>
-              测试接口与模型
+              测试连通
             </Button>
             <CancelBtn />
             <OkBtn />
           </Space>
         )}
       >
-        <Alert className="mb-5" type="info" showIcon message={selectedDefinition.description} />
+        <Alert className="mb-4" type="info" showIcon message={selectedDefinition.description} />
         <Form<ModelFormValues> form={form} layout="vertical" requiredMark="optional">
           <Row gutter={16}>
             <Col xs={24} md={12}>
               <Form.Item
-                label="配置名称"
+                label="显示名称"
                 name="name"
-                rules={[{ required: true, message: '请输入配置名称' }]}
+                rules={[{ required: true, message: '请输入显示名称' }]}
               >
-                <Input placeholder="例如：知识库默认向量模型" />
+                <Input placeholder="例如：我的主力对话模型" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
@@ -905,9 +1043,9 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
           </Row>
           {!editingModel ? (
             <Form.Item
-              label="API 地址"
+              label="接口地址（Base URL）"
               name="baseUrl"
-              rules={[{ required: true, type: 'url', message: '请输入有效 API 地址' }]}
+              rules={[{ required: true, type: 'url', message: '请输入有效接口地址' }]}
             >
               <Input prefix={<ApiOutlined />} placeholder="https://api.example.com/v1" />
             </Form.Item>
@@ -917,7 +1055,6 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
               label="API Key"
               name="apiKey"
               rules={[{ required: true, message: '请输入 API Key' }]}
-              extra="正式实现中可选择复用已保存的供应商凭据，无需重复输入。"
             >
               <Input.Password
                 prefix={<LockOutlined />}
@@ -928,23 +1065,23 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
             </Form.Item>
           ) : null}
           <Form.Item
-            label="模型标识"
+            label="模型标识（Model ID）"
             name="modelId"
             rules={[{ required: true, message: '请输入模型标识' }]}
           >
-            <Input placeholder="例如：text-embedding-3-large" />
+            <Input placeholder="例如：deepseek-chat / text-embedding-3-large" />
           </Form.Item>
 
-          <Divider orientation="left">{selectedDefinition.title} 专属参数</Divider>
+          <Divider orientation="left">模型参数</Divider>
           {selectedType === 'llm' ? (
             <Row gutter={24}>
               <Col xs={24} md={14}>
-                <Form.Item label={`Temperature · ${temperature}`} name="temperature">
-                  <Slider min={0} max={2} step={0.1} marks={{ 0: '稳定', 1: '均衡', 2: '创意' }} />
+                <Form.Item label={`创意度（Temperature）· ${temperature}`} name="temperature">
+                  <Slider min={0} max={2} step={0.1} marks={{ 0: '严谨', 1: '均衡', 2: '发散' }} />
                 </Form.Item>
               </Col>
               <Col xs={24} md={10}>
-                <Form.Item label="最大输出 Token" name="maxTokens">
+                <Form.Item label="单次最大字数上限" name="maxTokens">
                   <InputNumber className="w-full" min={256} max={32768} step={256} />
                 </Form.Item>
               </Col>
@@ -954,19 +1091,61 @@ export function UserModelSettingsPage({ previewMode = true }: { previewMode?: bo
               label="向量维度"
               name="dimensions"
               rules={[{ required: true, message: '请输入向量维度' }]}
-              extra="维度必须与目标 Milvus Collection Schema 一致。"
+              extra="维度需与向量库索引保持一致。"
             >
               <InputNumber className="w-full" min={1} max={65536} />
             </Form.Item>
           ) : (
             <Form.Item
-              label="默认返回数量 Top N"
+              label="默认保留条数（Top N）"
               name="topN"
               rules={[{ required: true, message: '请输入 Top N' }]}
             >
               <InputNumber className="w-full" min={1} max={100} />
             </Form.Item>
           )}
+        </Form>
+      </Modal>
+
+      {/* 添加供应商连接弹窗 */}
+      <Modal
+        title="添加供应商连接"
+        open={providerModalOpen}
+        okText="保存连接"
+        cancelText="取消"
+        confirmLoading={savingProvider}
+        onOk={() => void handleSaveProvider()}
+        onCancel={() => setProviderModalOpen(false)}
+      >
+        <Form<ProviderFormValues> form={providerForm} layout="vertical">
+          <Form.Item
+            label="连接名称"
+            name="name"
+            rules={[{ required: true, message: '请输入连接名称' }]}
+          >
+            <Input placeholder="例如：我的 DeepSeek 账号" />
+          </Form.Item>
+          <Form.Item
+            label="供应商类型"
+            name="provider"
+            rules={[{ required: true, message: '请选择供应商' }]}
+          >
+            <Select options={providerOptions} />
+          </Form.Item>
+          <Form.Item
+            label="接口地址"
+            name="baseUrl"
+            rules={[{ required: true, type: 'url', message: '请输入有效地址' }]}
+          >
+            <Input placeholder="https://api.deepseek.com" />
+          </Form.Item>
+          <Form.Item
+            label="API Key"
+            name="apiKey"
+            rules={[{ required: true, message: '请输入 API Key' }]}
+          >
+            <Input.Password autoComplete="new-password" placeholder="sk-••••••••••••••••" />
+          </Form.Item>
         </Form>
       </Modal>
     </div>

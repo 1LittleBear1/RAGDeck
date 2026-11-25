@@ -1,7 +1,16 @@
 export type AnswerStatus = 'grounded' | 'insufficient_evidence';
 
 export type ChatStatus =
-  'idle' | 'submitting' | 'streaming' | 'grounded' | 'insufficient_evidence' | 'failed' | 'stopped';
+  | 'idle'
+  | 'submitting'
+  | 'streaming'
+  | 'grounded'
+  | 'insufficient_evidence'
+  | 'failed'
+  | 'stopped';
+
+/** 问答模式（对应后端 Domain Profile / strategy_profile）。 */
+export type StrategyProfile = 'standard' | 'strict' | 'deep';
 
 export type ChatErrorCode =
   | 'invalid_request'
@@ -21,6 +30,8 @@ export interface AnswerRequest {
   conversation_id?: string;
   query: string;
   kb_ids: number[];
+  /** 可选回答策略模式：standard=标准问答 / strict=严谨条款 / deep=深度研读。 */
+  strategy_profile?: StrategyProfile;
 }
 
 export interface Citation {
@@ -33,6 +44,16 @@ export interface Citation {
   page_number?: number;
   section_title?: string;
   source_url?: string;
+}
+
+/** Agentic 检索与思考过程步骤。 */
+export interface AnswerStep {
+  id: string;
+  title: string;
+  detail?: string;
+  status: 'running' | 'completed' | 'failed';
+  durationMs?: number;
+  toolName?: string;
 }
 
 interface AnswerEventIdentity {
@@ -52,6 +73,15 @@ export interface AnswerCitationsData extends AnswerEventIdentity {
   citations: Citation[];
 }
 
+export interface AnswerStepData extends AnswerEventIdentity {
+  step_id?: string;
+  title: string;
+  detail?: string;
+  status?: 'running' | 'completed' | 'failed';
+  duration_ms?: number;
+  tool_name?: string;
+}
+
 export interface AnswerCompletedData extends AnswerEventIdentity {
   answer_status: AnswerStatus;
 }
@@ -64,6 +94,7 @@ export interface AnswerErrorData extends AnswerEventIdentity {
 
 export type AnswerStreamEvent =
   | ({ type: 'answer.started' } & AnswerStartedData)
+  | ({ type: 'answer.step' } & AnswerStepData)
   | ({ type: 'answer.delta' } & AnswerDeltaData)
   | ({ type: 'answer.citations' } & AnswerCitationsData)
   | ({ type: 'answer.completed' } & AnswerCompletedData)
@@ -80,6 +111,20 @@ export interface ChatMessage {
   requestId?: string;
   conversationId?: string;
   citations?: Citation[];
+  steps?: AnswerStep[];
+  strategyProfile?: StrategyProfile;
+}
+
+/** 浏览器本地（及后续云端同步）持久化的对话会话记录。 */
+export interface ChatSession {
+  id: string;
+  title: string;
+  kbIds: number[];
+  strategyProfile: StrategyProfile;
+  messages: ChatMessage[];
+  citations: Citation[];
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ChatError {

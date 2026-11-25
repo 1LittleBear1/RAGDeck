@@ -1,10 +1,12 @@
 'use client';
 
 import {
+  ApiOutlined,
   ArrowRightOutlined,
   ClockCircleOutlined,
   DeleteOutlined,
   FileTextOutlined,
+  ShareAltOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import { Button, Card, Space, Tag, Typography } from 'antd';
@@ -24,9 +26,11 @@ export interface KnowledgeBaseCardProps {
   canDelete?: boolean;
   onPrimaryAction?: (knowledgeBaseId: number) => void;
   onOpen?: (knowledgeBaseId: number) => void;
+  onShare?: (knowledgeBaseId: number) => void;
   onDelete?: (knowledgeBaseId: number) => void;
 }
 
+/** 单个资料库卡片，整合状态指示、文档数、快捷提问、分享、接入外部 AI 与删除入口。 */
 export function KnowledgeBaseCard({
   item,
   chatAvailable,
@@ -34,44 +38,69 @@ export function KnowledgeBaseCard({
   canDelete = true,
   onPrimaryAction,
   onOpen,
+  onShare,
   onDelete,
 }: KnowledgeBaseCardProps) {
   const { knowledgeBase, documentCount, activeJobCount, failedJobCount } = item;
   const presentation = getKnowledgeBaseAvailabilityPresentation(item, chatAvailable);
 
+  const actions = [
+    <Button
+      aria-label="查看详情"
+      href={`/knowledge-bases/${knowledgeBase.id}`}
+      icon={<ArrowRightOutlined />}
+      key="open"
+      onClick={() => onOpen?.(knowledgeBase.id)}
+      type="link"
+    >
+      查看详情
+    </Button>,
+    ...(onShare
+      ? [
+          <Button
+            aria-label="分享"
+            icon={<ShareAltOutlined />}
+            key="share"
+            onClick={() => onShare(knowledgeBase.id)}
+            type="link"
+          >
+            分享
+          </Button>,
+        ]
+      : []),
+    <Button
+      aria-label="接入 AI"
+      href={`/integrations?kb_id=${knowledgeBase.id}`}
+      icon={<ApiOutlined />}
+      key="connect"
+      type="link"
+    >
+      接入 AI
+    </Button>,
+    <Button
+      aria-label="删除"
+      danger
+      disabled={!canDelete}
+      icon={<DeleteOutlined />}
+      key="delete"
+      loading={deleting}
+      onClick={() => onDelete?.(knowledgeBase.id)}
+      title={canDelete ? undefined : '当前角色无权删除资料库'}
+      type="link"
+    >
+      删除
+    </Button>,
+  ];
+
   return (
     <Card
-      className="h-full"
+      className="workspace-glass workspace-glass--standard h-full rounded-2xl"
       aria-label={`知识库：${knowledgeBase.name}`}
-      actions={[
-        <Button
-          aria-label="查看详情"
-          href={`/knowledge-bases/${knowledgeBase.id}`}
-          icon={<ArrowRightOutlined />}
-          key="open"
-          onClick={() => onOpen?.(knowledgeBase.id)}
-          type="link"
-        >
-          查看详情
-        </Button>,
-        <Button
-          aria-label="删除"
-          danger
-          disabled={!canDelete}
-          icon={<DeleteOutlined />}
-          key="delete"
-          loading={deleting}
-          onClick={() => onDelete?.(knowledgeBase.id)}
-          title={canDelete ? undefined : '当前角色无权删除知识库'}
-          type="link"
-        >
-          删除
-        </Button>,
-      ]}
+      actions={actions}
     >
-      <div className="flex h-full flex-col gap-4">
+      <div className="flex h-full flex-col gap-3.5">
         <div className="flex items-start justify-between gap-3">
-          <Title className="mb-0 min-w-0 break-words" level={4}>
+          <Title className="!mb-0 min-w-0 break-words" level={4}>
             {knowledgeBase.name}
           </Title>
           <Tag className="mr-0 shrink-0" color={presentation.color}>
@@ -79,11 +108,11 @@ export function KnowledgeBaseCard({
           </Tag>
         </div>
 
-        <Paragraph className="mb-0 line-clamp-3 min-h-11 text-slate-600">
-          {knowledgeBase.description || '暂未填写说明，可进入详情补充资料范围和使用场景。'}
+        <Paragraph className="!mb-0 line-clamp-2 min-h-10 text-sm opacity-75">
+          {knowledgeBase.description || '还没有填写简介，进入详情即可上传文档或粘贴网页链接。'}
         </Paragraph>
 
-        <Space className="min-h-6" size={[8, 8]} wrap>
+        <Space className="min-h-6" size={[6, 6]} wrap>
           {documentCount !== undefined ? (
             <Tag icon={<FileTextOutlined />}>{documentCount} 份文档</Tag>
           ) : null}
@@ -99,9 +128,9 @@ export function KnowledgeBaseCard({
           ) : null}
         </Space>
 
-        <div className="mt-auto space-y-3">
+        <div className="mt-auto space-y-2.5 pt-1">
           <div>
-            <Text className="block text-sm text-slate-600">{presentation.description}</Text>
+            <Text className="block text-xs opacity-75">{presentation.description}</Text>
             <Text className="block text-xs" type="secondary">
               更新时间：{formatKnowledgeBaseUpdatedAt(knowledgeBase.updated_at)}
             </Text>

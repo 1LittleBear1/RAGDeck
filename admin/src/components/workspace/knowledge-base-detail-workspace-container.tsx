@@ -14,12 +14,19 @@ import {
   useUploadDocumentMutation,
   type UploadDocumentResult,
 } from '@/services/knowledge-bases';
+import {
+  importDocumentByUrl,
+  isContractPendingError,
+} from '@/services/knowledge-bases/extended-contracts';
 import { classifyActionableError } from '@/services/workspace/workspace.helpers';
 import type { KBDocument, KBIngestJob } from '@/types/kb';
 import type { ActionableError, PageStatus } from '@/types/workspace';
+import { DocumentInspectorDrawer } from './document-inspector-drawer';
+import { KnowledgeBaseShareModal } from './kb-share-modal';
 import { KnowledgeBaseDetailWorkspacePage } from './knowledge-base-detail-workspace-page';
 import { UploadDocumentWizard } from './upload-document-wizard';
 
+/** 资料库详情容器：管理文档/任务查询、文件上传、网页 URL 导入、文档透视抽屉与只读分享弹窗。 */
 export function KnowledgeBaseDetailWorkspaceContainer({ kbId }: { kbId: number }) {
   const router = useRouter();
   const {
@@ -39,6 +46,10 @@ export function KnowledgeBaseDetailWorkspaceContainer({ kbId }: { kbId: number }
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadResult, setUploadResult] = useState<UploadDocumentResult>();
   const [uploadError, setUploadError] = useState<unknown>();
+  const [importingUrl, setImportingUrl] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [inspectingDoc, setInspectingDoc] = useState<KBDocument | null>(null);
+
   const knowledgeBase = bases.find((base) => base.id === kbId);
   const documents = useMemo<KBDocument[]>(
     () => documentsQuery.data?.items ?? [],
@@ -123,13 +134,36 @@ export function KnowledgeBaseDetailWorkspaceContainer({ kbId }: { kbId: number }
     }
   };
 
+  const handleImportUrl = async (payload: { url: string; title?: string }): Promise<boolean> => {
+    setImportingUrl(true);
+    try {
+      await importDocumentByUrl({ kbId, ...payload });
+      message.success('网页链接已提交抓取与整理');
+      retry();
+      return true;
+    } catch (error) {
+      if (isContractPendingError(error)) {
+        message.info(
+          '后端网页链接导入接口尚未开启（POST /api/admin/kb/:kb_id/docs/import-url），待后端补齐后即可自动抓取入库。'
+        );
+      } else {
+        showMutationError(error);
+      }
+      return false;
+    } finally {
+      setImportingUrl(false);
+    }
+  };
+
   return (
     <>
       <KnowledgeBaseDetailWorkspacePage
         documents={documents}
         error={actionableError}
+        importingUrl={importingUrl}
         jobs={jobs}
         knowledgeBase={knowledgeBase}
+        quickUploading={uploadDocumentMutation.isPending}
         onCancelJob={(job) => {
           Modal.confirm({
             title: '取消入库任务',
@@ -169,6 +203,10 @@ export function KnowledgeBaseDetailWorkspaceContainer({ kbId }: { kbId: number }
             },
           });
         }}
+        onImportUrl={handleImportUrl}
+        onInspectDocument={(document) => setInspectingDoc(document)}
+        onOpenShare={() => setShareOpen(true)}
+        onQuickUploadFile={(file) => void submitUpload(file)}
         onRetry={retry}
         onRetryJob={(job) => {
           Modal.confirm({
@@ -207,6 +245,19 @@ export function KnowledgeBaseDetailWorkspaceContainer({ kbId }: { kbId: number }
         }}
         onRetry={(file) => void submitUpload(file)}
         onSubmit={(file) => void submitUpload(file)}
+      />
+
+      <DocumentInspectorDrawer
+        document={inspectingDoc}
+        open={Boolean(inspectingDoc)}
+        onClose={() => setInspectingDoc(null)}
+      />
+
+      <KnowledgeBaseShareModal
+        kbId={knowledgeBase.id}
+        kbName={knowledgeBase.name}
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
       />
     </>
   );

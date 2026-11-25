@@ -11,16 +11,13 @@ export default function RootPage() {
 
   useEffect(() => {
     if (status === 'authenticated') {
-      router.replace('/dashboard');
+      router.replace('/chat');
     } else if (status === 'anonymous') {
       router.replace('/login');
     }
   }, [router, status]);
 
   return (
-    <AuthStatusScreen
-      title="正在进入管理台"
-      description="请稍候，我们正在根据当前会话为你选择正确的入口。"
-    />
+    <AuthStatusScreen title="正在进入 RAGDeck" description="请稍候，正在为你准备知识工作台。" />
   );
 }

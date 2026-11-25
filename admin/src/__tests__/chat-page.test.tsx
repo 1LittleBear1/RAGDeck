@@ -7,6 +7,7 @@ import {
   hasKnowledgeBaseSelectionChanged,
   type ChatPageAnswerStream,
 } from '@/components/knowledge/chat-page';
+import { useChatSessionStore } from '@/services/knowledge/chat-session-store';
 import type { KnowledgeBase } from '@/types/kb';
 
 vi.mock('@/services/knowledge/use-answer-stream', () => ({
@@ -45,11 +46,13 @@ function createAnswerStream(overrides: Partial<ChatPageAnswerStream> = {}): Chat
     messages: [],
     currentRequestID: null,
     citations: [],
+    steps: [],
     error: null,
     send: vi.fn(),
     stop: vi.fn(),
     retry: vi.fn(),
     reset: vi.fn(),
+    hydrateConversation: vi.fn(),
     ...overrides,
   };
 }
@@ -57,15 +60,20 @@ function createAnswerStream(overrides: Partial<ChatPageAnswerStream> = {}): Chat
 describe('ChatPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    useChatSessionStore.setState({ sessions: [], activeSessionId: null, hydrated: true });
   });
 
-  it('展示当前页面会话提示，并以 trim 后问题和知识库发送', async () => {
+  it('移除旧版顶部蓝色警告框，展示快捷引导问题，并以 trim 后问题和资料库发送', async () => {
     const user = userEvent.setup();
     const answerStream = createAnswerStream();
     render(<ChatPage answerStream={answerStream} />);
 
-    expect(screen.getByText('历史仅保留在当前页面会话')).toBeInTheDocument();
-    expect(screen.getByText(/切换知识库会自动开启新对话/)).toBeInTheDocument();
+    expect(screen.queryByText('历史仅保留在当前页面会话')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('选好资料库，直接问任何问题，回答都会标出原文出处')
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('对话历史与资料库')).toBeInTheDocument();
 
     await user.type(screen.getByLabelText('问题'), '  GMP 是什么？  ');
     await user.click(screen.getByRole('button', { name: /发送$/ }));
@@ -92,7 +100,7 @@ describe('ChatPage', () => {
     expect(answerStream.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('grounded 回答展示可点击引用和编码后的检索深链', async () => {
+  it('grounded 回答展示可折叠过程条、可点击引用和编码后的检索深链', async () => {
     const user = userEvent.setup();
     const answerStream = createAnswerStream({
       state: 'grounded',
@@ -120,12 +128,16 @@ describe('ChatPage', () => {
     });
     render(<ChatPage answerStream={answerStream} />);
 
+    expect(screen.getByText(/已查阅 1 份文档 · 1 处依据/)).toBeInTheDocument();
     const traceLink = screen.getByRole('link', { name: '查看检索过程' });
     expect(traceLink).toHaveAttribute('href', '/retrieval-lab/debug?request_id=req%2Fa%20b');
 
     await user.click(screen.getByRole('button', { name: '查看引用 1' }));
     expect(await screen.findByText('引用 [1]')).toBeInTheDocument();
     expect(screen.getByText('证据片段')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /读上一段/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /读下一段/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /查看文档目录/ })).toBeInTheDocument();
   });
 
   it('证据不足、系统失败和 grounded 回答使用不同展示', () => {
@@ -134,7 +146,7 @@ describe('ChatPage', () => {
       <ChatPage answerStream={createAnswerStream({ state: 'insufficient_evidence', retry })} />
     );
 
-    expect(screen.getByText('当前知识库证据不足')).toBeInTheDocument();
+    expect(screen.getByText('在选中的资料里没找到可靠依据')).toBeInTheDocument();
     expect(screen.queryByText('本次回答失败')).not.toBeInTheDocument();
 
     rerender(
@@ -153,18 +165,19 @@ describe('ChatPage', () => {
 
     expect(screen.getByText('本次回答失败')).toBeInTheDocument();
     expect(screen.getByText('生成服务暂时不可用')).toBeInTheDocument();
-    expect(screen.queryByText('当前知识库证据不足')).not.toBeInTheDocument();
+    expect(screen.queryByText('在选中的资料里没找到可靠依据')).not.toBeInTheDocument();
   });
 
-  it('新建对话清空展示层输入并调用状态机 reset', async () => {
+  it('新建对话清空展示层输入、调用状态机 reset 并写入本地会话栏', async () => {
     const user = userEvent.setup();
     const answerStream = createAnswerStream();
     render(<ChatPage answerStream={answerStream} />);
 
     await user.type(screen.getByLabelText('问题'), '临时问题');
-    await user.click(screen.getByRole('button', { name: /新建对话$/ }));
+    await user.click(screen.getAllByRole('button', { name: /新建对话$/ })[0]);
 
     expect(answerStream.reset).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText('问题')).toHaveValue('');
+    expect(useChatSessionStore.getState().sessions).toHaveLength(1);
   });
 });

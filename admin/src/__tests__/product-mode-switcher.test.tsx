@@ -13,17 +13,17 @@ describe('ProductModeSwitcher', () => {
     useProductModeStore.setState({ mode: DEFAULT_PRODUCT_MODE });
   });
 
-  it('首次进入默认选择知识空间', () => {
+  it('首次进入默认选择日常使用', () => {
     render(<ProductModeSwitcher />);
 
-    expect(screen.getByRole('radio', { name: '知识空间' })).toBeChecked();
-    expect(screen.getByRole('radio', { name: '高级控制台' })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: '日常使用' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '专业控制台' })).not.toBeChecked();
   });
 
   it('使用 Store 切换模式并保存非敏感偏好', () => {
     render(<ProductModeSwitcher />);
 
-    fireEvent.click(screen.getByRole('radio', { name: '高级控制台' }));
+    fireEvent.click(screen.getByRole('radio', { name: '专业控制台' }));
 
     expect(useProductModeStore.getState().mode).toBe('advanced');
     expect(window.localStorage.getItem(PRODUCT_MODE_STORAGE_KEY)).toBe('advanced');
@@ -34,16 +34,16 @@ describe('ProductModeSwitcher', () => {
 
     render(<ProductModeSwitcher />);
 
-    await waitFor(() => expect(screen.getByRole('radio', { name: '高级控制台' })).toBeChecked());
+    await waitFor(() => expect(screen.getByRole('radio', { name: '专业控制台' })).toBeChecked());
     expect(useProductModeStore.getState().mode).toBe('advanced');
   });
 
-  it('忽略无效偏好并回退知识空间', () => {
+  it('忽略无效偏好并回退日常使用', () => {
     window.localStorage.setItem(PRODUCT_MODE_STORAGE_KEY, 'invalid-mode');
 
     render(<ProductModeSwitcher />);
 
-    expect(screen.getByRole('radio', { name: '知识空间' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '日常使用' })).toBeChecked();
     expect(useProductModeStore.getState().mode).toBe('workspace');
   });
 
@@ -51,7 +51,7 @@ describe('ProductModeSwitcher', () => {
     const onModeChange = vi.fn();
     render(<ProductModeSwitcher mode="advanced" onModeChange={onModeChange} />);
 
-    fireEvent.click(screen.getByRole('radio', { name: '知识空间' }));
+    fireEvent.click(screen.getByRole('radio', { name: '日常使用' }));
 
     expect(onModeChange).toHaveBeenCalledWith('workspace');
     expect(useProductModeStore.getState().mode).toBe('workspace');

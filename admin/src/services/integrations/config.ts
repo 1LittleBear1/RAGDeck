@@ -1,5 +1,7 @@
 import type { IntegrationConfigInput, IntegrationConfigTemplates } from '@/types/integration';
 
+export type ClientConfigTab = 'cursor' | 'claude' | 'cherry' | 'http' | 'python' | 'go';
+
 function trimTrailingSlash(value: string): string {
   return value.trim().replace(/\/+$/, '');
 }
@@ -26,6 +28,7 @@ function normalizeConfigInput(input: IntegrationConfigInput): IntegrationConfigI
   };
 }
 
+/** 生成标准 MCP Streamable HTTP JSON 配置。 */
 export function generateMCPConfig(input: IntegrationConfigInput): string {
   const normalized = normalizeConfigInput(input);
   return JSON.stringify(
@@ -45,6 +48,43 @@ export function generateMCPConfig(input: IntegrationConfigInput): string {
   );
 }
 
+/** 生成 Cursor（.cursor/mcp.json）专用配置。 */
+export function generateCursorConfig(input: IntegrationConfigInput): string {
+  const normalized = normalizeConfigInput(input);
+  return JSON.stringify(
+    {
+      mcpServers: {
+        ragdeck: {
+          url: normalized.mcpURL,
+          headers: {
+            Authorization: `Bearer ${normalized.apiKey}`,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+}
+
+/** 生成 Cherry Studio MCP 服务器配置片段。 */
+export function generateCherryStudioConfig(input: IntegrationConfigInput): string {
+  const normalized = normalizeConfigInput(input);
+  return JSON.stringify(
+    {
+      name: 'RAGDeck',
+      type: 'streamableHttp',
+      baseUrl: normalized.mcpURL,
+      headers: {
+        Authorization: `Bearer ${normalized.apiKey}`,
+      },
+    },
+    null,
+    2
+  );
+}
+
+/** 生成 HTTP curl 调用示例。 */
 export function generateHTTPCurlConfig(input: IntegrationConfigInput): string {
   const normalized = normalizeConfigInput(input);
   const endpoint = `${normalized.httpBaseURL}/v1/retrieve`;
@@ -58,6 +98,7 @@ export function generateHTTPCurlConfig(input: IntegrationConfigInput): string {
   ].join('\n');
 }
 
+/** 生成 Go 调用示例。 */
 export function generateGoConfig(input: IntegrationConfigInput): string {
   const normalized = normalizeConfigInput(input);
   const endpoint = `${normalized.httpBaseURL}/v1/retrieve`;
@@ -104,6 +145,7 @@ func main() {
 }`;
 }
 
+/** 生成 Python 调用示例。 */
 export function generatePythonConfig(input: IntegrationConfigInput): string {
   const normalized = normalizeConfigInput(input);
   const endpoint = `${normalized.httpBaseURL}/v1/retrieve`;
@@ -123,6 +165,28 @@ response.raise_for_status()
 print(response.json())`;
 }
 
+/** 按客户端类型生成可直接粘贴的配置代码。 */
+export function generateClientIntegrationConfig(
+  tab: ClientConfigTab,
+  input: IntegrationConfigInput
+): string {
+  switch (tab) {
+    case 'cursor':
+      return generateCursorConfig(input);
+    case 'claude':
+      return generateMCPConfig(input);
+    case 'cherry':
+      return generateCherryStudioConfig(input);
+    case 'http':
+      return generateHTTPCurlConfig(input);
+    case 'python':
+      return generatePythonConfig(input);
+    case 'go':
+      return generateGoConfig(input);
+  }
+}
+
+/** 生成全套接入模板（兼容旧版 API）。 */
 export function generateIntegrationConfigs(
   input: IntegrationConfigInput
 ): IntegrationConfigTemplates {

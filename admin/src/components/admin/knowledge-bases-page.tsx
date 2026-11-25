@@ -64,7 +64,7 @@ export function KnowledgeBasesPage() {
             知识库管理
           </Title>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            统一管理知识资产，组织文档、生成向量，并为检索问答提供稳定可维护的知识来源。
+            集中管理你的资料库与文档索引，为对话问答与外部接入提供稳定来源。
           </Paragraph>
         </div>
         <Space>
@@ -143,7 +143,9 @@ export function KnowledgeBasesPage() {
                         icon={<DeleteOutlined />}
                         loading={deletingBaseId === base.id}
                         disabled={isPermissionDenied || !allowDelete}
-                        title={isPermissionDenied || !allowDelete ? '当前角色无权删除知识库' : undefined}
+                        title={
+                          isPermissionDenied || !allowDelete ? '当前角色无权删除知识库' : undefined
+                        }
                         onClick={() => {
                           Modal.confirm({
                             title: '删除知识库',

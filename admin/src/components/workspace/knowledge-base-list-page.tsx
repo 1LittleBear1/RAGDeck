@@ -30,9 +30,11 @@ export interface KnowledgeBaseListPageProps {
   onCreate?: () => void;
   onPrimaryAction?: (knowledgeBaseId: number) => void;
   onOpen?: (knowledgeBaseId: number) => void;
+  onShare?: (knowledgeBaseId: number) => void;
   onDelete?: (knowledgeBaseId: number) => void;
 }
 
+/** 「我的资料库」列表页，支持名称搜索、状态筛选、直达提问、分享与接入外部 AI。 */
 export function KnowledgeBaseListPage({
   status,
   items,
@@ -45,6 +47,7 @@ export function KnowledgeBaseListPage({
   onCreate,
   onPrimaryAction,
   onOpen,
+  onShare,
   onDelete,
 }: KnowledgeBaseListPageProps) {
   const [search, setSearch] = useState('');
@@ -61,10 +64,10 @@ export function KnowledgeBaseListPage({
       disabled={!canCreate}
       icon={<PlusOutlined />}
       onClick={onCreate}
-      title={canCreate ? undefined : '当前角色无权创建知识库'}
+      title={canCreate ? undefined : '当前角色无权创建资料库'}
       type="primary"
     >
-      创建知识库
+      新建资料库
     </Button>
   );
 
@@ -72,7 +75,7 @@ export function KnowledgeBaseListPage({
     items.length === 0 ? (
       <PageState
         action={createButton}
-        description="创建知识库后，即可上传资料并跟踪真实处理状态。"
+        description="新建资料库后，拖入文档或粘贴网页链接即可开始问答。"
         status="empty"
         title="还没有知识库"
       />
@@ -88,9 +91,9 @@ export function KnowledgeBaseListPage({
             清除筛选
           </Button>
         }
-        description="请调整名称关键词或状态筛选条件。"
+        description="换个关键词或状态条件试试。"
         status="empty"
-        title="没有匹配的知识库"
+        title="没有匹配的资料库"
       />
     ) : (
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -104,20 +107,21 @@ export function KnowledgeBaseListPage({
             onDelete={onDelete}
             onOpen={onOpen}
             onPrimaryAction={onPrimaryAction}
+            onShare={onShare}
           />
         ))}
       </div>
     );
 
   return (
-    <main className="mx-auto w-full max-w-7xl space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
+    <main className="mx-auto w-full max-w-7xl space-y-5">
+      <header className="workspace-glass workspace-glass--light flex flex-wrap items-center justify-between gap-4 rounded-2xl px-5 py-4">
         <div>
-          <Title className="mb-1" level={2}>
-            知识库
+          <Title className="!mb-1" level={3}>
+            我的资料库
           </Title>
-          <Paragraph className="mb-0 text-slate-500">
-            查看资料是否可用，处理入库任务，并从当前状态继续下一步。
+          <Paragraph type="secondary" className="!mb-0 text-sm">
+            集中整理你的文档和网页资料，随时用来对话问答、分享给朋友或接入外部 AI。
           </Paragraph>
         </div>
         {createButton}
@@ -131,7 +135,7 @@ export function KnowledgeBaseListPage({
               aria-label="按名称搜索知识库"
               className="sm:max-w-sm"
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索知识库名称"
+              placeholder="搜索资料库名称"
               prefix={<SearchOutlined />}
               value={search}
             />
@@ -147,10 +151,10 @@ export function KnowledgeBaseListPage({
               value={availability}
             />
           </div>
-          <Paragraph className="mb-0 text-sm text-slate-500">
+          <Paragraph type="secondary" className="!mb-0 text-xs">
             {hasFilters
-              ? `共找到 ${visibleItems.length} 个知识库`
-              : `共 ${items.length} 个知识库，按最近更新时间排序`}
+              ? `共找到 ${visibleItems.length} 个资料库`
+              : `共 ${items.length} 个资料库，按最近更新时间排序`}
           </Paragraph>
         </Space>
       ) : null}
