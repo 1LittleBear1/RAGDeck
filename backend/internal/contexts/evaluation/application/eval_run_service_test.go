@@ -136,3 +136,27 @@ func (r *profileValidationCaseRepo) ExistsByDatasetIDAndCaseKey(context.Context,
 func (r *profileValidationCaseRepo) UpdateValidation(context.Context, uint64, uint64, string, []string) error {
 	return nil
 }
+
+type progressFailureRepo struct {
+	profileValidationRunRepo
+	failure string
+}
+
+func (r *progressFailureRepo) GetByRunID(context.Context, string) (*domain.EvalRun, error) {
+	return &domain.EvalRun{RunID: "r"}, nil
+}
+func (r *progressFailureRepo) UpdateProgress(context.Context, string, domain.EvalRunProgress) error {
+	return errors.New("进度保存失败")
+}
+func (r *progressFailureRepo) MarkFailed(_ context.Context, _ string, reason string, _ time.Time) error {
+	r.failure = reason
+	return nil
+}
+func TestEvalRunStopsOnProgressFailure(t *testing.T) {
+	r := &progressFailureRepo{}
+	svc := NewEvalRunService(r, nil, nil, nil, nil)
+	svc.ExecuteRun(context.Background(), "r")
+	if !strings.Contains(r.failure, "进度保存失败") {
+		t.Fatal(r.failure)
+	}
+}

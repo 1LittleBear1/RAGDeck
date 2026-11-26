@@ -1,5 +1,4 @@
-# RAG Platform standalone config
-# This file is used by cmd/rag-server in Docker and local runs.
+# RAG 服务在容器和本地运行时使用的基础配置。
 
 host: "0.0.0.0"
 port: 8899
@@ -22,8 +21,8 @@ redis:
   min_idle_conns: 5
 
 security:
-  # Keep these for token parsing / future admin auth integration.
-  jwt_secret: "your-rag-jwt-secret-key"
+  # 签名密钥通过环境变量 JWT_SECRET 注入。
+  jwt_secret: ""
   jwt_expiration: "24h"
 
 # 知识问答只在服务端读取该配置，浏览器不会接触第三方 LLM Key。
@@ -48,13 +47,13 @@ rag:
       endpoint: ""
       timeout_ms: 30000
   auth:
-    dev_admin_bypass_enabled: true  # �?dev 环境可用
-    jwt_secret: "your-jwt-secret-key-here"
+    dev_admin_bypass_enabled: false  # 仅允许在本机回环监听时显式开启
+    jwt_secret: ""
     access_token_ttl: "2h"
     refresh_token_ttl: "168h"
-    bootstrap_enabled: true
+    bootstrap_enabled: false
     bootstrap_admin_email: "admin@example.com"
-    bootstrap_admin_password: "Admin@123456"
+    bootstrap_admin_password: ""
     bootstrap_admin_name: "Admin"
     bootstrap_tenant_name: "Default"
   feature_flags:
@@ -83,7 +82,7 @@ rag:
     enable_audit_center: false
     enable_vector_ops: false
     enable_governance_alerts: false
-    enable_semantic_cache: true
+    enable_semantic_cache: false
     enable_cleaning: false
     cleaner_shadow_mode: false
   semantic_cache:
@@ -156,7 +155,7 @@ Embedding:
   Region: "${EMBEDDING_REGION}"
   Timeout: 30s
   RetryTimes: 3
-  Dimensions: 1024  # BGE 模型实际输出 1024 维，�?OpenAI 模型不传 dimensions 参数
+  Dimensions: 1024  # BGE 输出维度，OpenAI 模型按需设置
   BatchSize: 10
   User: ""
   EnableCache: true

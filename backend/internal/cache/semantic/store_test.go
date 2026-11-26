@@ -3,7 +3,7 @@ package semantic
 import (
 	"context"
 	"encoding/json"
-	"sort"
+	"github.com/alicebob/miniredis/v2"
 	"strings"
 	"testing"
 	"time"
@@ -11,255 +11,16 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-type fakeRedis struct {
-	values    map[string]string
-	expiresAt map[string]time.Time
-	zsets     map[string][]redis.Z
-	sets      map[string]map[string]struct{}
-}
-
-func newFakeRedis() *fakeRedis {
-	return &fakeRedis{
-		values:    make(map[string]string),
-		expiresAt: make(map[string]time.Time),
-		zsets:     make(map[string][]redis.Z),
-		sets:      make(map[string]map[string]struct{}),
-	}
-}
-
-func (f *fakeRedis) Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
-	cmd := redis.NewStatusCmd(ctx)
-	str, ok := value.(string)
-	if !ok {
-		bytes, bytesOK := value.([]byte)
-		if bytesOK {
-			str = string(bytes)
+func testRedis(t *testing.T) (*redis.Client, *miniredis.Miniredis) {
+	t.Helper()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
 		}
-	}
-	f.values[key] = str
-	if expiration > 0 {
-		f.expiresAt[key] = time.Now().UTC().Add(expiration)
-	}
-	cmd.SetVal("OK")
-	return cmd
-}
-
-func (f *fakeRedis) Get(ctx context.Context, key string) *redis.StringCmd {
-	cmd := redis.NewStringCmd(ctx)
-	value, ok := f.values[key]
-	if !ok {
-		cmd.SetErr(redis.Nil)
-		return cmd
-	}
-	cmd.SetVal(value)
-	return cmd
-}
-
-func (f *fakeRedis) Del(ctx context.Context, keys ...string) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	var deleted int64
-	for _, key := range keys {
-		if _, ok := f.values[key]; ok {
-			delete(f.values, key)
-			delete(f.expiresAt, key)
-			deleted++
-		}
-		if _, ok := f.zsets[key]; ok {
-			delete(f.zsets, key)
-			delete(f.expiresAt, key)
-			deleted++
-		}
-		if _, ok := f.sets[key]; ok {
-			delete(f.sets, key)
-			delete(f.expiresAt, key)
-			deleted++
-		}
-	}
-	cmd.SetVal(deleted)
-	return cmd
-}
-
-func (f *fakeRedis) ZAdd(ctx context.Context, key string, members ...redis.Z) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	items := append([]redis.Z(nil), f.zsets[key]...)
-	for _, member := range members {
-		replaced := false
-		for i := range items {
-			if items[i].Member == member.Member {
-				items[i] = member
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			items = append(items, member)
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Score < items[j].Score
 	})
-	f.zsets[key] = items
-	cmd.SetVal(int64(len(members)))
-	return cmd
-}
-
-func (f *fakeRedis) ZRemRangeByRank(ctx context.Context, key string, start, stop int64) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	items := append([]redis.Z(nil), f.zsets[key]...)
-	if len(items) == 0 {
-		cmd.SetVal(0)
-		return cmd
-	}
-	if start < 0 {
-		start = 0
-	}
-	if stop >= int64(len(items)) {
-		stop = int64(len(items) - 1)
-	}
-	if start > stop {
-		cmd.SetVal(0)
-		return cmd
-	}
-	removed := stop - start + 1
-	filtered := make([]redis.Z, 0, len(items)-int(removed))
-	filtered = append(filtered, items[:start]...)
-	filtered = append(filtered, items[stop+1:]...)
-	f.zsets[key] = filtered
-	cmd.SetVal(removed)
-	return cmd
-}
-
-func (f *fakeRedis) ZRevRange(ctx context.Context, key string, start, stop int64) *redis.StringSliceCmd {
-	cmd := redis.NewStringSliceCmd(ctx)
-	items := append([]redis.Z(nil), f.zsets[key]...)
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Score > items[j].Score
-	})
-	if len(items) == 0 {
-		cmd.SetVal([]string{})
-		return cmd
-	}
-	if stop < 0 || stop >= int64(len(items)) {
-		stop = int64(len(items) - 1)
-	}
-	if start < 0 {
-		start = 0
-	}
-	if start > stop {
-		cmd.SetVal([]string{})
-		return cmd
-	}
-	values := make([]string, 0, stop-start+1)
-	for _, item := range items[start : stop+1] {
-		values = append(values, item.Member.(string))
-	}
-	cmd.SetVal(values)
-	return cmd
-}
-
-func (f *fakeRedis) ZCard(ctx context.Context, key string) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	cmd.SetVal(int64(len(f.zsets[key])))
-	return cmd
-}
-
-func (f *fakeRedis) Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd {
-	cmd := redis.NewBoolCmd(ctx)
-	if expiration > 0 {
-		f.expiresAt[key] = time.Now().UTC().Add(expiration)
-	}
-	cmd.SetVal(true)
-	return cmd
-}
-
-func (f *fakeRedis) TTL(ctx context.Context, key string) *redis.DurationCmd {
-	cmd := redis.NewDurationCmd(ctx, time.Second)
-	exp, ok := f.expiresAt[key]
-	if !ok {
-		cmd.SetVal(-1)
-		return cmd
-	}
-	cmd.SetVal(time.Until(exp))
-	return cmd
-}
-
-func (f *fakeRedis) Incr(ctx context.Context, key string) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	cmd.SetVal(1)
-	return cmd
-}
-
-func (f *fakeRedis) SAdd(ctx context.Context, key string, members ...interface{}) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	if _, ok := f.sets[key]; !ok {
-		f.sets[key] = make(map[string]struct{})
-	}
-	var added int64
-	for _, member := range members {
-		token := strings.TrimSpace(memberToString(member))
-		if token == "" {
-			continue
-		}
-		if _, exists := f.sets[key][token]; exists {
-			continue
-		}
-		f.sets[key][token] = struct{}{}
-		added++
-	}
-	cmd.SetVal(added)
-	return cmd
-}
-
-func (f *fakeRedis) SMembers(ctx context.Context, key string) *redis.StringSliceCmd {
-	cmd := redis.NewStringSliceCmd(ctx)
-	set, ok := f.sets[key]
-	if !ok || len(set) == 0 {
-		cmd.SetVal([]string{})
-		return cmd
-	}
-	values := make([]string, 0, len(set))
-	for value := range set {
-		values = append(values, value)
-	}
-	sort.Strings(values)
-	cmd.SetVal(values)
-	return cmd
-}
-
-func (f *fakeRedis) SRem(ctx context.Context, key string, members ...interface{}) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	set, ok := f.sets[key]
-	if !ok || len(set) == 0 {
-		cmd.SetVal(0)
-		return cmd
-	}
-	var removed int64
-	for _, member := range members {
-		token := strings.TrimSpace(memberToString(member))
-		if token == "" {
-			continue
-		}
-		if _, exists := set[token]; exists {
-			delete(set, token)
-			removed++
-		}
-	}
-	if len(set) == 0 {
-		delete(f.sets, key)
-	}
-	cmd.SetVal(removed)
-	return cmd
-}
-
-func memberToString(value interface{}) string {
-	switch v := value.(type) {
-	case string:
-		return v
-	case []byte:
-		return string(v)
-	default:
-		return ""
-	}
+	return client, server
 }
 
 func TestScopeKeyNormalizesScope(t *testing.T) {
@@ -272,9 +33,12 @@ func TestScopeKeyNormalizesScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScopeKey failed: %v", err)
 	}
-	expected := "rag:semantic_cache:scope:t12:k2-4-9:sphase4-semantic-v1:qretrieve"
-	if key != expected {
-		t.Fatalf("ScopeKey = %q, want %q", key, expected)
+	expected, err := ScopeKey(Scope{TenantID: 12, KBIDs: []uint64{2, 4, 9}, StrategyVersion: "phase4-semantic-v1", QueryType: "retrieve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != expected || !strings.HasPrefix(key, KeyPrefix+":scope:t12:k2-4-9:f") {
+		t.Fatalf("不稳定的范围键 %q, %q", key, expected)
 	}
 }
 
@@ -334,7 +98,7 @@ func TestEncodeDecodeEntry(t *testing.T) {
 }
 
 func TestStorePutGetCandidatesTouchAndDeleteScope(t *testing.T) {
-	fake := newFakeRedis()
+	fake, _ := testRedis(t)
 	store := NewStore(fake)
 	now := time.Date(2026, 6, 5, 10, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return now }
@@ -400,7 +164,7 @@ func TestStorePutGetCandidatesTouchAndDeleteScope(t *testing.T) {
 }
 
 func TestStorePutEvictsOldestEntriesWhenScopeIsFull(t *testing.T) {
-	fake := newFakeRedis()
+	fake, _ := testRedis(t)
 	store := NewStore(fake)
 	scope := Scope{
 		TenantID:        9,
@@ -443,7 +207,7 @@ func TestStorePutEvictsOldestEntriesWhenScopeIsFull(t *testing.T) {
 }
 
 func TestStoreDeleteByKnowledgeBaseInvalidatesAllRelatedScopes(t *testing.T) {
-	fake := newFakeRedis()
+	fake, _ := testRedis(t)
 	store := NewStore(fake)
 	store.now = func() time.Time {
 		return time.Date(2026, 6, 8, 10, 0, 0, 0, time.UTC)
@@ -509,5 +273,119 @@ func TestStoreDeleteByKnowledgeBaseInvalidatesAllRelatedScopes(t *testing.T) {
 	}
 	if lookupB.CandidateCount != 0 {
 		t.Fatalf("scopeB should be empty after KB invalidation, got %d", lookupB.CandidateCount)
+	}
+}
+
+func TestFingerprintDimensionsAndVersionFence(t *testing.T) {
+	client, _ := testRedis(t)
+	store := NewStore(client)
+	previous := DefaultStore()
+	SetDefaultStore(store)
+	t.Cleanup(func() { SetDefaultStore(previous) })
+	ctx := context.Background()
+	base := Scope{TenantID: 1, KBIDs: []uint64{2}, StrategyVersion: "v1", QueryType: "normal"}
+	version := func(kb uint64) string {
+		v, err := store.CollectionVersion(ctx, 1, []uint64{kb}, "集合")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	base.CollectionVersion = version(2)
+	key, err := ScopeKey(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := BuildEntryID(base, "请求", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*Scope){func(s *Scope) { s.CollectionVersion = "v2" }, func(s *Scope) { s.StrategyProfile = "candidate" }, func(s *Scope) { s.MetadataFilterDigest = "filter" }, func(s *Scope) { s.PermissionDigest = "perm" }} {
+		next := base
+		mutate(&next)
+		other, err := ScopeKey(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherID, err := BuildEntryID(next, "请求", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if other == key || otherID == id {
+			t.Fatal("指纹变更未隔离键")
+		}
+	}
+	unrelated := version(3)
+	if err := InvalidateKnowledgeBase(ctx, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if version(2) == base.CollectionVersion || version(3) != unrelated {
+		t.Fatal("知识库失效范围错误")
+	}
+	if err := InvalidateIndex(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if version(3) == unrelated {
+		t.Fatal("索引切换未更新版本")
+	}
+}
+func TestTouchRenewsIndexesAndCleansMissingCandidates(t *testing.T) {
+	client, server := testRedis(t)
+	store := NewStore(client)
+	ctx := context.Background()
+	scope := Scope{TenantID: 1, KBIDs: []uint64{2, 3}, StrategyVersion: "v1", QueryType: "general", PermissionDigest: "scope"}
+	entry := &Entry{TenantID: 1, KBIDs: scope.KBIDs, StrategyVersion: "v1", QueryType: "general", Query: "测试", QueryEmbedding: []float32{1}, ResponsePayload: json.RawMessage("{}"), TopK: 1}
+	if err := store.Put(ctx, scope, entry, time.Minute, 10); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(50 * time.Second)
+	if err := store.Touch(ctx, entry, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(25 * time.Second)
+	scopeKey, err := ScopeKey(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kb := range scope.KBIDs {
+		idx, err := KnowledgeBaseScopeIndexKey(1, kb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !server.Exists(idx) {
+			t.Fatalf("反向索引已过期 %s", idx)
+		}
+	}
+	result, err := store.GetCandidates(ctx, scope, 2)
+	if err != nil || result.CandidateCount != 1 {
+		t.Fatalf("续期后候选 %v, %v", result, err)
+	}
+	entryKey, err := EntryKey(entry.EntryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Del(entryKey)
+	result, err = store.GetCandidates(ctx, scope, 2)
+	if err != nil || result.CandidateCount != 0 || server.Exists(scopeKey) {
+		t.Fatalf("僵尸候选 %v, %v", result, err)
+	}
+	if err := store.Touch(ctx, entry, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if server.Exists(entryKey) {
+		t.Fatal("续期复活了失效条目")
+	}
+}
+
+func TestInvalidateKnowledgeBaseRejectsZeroKBWithoutIncrement(t *testing.T) {
+	client, server := testRedis(t)
+	SetDefaultStore(NewStore(client))
+	t.Cleanup(func() { SetDefaultStore(nil) })
+
+	if err := InvalidateKnowledgeBase(context.Background(), 1, 0); err == nil {
+		t.Fatal("kb_id 为 0 时应返回错误")
+	}
+	if server.Exists(kbVersionKey(1, 0)) {
+		t.Fatal("kb_id 为 0 时不应写入版本号键")
 	}
 }

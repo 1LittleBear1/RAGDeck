@@ -56,7 +56,8 @@ func init() {
 	rand.Seed(time.Now().UnixNano())
 }
 
-func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
+// HandleKnowledgeIngest 仅在向量写入成功或重投已完成任务时发送缓存失效通知。
+func HandleKnowledgeIngest(ctx context.Context, message *Message, invalidate func(context.Context, uint64, uint64) error) error {
 	if IsKnowledgeIngestPaused() {
 		log.Printf("[KB Ingest] Skipping knowledge ingest because it's paused")
 		return nil
@@ -71,10 +72,33 @@ func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
 		return nil
 	}
 
-	if !shouldHandleKnowledgeJob(payload.JobID) {
+	job, err := model.KBIngestJobDao.GetByID(payload.JobID)
+	if err != nil {
+		return fmt.Errorf("读取入库任务: %w", err)
+	}
+	if job.KbID != payload.KBID || job.DocumentID != payload.DocumentID {
+		return fmt.Errorf("入库消息与任务记录不一致")
+	}
+	notify := func() error {
+		if invalidate == nil {
+			return nil
+		}
+		tenant := job.TenantID
+		if tenant == 0 {
+			kb, err := model.KBKnowledgeBaseDao.GetByID(job.KbID)
+			if err != nil {
+				return fmt.Errorf("读取知识库归属: %w", err)
+			}
+			tenant = kb.TenantID
+		}
+		return invalidate(ctx, tenant, job.KbID)
+	}
+	switch job.Status {
+	case model.KBIngestJobStatusCompleted:
+		return notify()
+	case model.KBIngestJobStatusDead, model.KBIngestJobStatusCanceled:
 		return nil
 	}
-
 	claimed, claimErr := model.KBIngestJobDao.ClaimForProcessing(payload.JobID)
 	if claimErr != nil {
 		log.Printf("[KB Ingest] failed to claim job for processing: job_id=%d err=%v", payload.JobID, claimErr)
@@ -117,7 +141,7 @@ func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
 
 	logKnowledgeIngest(payload, string(model.KBIngestJobStatusCompleted), "", totalChunks, ingestStats, time.Since(start))
 	metrics.ObserveIngest(time.Since(start), string(model.KBIngestJobStatusCompleted), "none")
-	return nil
+	return notify()
 }
 
 func StartRetryCompensator(ctx context.Context) {
@@ -146,22 +170,6 @@ func parseKnowledgeIngestPayload(raw map[string]interface{}) (KnowledgeIngestPay
 	}
 	payload.UserID = payload.OperatorAdminID
 	return payload, nil
-}
-
-func shouldHandleKnowledgeJob(jobID uint64) bool {
-	job, err := model.KBIngestJobDao.GetByID(jobID)
-	if err != nil {
-		log.Printf("[KB Ingest] failed to load job, skip message: job_id=%d err=%v", jobID, err)
-		return false
-	}
-
-	switch job.Status {
-	case model.KBIngestJobStatusCompleted, model.KBIngestJobStatusDead, model.KBIngestJobStatusCanceled:
-		log.Printf("[KB Ingest] job already terminal, skip: job_id=%d status=%s", jobID, job.Status)
-		return false
-	default:
-		return true
-	}
 }
 
 func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload) (int, knowledgeIngestStats, error) {

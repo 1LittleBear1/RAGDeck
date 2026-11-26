@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -42,7 +44,19 @@ import (
 const (
 	ragServerReadTimeout  = 3 * time.Second
 	ragServerWriteTimeout = 120 * time.Second
+	devBypassDefaultTenantID uint64 = 1
+	devBypassDefaultUserID   uint   = 1
 )
+
+// buildDevAdminBypassIdentity 构造本地回环开发旁路的默认管理员身份，确保租户 ID 非零。
+func buildDevAdminBypassIdentity() *auth.Identity {
+	return &auth.Identity{
+		AuthType: auth.AuthTypeDevAdminBypass,
+		TenantID: devBypassDefaultTenantID,
+		UserID:   devBypassDefaultUserID,
+		Role:     "admin",
+	}
+}
 
 func main() {
 	log.Println("[RAG-Server] Starting RAG Platform server...")
@@ -50,7 +64,7 @@ func main() {
 	envPath := findEnvFile()
 	if envPath != "" {
 		if err := godotenv.Load(envPath); err != nil {
-			log.Printf("[RAG-Server] Warning: Could not load .env file at %s: %v", envPath, err)
+			log.Printf("[RAG-Server] 无法解析环境配置文件 %s", envPath)
 		} else {
 			log.Printf("[RAG-Server] Loaded .env file: %s", envPath)
 		}
@@ -59,7 +73,7 @@ func main() {
 	configPath := findConfigFile()
 	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
-		log.Fatalf("[RAG-Server] Failed to load config: %v", err)
+		log.Fatalf("[RAG-Server] 无法加载配置文件 %s，请检查格式及环境变量", configPath)
 	}
 	if err := cfg.ValidateRAGPrerequisites(); err != nil {
 		log.Fatalf("[RAG-Server] Invalid RAG configuration: %v", err)
@@ -212,7 +226,7 @@ func main() {
 		log.Printf("[RAG-Server] Scheduled evaluation worker started: owner=%s", owner)
 	}
 
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	h := server.Default(
 		server.WithHostPorts(addr),
 		server.WithReadTimeout(ragServerReadTimeout),
@@ -274,17 +288,14 @@ func main() {
 			return
 		}
 
-		// dev bypass
-		ctx = auth.WithIdentity(ctx, &auth.Identity{
-			AuthType: auth.AuthTypeDevAdminBypass,
-			UserID:   1,
-			Role:     "admin",
-		})
-		c.Set("user_id", uint64(1))
-		c.Set("tenant_id", uint64(0))
-		c.Set("role", "admin")
+		// dev bypass（仅在通过启动回环校验的非生产环境生效）
+		bypassIdentity := buildDevAdminBypassIdentity()
+		ctx = auth.WithIdentity(ctx, bypassIdentity)
+		c.Set("user_id", uint64(bypassIdentity.UserID))
+		c.Set("tenant_id", bypassIdentity.TenantID)
+		c.Set("role", bypassIdentity.Role)
 		c.Set("username", "admin")
-		c.Set("auth_type", "dev_admin_bypass")
+		c.Set("auth_type", string(bypassIdentity.AuthType))
 		c.Next(ctx)
 	})
 

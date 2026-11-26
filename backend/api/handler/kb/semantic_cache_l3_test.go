@@ -2,6 +2,7 @@ package kb
 
 import (
 	"context"
+	semanticcache "interview-agents/internal/cache/semantic"
 	"testing"
 
 	"interview-agents/internal/config"
@@ -112,14 +113,15 @@ func TestBackfillSemanticCacheWritesEntry(t *testing.T) {
 }
 
 func TestInvalidateSemanticCacheByKnowledgeBase(t *testing.T) {
-	store := &fakeSemanticCacheStore{}
-	if err := invalidateSemanticCacheByKnowledgeBase(context.Background(), 12, 7, store); err != nil {
-		t.Fatalf("invalidateSemanticCacheByKnowledgeBase err: %v", err)
+	f := newCacheFixture(t)
+	f.write(t)
+	if f.read(t) == nil {
+		t.Fatal("失效前应命中")
 	}
-	if store.delN != 1 {
-		t.Fatalf("delete count = %d, want 1", store.delN)
+	if err := semanticcache.InvalidateKnowledgeBase(context.Background(), f.input.TenantID, f.input.KBIDs[0]); err != nil {
+		t.Fatal(err)
 	}
-	if store.delTenant != 12 || store.delKB != 7 {
-		t.Fatalf("delete target = tenant %d kb %d, want tenant 12 kb 7", store.delTenant, store.delKB)
+	if f.read(t) != nil {
+		t.Fatal("失效后仍然命中")
 	}
 }

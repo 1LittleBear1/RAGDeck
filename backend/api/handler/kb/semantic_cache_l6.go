@@ -73,8 +73,8 @@ func GetSemanticCacheReport(ctx context.Context, c *app.RequestContext) {
 
 func buildSemanticCacheReport(now time.Time) semanticCacheReportResponse {
 	since := now.Add(-24 * time.Hour)
-	retrieveLogs, _ := listSemanticCacheRetrieveLogs(since, now, nil)
-	gate := computeSemanticCacheGate(now)
+	retrieveLogs, err := listSemanticCacheRetrieveLogs(since, now, nil)
+	gate := evaluateSemanticCacheGate(now, retrieveLogs, err)
 	releaseSummary := buildReleaseSummary(24*60, since, retrieveLogs)
 	accepted := gate.Passed && !releaseSummary.RollbackRecommended
 

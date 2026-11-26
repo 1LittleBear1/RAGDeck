@@ -97,9 +97,14 @@ func ExternalAPIKeyPermissions(permissionsStr string) []string {
 
 // APIKeyKBIDs 从 Permissions JSON 读取按首次出现顺序去重的 KB scope。
 func APIKeyKBIDs(permissionsStr string) []uint64 {
+	return APIKeyReadKBIDs(ParsePermissions(permissionsStr))
+}
+
+// APIKeyReadKBIDs 从上下文中已解析的权限声明提取知识库读取范围。
+func APIKeyReadKBIDs(permissions []string) []uint64 {
 	result := make([]uint64, 0)
 	seen := make(map[uint64]struct{})
-	for _, permission := range ParsePermissions(permissionsStr) {
+	for _, permission := range permissions {
 		if !strings.HasPrefix(permission, apiKeyKBScopePrefix) || !strings.HasSuffix(permission, ":read") {
 			continue
 		}

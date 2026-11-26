@@ -77,7 +77,11 @@ func ListAlerts(ctx context.Context, c *app.RequestContext) {
 	categoryFilter := strings.TrimSpace(string(c.Query("category")))
 	page, pageSize := getPagination(c)
 
-	alerts := deriveGovernanceAlerts()
+	alerts, err := deriveGovernanceAlerts(ctx)
+	if err != nil {
+		response.InternalServerError(ctx, c, "无法读取治理告警数据")
+		return
+	}
 	filtered := make([]governanceAlertResponse, 0, len(alerts))
 	for _, item := range alerts {
 		if statusFilter != "" && !strings.EqualFold(item.Status, statusFilter) {
@@ -136,7 +140,12 @@ func mutateAlertState(ctx context.Context, c *app.RequestContext, nextStatus str
 		return
 	}
 	var req alertMutationRequest
-	_ = c.BindAndValidate(&req)
+	if len(c.Request.Body()) > 0 {
+		if err := c.BindAndValidate(&req); err != nil {
+			response.BadRequest(ctx, c, "无效的请求参数")
+			return
+		}
+	}
 
 	now := time.Now().UTC()
 	alertStateMu.Lock()
@@ -172,14 +181,17 @@ func mutateAlertState(ctx context.Context, c *app.RequestContext, nextStatus str
 // deriveGovernanceAlerts 派生当前治理告警列表。
 // 当数据库可用时评估阶段4验收门禁，生成成本/审计/容量类告警；
 // 并从治理补偿任务队列快照生成待处理任务告警，最后合并应用内存中的状态。
-func deriveGovernanceAlerts() []governanceAlertResponse {
+func deriveGovernanceAlerts(ctx context.Context) ([]governanceAlertResponse, error) {
 	now := time.Now().UTC()
 	alerts := make([]governanceAlertResponse, 0, 8)
 
 	if safeToComputeGovernanceGate() {
 		since := now.Add(-24 * time.Hour)
 		gateSvc := governanceinfra.NewGateService()
-		gateResult, _ := gateSvc.EvaluatePhase4Acceptance(context.Background(), since, now)
+		gateResult, err := gateSvc.EvaluatePhase4Acceptance(ctx, since, now)
+		if err != nil {
+			return nil, fmt.Errorf("评估治理告警: %w", err)
+		}
 		gate := govinterfaces.ToGateResponse(gateResult)
 		if !gate.CostGuardPassed {
 			alerts = append(alerts, newDerivedAlert("cost-budget", "成本预算超阈值", "cost", "high", now, "cost_per_1k_queries", gate.CostPer1KQueries, 25, "governance_gate", "cost"))
@@ -213,7 +225,7 @@ func deriveGovernanceAlerts() []governanceAlertResponse {
 	for i := range alerts {
 		applyAlertState(&alerts[i])
 	}
-	return alerts
+	return alerts, nil
 }
 
 // safeToComputeGovernanceGate 判断当前是否可安全计算治理门禁（依赖数据库已初始化）

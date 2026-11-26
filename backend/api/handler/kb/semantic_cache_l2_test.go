@@ -13,15 +13,12 @@ import (
 )
 
 type fakeSemanticCacheStore struct {
-	lookup    *semanticcache.LookupResult
-	err       error
-	touchN    int
-	putN      int
-	delN      int
-	putScope  semanticcache.Scope
-	putEntry  *semanticcache.Entry
-	delTenant uint64
-	delKB     uint64
+	lookup   *semanticcache.LookupResult
+	err      error
+	touchN   int
+	putN     int
+	putScope semanticcache.Scope
+	putEntry *semanticcache.Entry
 }
 
 func (f *fakeSemanticCacheStore) GetCandidates(_ context.Context, _ semanticcache.Scope, _ int) (*semanticcache.LookupResult, error) {
@@ -37,13 +34,6 @@ func (f *fakeSemanticCacheStore) Put(_ context.Context, scope semanticcache.Scop
 	f.putN++
 	f.putScope = scope
 	f.putEntry = entry
-	return nil
-}
-
-func (f *fakeSemanticCacheStore) DeleteByKnowledgeBase(_ context.Context, tenantID uint64, kbID uint64) error {
-	f.delN++
-	f.delTenant = tenantID
-	f.delKB = kbID
 	return nil
 }
 

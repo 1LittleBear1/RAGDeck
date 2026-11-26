@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
+	authpkg "interview-agents/internal/auth"
 	semanticcache "interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
 	govapplication "interview-agents/internal/contexts/governance/application"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/storage"
-	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -27,16 +27,47 @@ type semanticCacheEmbedding interface {
 }
 
 // semanticCacheStore 把 handler 和底层 Redis 实现隔开。
-// 这样上层只关心“查候选 / 续期 / 写入 / 删除”四件事，
+// 这样上层只关心“查候选 / 续期 / 写入”三件事，
 // 不需要直接知道 Redis 的 key 结构细节。
 type semanticCacheStore interface {
 	GetCandidates(ctx context.Context, scope semanticcache.Scope, maxCandidates int) (*semanticcache.LookupResult, error)
 	Touch(ctx context.Context, entry *semanticcache.Entry, ttl time.Duration) error
 	Put(ctx context.Context, scope semanticcache.Scope, entry *semanticcache.Entry, ttl time.Duration, maxEntries int) error
-	DeleteByKnowledgeBase(ctx context.Context, tenantID uint64, kbID uint64) error
+}
+
+type cacheFingerprint struct {
+	CollectionVersion    string
+	StrategyProfile      string
+	MetadataFilterDigest string
+	PermissionDigest     string
+}
+
+// 只使用前置授权输出的知识库和上下文身份生成请求指纹。
+func prepareSemanticCache(ctx context.Context, id *authpkg.Identity, ids []uint64, targets []kbRetrieveTarget, req retrieveRequest) (semanticCacheStore, cacheFingerprint, error) {
+	var fp cacheFingerprint
+	store := semanticcache.DefaultStore()
+	if !config.Global.RAG.FeatureFlags.EnableSemanticCache || store == nil {
+		return nil, fp, nil
+	}
+	var err error
+	fp.CollectionVersion, err = store.CollectionVersion(ctx, id.TenantID, ids, targets)
+	if err != nil {
+		return nil, fp, err
+	}
+	fp.MetadataFilterDigest, err = semanticcache.Digest(req.MetadataFilter)
+	if err != nil {
+		return nil, fp, err
+	}
+	fp.StrategyProfile = strings.TrimSpace(req.StrategyProfile)
+	fp.PermissionDigest, err = semanticcache.Digest([]any{id.AuthType, id.TenantID, id.UserID, id.Role, id.AppID, id.APIKeyID, id.Permissions, id.KBIDs, ids})
+	if err != nil {
+		return nil, fp, err
+	}
+	return store, fp, nil
 }
 
 type semanticCacheLookupInput struct {
+	cacheFingerprint
 	RequestID          string
 	TenantID           uint64
 	UserID             uint
@@ -97,10 +128,14 @@ func trySemanticCacheHit(
 	// scope 就是缓存隔离边界。
 	// 只有 tenant、kb、strategy、query_type 都一致的请求，才允许互相复用结果。
 	scope := semanticcache.Scope{
-		TenantID:        input.TenantID,
-		KBIDs:           append([]uint64(nil), input.KBIDs...),
-		StrategyVersion: strings.TrimSpace(input.StrategyVersion),
-		QueryType:       strings.TrimSpace(input.QueryType),
+		CollectionVersion:    input.CollectionVersion,
+		StrategyProfile:      input.StrategyProfile,
+		MetadataFilterDigest: input.MetadataFilterDigest,
+		PermissionDigest:     input.PermissionDigest,
+		TenantID:             input.TenantID,
+		KBIDs:                append([]uint64(nil), input.KBIDs...),
+		StrategyVersion:      strings.TrimSpace(input.StrategyVersion),
+		QueryType:            strings.TrimSpace(input.QueryType),
 	}
 	if err := scope.Validate(); err != nil {
 		trace.Reason = "invalid_scope"
@@ -310,16 +345,6 @@ func inferRetrieverVersionFromItems(items []retrieveItem) string {
 		}
 	}
 	return ""
-}
-
-func resolveSemanticCacheStore() semanticCacheStore {
-	// 启动时 repository.InitRedis 会把全局 Redis client 初始化好。
-	// 这里再把通用 client 包装成 semantic cache 专用 store。
-	client := repository.GetRedis()
-	if client == nil {
-		return nil
-	}
-	return semanticcache.NewStore(client)
 }
 
 func resolveSemanticCacheEmbedder(manager *milvus.MilvusManager) semanticCacheEmbedding {

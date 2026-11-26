@@ -5,7 +5,9 @@ import (
 	"log"
 	"time"
 
+	"interview-agents/internal/cache/semantic"
 	"interview-agents/internal/config"
+	"interview-agents/internal/model"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -31,6 +33,8 @@ func InitRedis(redisCfg config.RedisConfig) error {
 		return err
 	}
 
+	semantic.SetDefaultStore(semantic.NewStore(RedisClient))
+	model.SetKnowledgeBaseInvalidator(semantic.InvalidateKnowledgeBase)
 	log.Println("Redis连接成功")
 	return nil
 }

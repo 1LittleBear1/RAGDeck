@@ -3,8 +3,8 @@ package rag
 import (
 	"context"
 	"errors"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"log"
-	"os"
 	"strings"
 	"time"
 
@@ -15,7 +15,6 @@ import (
 	"interview-agents/internal/service"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"gorm.io/gorm"
 )
 
 // RAGRetrieveRequest is the v1 public API request contract.
@@ -67,15 +66,11 @@ type RAGRequestCost struct {
 }
 
 const (
-	systemTenantID uint64 = 1
-	systemUserID   uint   = 1
 	// internalAgentAPIKeyID 为内置 Agent 检索日志提供稳定的内部作用域，不对应数据库 API Key。
 	internalAgentAPIKeyID uint64 = ^uint64(0)
 )
 
 var (
-	kbTenantRepo             *repository.KBTenantRepository
-	kbPermService            *service.KBPermissionService
 	consumeDailyAPICallQuota = service.ConsumeDailyAPICallQuota
 	internalAgentJWTManager  *auth.JWTManager
 )
@@ -110,7 +105,7 @@ func IssueInternalAgentToken(ctx context.Context, c *app.RequestContext) {
 		response.BadRequest(ctx, c, "kb_ids is required")
 		return
 	}
-	if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, RAGRetrieveRequest{KBIDs: scope}, true) {
+	if _, ok := authorizeRequested(ctx, c, scope); !ok {
 		return
 	}
 	token, err := internalAgentJWTManager.GenerateInternalAgentToken(uint64(identity.UserID), identity.TenantID, identity.Role, scope, 5*time.Minute)
@@ -121,15 +116,6 @@ func IssueInternalAgentToken(ctx context.Context, c *app.RequestContext) {
 	response.Success(ctx, c, map[string]interface{}{
 		"token": token, "token_type": "Bearer", "expires_in": 300, "kb_ids": scope,
 	})
-}
-
-func containsUint64(values []uint64, expected uint64) bool {
-	for _, value := range values {
-		if value == expected {
-			return true
-		}
-	}
-	return false
 }
 
 func internalAgentIdentity(token string) (*auth.Identity, bool) {
@@ -159,22 +145,6 @@ func getAPIKeyRepo() *repository.RAGAPIKeyRepository {
 	return repository.NewRAGAPIKeyRepository(db)
 }
 
-func initRetrieveDependencies() bool {
-	db := repository.GetDB()
-	if db == nil {
-		return false
-	}
-	if kbTenantRepo == nil {
-		kbTenantRepo = repository.NewKBTenantRepository(db)
-	}
-	if kbPermService == nil {
-		kbPermService = service.NewKBPermissionService(
-			repository.NewRAGTenantKBPermissionRepository(db),
-		)
-	}
-	return true
-}
-
 func setIdentityContext(ctx context.Context, c *app.RequestContext, identity *auth.Identity) context.Context {
 	ctx = auth.WithIdentity(ctx, identity)
 	c.Set("auth_type", string(identity.AuthType))
@@ -192,9 +162,7 @@ func resolveRequestedKBIDs(req RAGRetrieveRequest) []uint64 {
 	seen := make(map[uint64]struct{}, len(req.KBIDs)+1)
 
 	for _, kbID := range req.KBIDs {
-		if kbID == 0 {
-			continue
-		}
+
 		if _, ok := seen[kbID]; ok {
 			continue
 		}
@@ -211,90 +179,8 @@ func resolveRequestedKBIDs(req RAGRetrieveRequest) []uint64 {
 	return ids
 }
 
-func authorizeRetrieveKBIDs(ctx context.Context, c *app.RequestContext, tenantID uint64, req RAGRetrieveRequest, requireTenantPermission bool) bool {
-	if tenantID == 0 {
-		response.Error(ctx, c, 401, "Authentication required")
-		return false
-	}
-	if !initRetrieveDependencies() {
-		response.Error(ctx, c, 500, "Database is not initialized")
-		return false
-	}
-
-	requestedKBIDs := resolveRequestedKBIDs(req)
-	if len(requestedKBIDs) == 0 {
-		response.BadRequest(ctx, c, "kb_id or kb_ids is required")
-		return false
-	}
-
-	for _, kbID := range requestedKBIDs {
-		if _, err := kbTenantRepo.GetByIDForTenant(tenantID, kbID); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				response.Error(ctx, c, 404, "Knowledge base not found")
-				return false
-			}
-			response.Error(ctx, c, 500, "Failed to validate knowledge base access")
-			return false
-		}
-
-		if requireTenantPermission {
-			allowed, err := kbPermService.CheckPermission(tenantID, kbID, "read")
-			if err != nil {
-				response.Error(ctx, c, 500, "Failed to validate knowledge base permission")
-				return false
-			}
-			if !allowed {
-				response.Error(ctx, c, 403, "Permission denied")
-				return false
-			}
-		}
-	}
-
-	return true
-}
-
-// legacyAppIDEnvKey 是控制 legacy app_id 白名单的环境变量名（SEC-03）。
-// 未配置或为空时，legacy 认证路径被完全禁用，任何 app_id 均被拒绝，避免硬编码白名单导致的安全降级。
-const legacyAppIDEnvKey = "RAG_LEGACY_APP_IDS"
-
-// getLegacyAppIDs 从环境变量 RAG_LEGACY_APP_IDS 解析 legacy app_id 白名单（SEC-03）。
-// 逗号分隔，自动 trim 空格并忽略空段。未配置或为空时返回 nil，表示 legacy 路径禁用。
-func getLegacyAppIDs() []string {
-	raw := os.Getenv(legacyAppIDEnvKey)
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	ids := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		ids = append(ids, p)
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	return ids
-}
-
-// isLegacyAppID 判断 app_id 是否在 legacy 白名单中（SEC-03）。
-// 白名单未配置时返回 false（legacy 路径被禁用，不允许静默降级放行）。
-func isLegacyAppID(appID string) bool {
-	if appID == "" {
-		return false
-	}
-	for _, id := range getLegacyAppIDs() {
-		if id == appID {
-			return true
-		}
-	}
-	return false
-}
-
 // Retrieve is the v1 public API handler for RAG retrieval.
-// Auth priority: API Key (header) > JWT (header) > Legacy app_id (body).
+// 已认证身份来自上下文，独立调用方可提交签名凭证或 API Key。
 func Retrieve(ctx context.Context, c *app.RequestContext) {
 	var req RAGRetrieveRequest
 	if err := c.BindAndValidate(&req); err != nil {
@@ -308,8 +194,8 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	identity := auth.GetIdentity(ctx)
-	if identity.AuthType == "" {
+	identity, authenticated := auth.GetIdentityOk(ctx)
+	if !authenticated {
 		authHeader := string(c.GetHeader("Authorization"))
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			token := strings.TrimPrefix(authHeader, "Bearer ")
@@ -359,86 +245,31 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 
+	if identity == nil {
+		response.Unauthorized(ctx, c, "Authentication required")
+		return
+	}
 	switch identity.AuthType {
-	case auth.AuthTypeAPIKey:
-		req.AppID = identity.AppID
-		ctx = setIdentityContext(ctx, c, identity)
-		requestedKBIDs := resolveRequestedKBIDs(req)
-		if !auth.HasAPIKeyPermission(identity.Permissions, "retrieve") {
-			writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "API key does not allow retrieve")
-			return
-		}
-		for _, kbID := range requestedKBIDs {
-			if !auth.HasAPIKeyKBReadScope(identity.Permissions, kbID) {
-				writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "API key does not allow this knowledge base")
-				return
-			}
-		}
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, false) {
-			return
-		}
-		apiKeyRepo := getAPIKeyRepo()
-		if apiKeyRepo == nil {
+	case auth.AuthTypeJWT, auth.AuthTypeAPIKey, auth.AuthTypeInternalAgent:
+	default:
+		response.Unauthorized(ctx, c, "Authentication required")
+		return
+	}
+	scope, ok := authorizeRequested(ctx, c, resolveRequestedKBIDs(req))
+	if !ok {
+		return
+	}
+	req.AppID = identity.AppID
+	if identity.AuthType == auth.AuthTypeAPIKey {
+		repo := getAPIKeyRepo()
+		if repo == nil {
 			writeRAGError(ctx, c, 503, auth.ErrCodeAPIKeyInactive, "API key service is unavailable")
 			return
 		}
-		if err := apiKeyRepo.UpdateLastUsed(identity.APIKeyID); err != nil {
-			log.Printf("[Auth] update API key last_used_at failed: id=%d err=%v", identity.APIKeyID, err)
+		if err := repo.UpdateLastUsed(identity.APIKeyID); err != nil {
+			log.Printf("[Auth] 更新 API Key 使用时间失败: %v", err)
 		}
-
-	case auth.AuthTypeJWT:
-		if req.AppID == "" {
-			req.AppID = identity.AppID
-		}
-		ctx = setIdentityContext(ctx, c, identity)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
-			return
-		}
-
-	case auth.AuthTypeInternalAgent:
-		req.AppID = identity.AppID
-		for _, kbID := range resolveRequestedKBIDs(req) {
-			if !containsUint64(identity.KBIDs, kbID) {
-				writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, "Internal Agent token does not allow this knowledge base")
-				return
-			}
-		}
-		ctx = setIdentityContext(ctx, c, identity)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
-			return
-		}
-
-	case auth.AuthTypeLegacyAppID, "":
-		if req.AppID == "" {
-			// 无 app_id 且无其他认证，统一返回 401，避免静默降级（SEC-03）
-			response.Error(ctx, c, 401, "Authentication required")
-			return
-		}
-		if !isLegacyAppID(req.AppID) {
-			// app_id 不在白名单或白名单未配置，返回 401 拒绝（SEC-03）
-			response.Error(ctx, c, 401, "Invalid app_id")
-			return
-		}
-
-		identity = &auth.Identity{
-			AuthType: auth.AuthTypeLegacyAppID,
-			TenantID: systemTenantID,
-			UserID:   systemUserID,
-			Role:     "member",
-			AppID:    req.AppID,
-			IsLegacy: true,
-		}
-		ctx = setIdentityContext(ctx, c, identity)
-		log.Printf("[Auth] Legacy app_id=%s, deprecated after Phase 2", req.AppID)
-		if !authorizeRetrieveKBIDs(ctx, c, identity.TenantID, req, true) {
-			return
-		}
-
-	default:
-		response.Error(ctx, c, 401, "Authentication required")
-		return
 	}
-
 	if err := consumeDailyAPICallQuota(identity.TenantID); err != nil {
 		writeRAGError(ctx, c, 429, auth.ErrCodeQuotaExceeded, "API call quota exceeded")
 		return
@@ -453,5 +284,24 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		req.TopK,
 	)
 
-	kb.Retrieve(ctx, c)
+	kb.RetrieveAuthorized(ctx, c, scope)
+}
+
+func authorizeRequested(ctx context.Context, c *app.RequestContext, ids []uint64) (retrievalapp.AuthorizedRetrieveScope, bool) {
+	if len(ids) == 0 {
+		response.BadRequest(ctx, c, "kb_id or kb_ids is required")
+		return retrievalapp.AuthorizedRetrieveScope{}, false
+	}
+	scope, err := retrievalapp.ProductionRetrieveAuthorizer().Authorize(ctx, ids)
+	switch {
+	case err == nil:
+		return scope, true
+	case errors.Is(err, retrievalapp.ErrRetrieveForbidden):
+		writeRAGError(ctx, c, 403, auth.ErrCodePermissionDenied, err.Error())
+	case errors.Is(err, retrievalapp.ErrRetrieveIdentity):
+		response.Unauthorized(ctx, c, err.Error())
+	default:
+		response.Error(ctx, c, 503, "知识库授权服务不可用")
+	}
+	return scope, false
 }

@@ -16,31 +16,39 @@ const (
 // Scope 决定“哪些请求可以共享同一片缓存池”。
 // 这里不是 query 本身，而是缓存的隔离边界。
 type Scope struct {
-	TenantID        uint64
-	KBIDs           []uint64
-	StrategyVersion string
-	QueryType       string
+	CollectionVersion    string
+	StrategyProfile      string
+	MetadataFilterDigest string
+	PermissionDigest     string
+	TenantID             uint64
+	KBIDs                []uint64
+	StrategyVersion      string
+	QueryType            string
 }
 
 // Entry 是 Redis 中真正存储的一条语义缓存记录。
 // 你可以把它理解成“一次历史检索结果的快照”。
 type Entry struct {
-	EntryID          string          `json:"entry_id"`
-	TenantID         uint64          `json:"tenant_id"`
-	KBScope          string          `json:"kb_scope"`
-	KBIDs            []uint64        `json:"kb_ids"`
-	StrategyVersion  string          `json:"strategy_version"`
-	RetrieverVersion string          `json:"retriever_version"`
-	QueryType        string          `json:"query_type"`
-	Query            string          `json:"query"`
-	QueryEmbedding   []float32       `json:"query_embedding"`
-	ResponsePayload  json.RawMessage `json:"response_payload"`
-	ResultPayload    string          `json:"result_payload"`
-	TopK             int             `json:"top_k"`
-	CreatedAt        time.Time       `json:"created_at"`
-	ExpiresAt        time.Time       `json:"expires_at"`
-	HitCount         int             `json:"hit_count"`
-	LastHitAt        time.Time       `json:"last_hit_at"`
+	CollectionVersion    string          `json:"collection_version"`
+	StrategyProfile      string          `json:"strategy_profile"`
+	MetadataFilterDigest string          `json:"metadata_filter_digest"`
+	PermissionDigest     string          `json:"permission_digest"`
+	EntryID              string          `json:"entry_id"`
+	TenantID             uint64          `json:"tenant_id"`
+	KBScope              string          `json:"kb_scope"`
+	KBIDs                []uint64        `json:"kb_ids"`
+	StrategyVersion      string          `json:"strategy_version"`
+	RetrieverVersion     string          `json:"retriever_version"`
+	QueryType            string          `json:"query_type"`
+	Query                string          `json:"query"`
+	QueryEmbedding       []float32       `json:"query_embedding"`
+	ResponsePayload      json.RawMessage `json:"response_payload"`
+	ResultPayload        string          `json:"result_payload"`
+	TopK                 int             `json:"top_k"`
+	CreatedAt            time.Time       `json:"created_at"`
+	ExpiresAt            time.Time       `json:"expires_at"`
+	HitCount             int             `json:"hit_count"`
+	LastHitAt            time.Time       `json:"last_hit_at"`
 }
 
 // LookupResult 语义缓存候选查询结果，包含 scope 信息和候选条目列表。
@@ -55,10 +63,14 @@ type LookupResult struct {
 func (s Scope) Normalize() Scope {
 	// 先排序再去重，是为了让 [1,2] 和 [2,1] 这种等价 scope 生成同一组 key。
 	normalized := Scope{
-		TenantID:        s.TenantID,
-		KBIDs:           append([]uint64(nil), s.KBIDs...),
-		StrategyVersion: strings.TrimSpace(s.StrategyVersion),
-		QueryType:       strings.TrimSpace(s.QueryType),
+		CollectionVersion:    s.CollectionVersion,
+		StrategyProfile:      s.StrategyProfile,
+		MetadataFilterDigest: s.MetadataFilterDigest,
+		PermissionDigest:     s.PermissionDigest,
+		TenantID:             s.TenantID,
+		KBIDs:                append([]uint64(nil), s.KBIDs...),
+		StrategyVersion:      strings.TrimSpace(s.StrategyVersion),
+		QueryType:            strings.TrimSpace(s.QueryType),
 	}
 	sort.Slice(normalized.KBIDs, func(i, j int) bool {
 		return normalized.KBIDs[i] < normalized.KBIDs[j]
@@ -128,9 +140,13 @@ func (e *Entry) Validate() error {
 // Scope 从 Entry 中提取其所属的 Scope 信息。
 func (e *Entry) Scope() Scope {
 	return Scope{
-		TenantID:        e.TenantID,
-		KBIDs:           append([]uint64(nil), e.KBIDs...),
-		StrategyVersion: e.StrategyVersion,
-		QueryType:       e.QueryType,
+		CollectionVersion:    e.CollectionVersion,
+		StrategyProfile:      e.StrategyProfile,
+		MetadataFilterDigest: e.MetadataFilterDigest,
+		PermissionDigest:     e.PermissionDigest,
+		TenantID:             e.TenantID,
+		KBIDs:                append([]uint64(nil), e.KBIDs...),
+		StrategyVersion:      e.StrategyVersion,
+		QueryType:            e.QueryType,
 	}
 }

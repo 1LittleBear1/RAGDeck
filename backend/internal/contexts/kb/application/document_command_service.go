@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"interview-agents/internal/cache/semantic"
 	"log"
 
 	"interview-agents/internal/contexts/kb/domain"
@@ -56,13 +57,13 @@ func NewDocumentCommandService(
 
 // Upload 上传文档。
 // 与 handler.UploadDocument 保持一致：
-//   1. 获取 KB 并检查 actor 访问权限。
-//   2. 确保 collection assigned。
-//   3. 检查文件去重，已存在返回 reused=true。
-//   4. 上传文件到存储。
-//   5. 事务内创建 doc 和 job。
-//   6. 发布入库消息，失败时标记 job/doc 为 failed（补偿）。
-//   7. 记录审计事件。
+//  1. 获取 KB 并检查 actor 访问权限。
+//  2. 确保 collection assigned。
+//  3. 检查文件去重，已存在返回 reused=true。
+//  4. 上传文件到存储。
+//  5. 事务内创建 doc 和 job。
+//  6. 发布入库消息，失败时标记 job/doc 为 failed（补偿）。
+//  7. 记录审计事件。
 func (s *DocumentCommandService) Upload(ctx context.Context, cmd UploadDocumentCommand) (UploadDocumentResult, error) {
 	kb, err := s.kbRepo.GetByID(ctx, cmd.KBID)
 	if err != nil {
@@ -244,5 +245,5 @@ func (s *DocumentCommandService) Delete(ctx context.Context, documentID uint64, 
 		}
 	}
 
-	return nil
+	return semantic.InvalidateKnowledgeBase(ctx, kb.TenantID, kb.ID)
 }

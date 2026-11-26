@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -766,8 +769,8 @@ func TestSemanticCacheContract(t *testing.T) {
 	if contract.TopKPolicy != "exact_topk_only" {
 		t.Fatalf("expected exact topk policy, got %q", contract.TopKPolicy)
 	}
-	if len(contract.ScopeDimensions) != 4 {
-		t.Fatalf("expected 4 scope dimensions, got %d", len(contract.ScopeDimensions))
+	if len(contract.ScopeDimensions) != 8 {
+		t.Fatalf("expected 8 scope dimensions, got %d", len(contract.ScopeDimensions))
 	}
 	if len(contract.BypassReasons) != 4 {
 		t.Fatalf("expected 4 bypass reasons, got %d", len(contract.BypassReasons))
@@ -777,9 +780,9 @@ func TestSemanticCacheContract(t *testing.T) {
 // ValidateAuthProductionSafety 是生产环境上线前的最后一道权限安全闸门，
 // 任何回归（如误开放 dev 旁路、占位 JWT secret、bootstrap 残留）都会导致生产环境被未授权访问。
 // 以下用例固化每一条规则的边界，确保该闸门不会被无声破坏。
-func TestValidateAuthProductionSafety_NonProdSkipped(t *testing.T) {
-	// 非 prod 环境即使存在危险配置也应直接放行，避免阻塞开发/预发
-	cfg := &Config{RAG: RAGConfig{Environment: "dev", Auth: AuthConfig{DevAdminBypassEnabled: true}}}
+func TestValidateAuthProductionSafety_LoopbackDev(t *testing.T) {
+	// 本机回环监听允许显式开启开发旁路。
+	cfg := &Config{Host: "127.0.0.1", RAG: RAGConfig{Environment: "dev", Auth: AuthConfig{DevAdminBypassEnabled: true, JWTSecret: strings.Repeat("test", 8)}}}
 	if err := cfg.ValidateAuthProductionSafety(); err != nil {
 		t.Fatalf("expected nil in non-prod, got %v", err)
 	}
@@ -793,7 +796,7 @@ func TestValidateAuthProductionSafety_NilConfig(t *testing.T) {
 }
 
 func TestValidateAuthProductionSafety_ProdDevBypassEnabled(t *testing.T) {
-	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{DevAdminBypassEnabled: true, JWTSecret: "strong-secret"}}}
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{DevAdminBypassEnabled: true, JWTSecret: strings.Repeat("test", 8)}}}
 	if err := cfg.ValidateAuthProductionSafety(); err == nil {
 		t.Fatal("expected error when dev admin bypass enabled in prod")
 	}
@@ -815,14 +818,14 @@ func TestValidateAuthProductionSafety_ProdPlaceholderJWTSecret(t *testing.T) {
 }
 
 func TestValidateAuthProductionSafety_ProdBootstrapEnabled(t *testing.T) {
-	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: "strong-secret", BootstrapEnabled: true}}}
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: strings.Repeat("test", 8), BootstrapEnabled: true}}}
 	if err := cfg.ValidateAuthProductionSafety(); err == nil {
 		t.Fatal("expected error when bootstrap enabled in prod")
 	}
 }
 
 func TestValidateAuthProductionSafety_ProdValid(t *testing.T) {
-	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: "strong-secret"}}}
+	cfg := &Config{RAG: RAGConfig{Environment: "prod", Auth: AuthConfig{JWTSecret: strings.Repeat("test", 8)}}}
 	if err := cfg.ValidateAuthProductionSafety(); err != nil {
 		t.Fatalf("expected nil for valid prod config, got %v", err)
 	}
@@ -959,5 +962,44 @@ func TestNormalizePhase4Aliases_NoOpWhenAllDisabled(t *testing.T) {
 		flags.EnableIndexLifecycle || flags.EnableCollectionSwitchGuard ||
 		flags.EnableGovernanceAlerts || flags.EnableExperimentPlatform {
 		t.Fatalf("no flag should be enabled when all are disabled, got %+v", flags)
+	}
+}
+
+func TestSafetyRejectsPublicBypassAndWeakBootstrap(t *testing.T) {
+	cfg := Config{Host: "0.0.0.0", RAG: RAGConfig{Auth: AuthConfig{JWTSecret: strings.Repeat("test", 8), DevAdminBypassEnabled: true}}}
+	if err := cfg.ValidateAuthProductionSafety(); err == nil {
+		t.Fatal("通配监听不应开放旁路")
+	}
+	cfg.RAG.Auth.DevAdminBypassEnabled = false
+	cfg.RAG.Auth.BootstrapEnabled = true
+	for _, p := range []string{"", "Admin@123456", "aaaaaaaaaaaa", "Password12345678"} {
+		cfg.RAG.Auth.BootstrapAdminPassword = p
+		if err := cfg.ValidateAuthProductionSafety(); err == nil {
+			t.Fatal("弱口令应被拒绝")
+		}
+	}
+	cfg.RAG.Auth.BootstrapAdminPassword = "h9#V7d_af3RzQ"
+	if err := cfg.ValidateAuthProductionSafety(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartupSnapshotOmitsSecrets(t *testing.T) {
+	cfg := baseValidRAGConfig()
+	const marker = "private-value-for-log-test"
+	cfg.RAG.Auth.JWTSecret = marker
+	cfg.Security.JWTSecret = marker
+	cfg.RAG.Auth.BootstrapAdminPassword = marker
+	cfg.Embedding.APIKey = marker
+	cfg.LLM.APIKey = marker
+	cfg.Database.DSN = marker
+	cfg.Redis.Password = marker
+	var output bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(old) })
+	cfg.LogRAGSnapshot()
+	if output.Len() == 0 || strings.Contains(output.String(), marker) {
+		t.Fatal("启动快照未生成或泄露密钥")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	answerapp "interview-agents/internal/contexts/answer/application"
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
 	"interview-agents/internal/model"
+	"interview-agents/internal/repository"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -19,8 +20,11 @@ func TestAnswerKBAuthorizerEnforcesTenantOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开 SQLite 失败: %v", err)
 	}
-	if err := db.AutoMigrate(&model.KBKnowledgeBase{}); err != nil {
+	if err := db.AutoMigrate(&model.KBKnowledgeBase{}, &model.RAGTenantKBPermission{}, &model.RAGTenant{}); err != nil {
 		t.Fatalf("迁移知识库表失败: %v", err)
+	}
+	if err := db.Create(&model.RAGTenant{ID: 3, Name: "测试租户", Slug: "test", Status: "active"}).Error; err != nil {
+		t.Fatal(err)
 	}
 	owned := &model.KBKnowledgeBase{TenantID: 3, UserID: 7, Name: "owned", Status: model.KBKnowledgeBaseStatusActive}
 	foreign := &model.KBKnowledgeBase{TenantID: 4, UserID: 8, Name: "foreign", Status: model.KBKnowledgeBaseStatusActive}
@@ -30,6 +34,12 @@ func TestAnswerKBAuthorizerEnforcesTenantOwnership(t *testing.T) {
 	if err := db.Create(foreign).Error; err != nil {
 		t.Fatalf("创建其他租户知识库失败: %v", err)
 	}
+	if err := db.Create(&model.RAGTenantKBPermission{TenantID: 3, KBID: owned.ID, Permission: "read"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	previous := repository.DB
+	repository.DB = db
+	t.Cleanup(func() { repository.DB = previous })
 	model.SetDBGetter(func() *gorm.DB { return db })
 	t.Cleanup(func() {
 		model.SetDBGetter(nil)
@@ -49,6 +59,12 @@ func TestAnswerKBAuthorizerEnforcesTenantOwnership(t *testing.T) {
 	authorizer := newKBAuthorizer(kbinfra.NewKBRepositoryAdapter(), false, 0)
 	if err := authorizer.Authorize(ctx, []uint64{owned.ID}); err != nil {
 		t.Fatalf("本人知识库应允许访问: %v", err)
+	}
+	if err := db.Where("tenant_id = ? AND kb_id = ?", 3, owned.ID).Delete(&model.RAGTenantKBPermission{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer.Authorize(ctx, []uint64{owned.ID}); answerapp.ErrorCodeOf(err) != answerapp.ErrorCodeForbidden {
+		t.Fatalf("撤销授权后仍可问答: %v", err)
 	}
 	if err := authorizer.Authorize(ctx, []uint64{foreign.ID}); answerapp.ErrorCodeOf(err) != answerapp.ErrorCodeForbidden {
 		t.Fatalf("其他租户错误码 = %q，期望 forbidden", answerapp.ErrorCodeOf(err))

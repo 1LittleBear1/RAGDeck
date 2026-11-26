@@ -116,8 +116,7 @@ func Register(h *server.Hertz, adminGroup *route.RouterGroup) {
 func registerRAGPublicRoutes(r *route.RouterGroup) {
 	v1 := r.Group("/v1")
 	{
-		// /v1/retrieve 支持多种认证：API Key > JWT > Legacy app_id
-		// 使用 OptionalAuth 中间件，不强制认证，让 handler 内部判断
+		// 全局中间件注入已验证的 JWT 身份，检索入口还支持 API Key 和短期 Agent 凭证。
 		v1.POST("/retrieve", rag.Retrieve)
 		// 只读检索诊断接口，仅支持 API Key 认证，且要求 diagnosis:read 权限
 		v1.GET("/retrieve/:request_id/diagnosis", rag.GetRetrieveDiagnosis)

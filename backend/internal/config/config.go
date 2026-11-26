@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	govdomain "interview-agents/internal/contexts/governance/domain"
 
@@ -1017,6 +1019,9 @@ func (c *Config) applyRAGDefaults() {
 }
 
 func (c *Config) applyRAGEnvOverrides() error {
+	if host := strings.TrimSpace(os.Getenv("RAG_LISTEN_HOST")); host != "" {
+		c.Host = host
+	}
 	if c == nil {
 		return fmt.Errorf("config is nil")
 	}
@@ -1378,6 +1383,7 @@ func (c *Config) applyRAGEnvOverrides() error {
 	}
 	if value, ok := os.LookupEnv("JWT_SECRET"); ok {
 		c.RAG.Auth.JWTSecret = strings.TrimSpace(value)
+		c.Security.JWTSecret = c.RAG.Auth.JWTSecret
 	}
 	if value, ok := os.LookupEnv("ACCESS_TOKEN_TTL"); ok {
 		c.RAG.Auth.AccessTokenTTL = strings.TrimSpace(value)
@@ -1499,17 +1505,28 @@ func (c *Config) ValidateAuthProductionSafety() error {
 	if c == nil {
 		return fmt.Errorf("config is nil")
 	}
-	if c.RAG.Environment != "prod" {
-		return nil
-	}
-	if c.RAG.Auth.DevAdminBypassEnabled {
-		return fmt.Errorf("[FATAL] Dev admin bypass cannot be enabled in production")
-	}
-	if c.RAG.Auth.JWTSecret == "" || c.RAG.Auth.JWTSecret == "your-jwt-secret-key-here" {
-		return fmt.Errorf("[FATAL] JWT secret must be set in production")
+	prod := normalizeRAGEnv(c.RAG.Environment) == "prod"
+	host := strings.TrimSpace(c.Host)
+	if c.RAG.Auth.DevAdminBypassEnabled && (prod || !(strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback())) {
+		return fmt.Errorf("开发旁路仅允许非生产环境的回环监听")
 	}
 	if c.RAG.Auth.BootstrapEnabled {
-		return fmt.Errorf("[FATAL] Bootstrap cannot be enabled in production")
+		if prod {
+			return fmt.Errorf("生产环境禁止 bootstrap")
+		}
+		password := strings.TrimSpace(c.RAG.Auth.BootstrapAdminPassword)
+		classes := 0
+		for _, match := range []func(rune) bool{unicode.IsUpper, unicode.IsLower, unicode.IsDigit, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }} {
+			if strings.IndexFunc(password, match) >= 0 {
+				classes++
+			}
+		}
+		if len(password) < 12 || len(password) > 72 || classes < 3 || strings.Contains(strings.ToLower(password), "password") || strings.EqualFold(password, "Admin@123456") {
+			return fmt.Errorf("bootstrap 需要 12 至 72 字节且至少含三类字符的独立强口令")
+		}
+	}
+	if len(strings.TrimSpace(c.RAG.Auth.JWTSecret)) < 32 {
+		return fmt.Errorf("JWT 签名密钥须至少 32 字节")
 	}
 	return nil
 }
@@ -1748,7 +1765,7 @@ func (c *Config) buildRAGStrategyDigest() string {
 // SemanticCacheContract 返回语义缓存的默认契约定义
 func (c *Config) SemanticCacheContract() RAGSemanticCacheContract {
 	return RAGSemanticCacheContract{
-		ScopeDimensions: []string{"tenant_id", "kb_ids", "strategy_version", "query_type"},
+		ScopeDimensions: []string{"tenant_id", "kb_ids", "strategy_version", "query_type", "collection_version", "strategy_profile", "metadata_filter_digest", "permission_digest"},
 		BypassReasons:   []string{"empty_query", "debug_request", "authorization_abnormal", "high_risk_experiment"},
 		ResultPayload:   "retrieve_result_only",
 		TopKPolicy:      "exact_topk_only",

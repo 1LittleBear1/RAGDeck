@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"time"
 )
 
@@ -20,7 +21,7 @@ type (
 	// _KBKnowledgeBase 知识库的 DAO 类型，封装 kb_knowledge_base 表的读写。
 	_KBKnowledgeBase struct{}
 	// KBKnowledgeBase 知识库模型，记录租户/用户归属、名称、描述、向量集合与状态。
-	KBKnowledgeBase  struct {
+	KBKnowledgeBase struct {
 		ID               uint64                `json:"id" gorm:"primaryKey;autoIncrement"`
 		TenantID         uint64                `json:"tenant_id" gorm:"index"`
 		UserID           uint                  `json:"user_id" gorm:"index;not null"`
@@ -177,6 +178,11 @@ func (d *_KBKnowledgeBase) ListIDsByStatus(status KBKnowledgeBaseStatus) ([]uint
 	return ids, nil
 }
 
+// SetKnowledgeBaseInvalidator 在启动时注入知识库绑定及启停状态变更通知。
+func SetKnowledgeBaseInvalidator(fn func(context.Context, uint64, uint64) error) { notifyKBChange = fn }
+
+var notifyKBChange func(context.Context, uint64, uint64) error
+
 // UpdateByID 按主键 ID 更新知识库的指定字段，updates 为空时不执行更新。
 func (d *_KBKnowledgeBase) UpdateByID(id uint64, updates map[string]interface{}) error {
 	if getDB == nil {
@@ -185,7 +191,19 @@ func (d *_KBKnowledgeBase) UpdateByID(id uint64, updates map[string]interface{})
 	if len(updates) == 0 {
 		return nil
 	}
-	return getDB().Model(&KBKnowledgeBase{}).Where("id = ?", id).Updates(updates).Error
+	_, statusChanged := updates["status"]
+	_, bindingChanged := updates["vector_collection"]
+	if notifyKBChange == nil || !(statusChanged || bindingChanged) {
+		return getDB().Model(&KBKnowledgeBase{}).Where("id = ?", id).Updates(updates).Error
+	}
+	kb, err := d.GetByID(id)
+	if err != nil {
+		return err
+	}
+	if err := getDB().Model(&KBKnowledgeBase{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		return err
+	}
+	return notifyKBChange(context.Background(), kb.TenantID, id)
 }
 
 // DeleteByID 按主键 ID 物理删除知识库记录。

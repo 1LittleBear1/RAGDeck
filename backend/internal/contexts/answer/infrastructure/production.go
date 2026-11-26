@@ -113,11 +113,22 @@ func (a *answerKBAuthorizer) Authorize(ctx context.Context, kbIDs []uint64) erro
 			return answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识库当前不可用于问答", nil)
 		}
 	}
+	if _, err := retrievalapp.ProductionRetrieveAuthorizer().Authorize(ctx, kbIDs); err != nil {
+		switch {
+		case errors.Is(err, retrievalapp.ErrRetrieveIdentity):
+			return answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "需要有效身份", err)
+		case errors.Is(err, retrievalapp.ErrRetrieveForbidden):
+			return answerapp.NewAnswerError(answerapp.ErrorCodeForbidden, "没有知识库读取权限", err)
+		default:
+			return answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识库授权服务不可用", err)
+		}
+	}
+
 	return nil
 }
 
 func (a *answerKBAuthorizer) identityAllowed(identity *authpkg.Identity) bool {
-	if identity == nil || identity.UserID == 0 {
+	if identity == nil || identity.UserID == 0 || identity.TenantID == 0 {
 		return false
 	}
 	return identity.AuthType == authpkg.AuthTypeJWT ||

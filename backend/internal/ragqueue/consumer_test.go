@@ -2,6 +2,9 @@ package ragqueue
 
 import (
 	"context"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"interview-agents/internal/model"
 	"testing"
 
 	"interview-agents/internal/milvus/chunkmeta"
@@ -88,5 +91,56 @@ func TestSummarizeKnowledgeChunksCapturesChunkingStats(t *testing.T) {
 	}
 	if stats.MarkdownStructureChunkCount != 1 {
 		t.Fatalf("expected markdown structure chunk count 1, got %d", stats.MarkdownStructureChunkCount)
+	}
+}
+
+func TestIngestRedeliveryInvalidatesOnlyCompletedJob(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := db.AutoMigrate(&model.KBIngestJob{}); err != nil {
+		t.Fatal(err)
+	}
+	model.SetDBGetter(func() *gorm.DB { return db })
+	t.Cleanup(func() { model.SetDBGetter(nil) })
+	job := model.KBIngestJob{ID: 1, TenantID: 4, KbID: 2, DocumentID: 3, Status: model.KBIngestJobStatusCompleted}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	message := &Message{Payload: map[string]any{"user_id": 5, "job_id": 1, "kb_id": 2, "document_id": 3, "file_path": "test"}}
+	count := 0
+	invalidate := func(_ context.Context, tenant, kb uint64) error {
+		if tenant != 4 || kb != 2 {
+			t.Fatalf("失效目标 %d/%d", tenant, kb)
+		}
+		count++
+		return nil
+	}
+	for _, status := range []model.KBIngestJobStatus{model.KBIngestJobStatusCompleted, model.KBIngestJobStatusCanceled} {
+		if err := db.Model(&job).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := HandleKnowledgeIngest(context.Background(), message, invalidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("失效次数 %d", count)
+	}
+	if err := db.Model(&job).Update("status", model.KBIngestJobStatusCompleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleKnowledgeIngest(context.Background(), message, nil); err != nil {
+		t.Fatalf("空失效回调应安全跳过: %v", err)
 	}
 }

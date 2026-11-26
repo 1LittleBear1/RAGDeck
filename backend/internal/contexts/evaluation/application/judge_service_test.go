@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"interview-agents/internal/contexts/evaluation/domain"
 )
@@ -81,5 +80,3 @@ func TestJudgeServiceRejectsCrossTenantGoldenDataset(t *testing.T) {
 		t.Fatal("expected tenant isolation error")
 	}
 }
-
-var _ = time.Time{}

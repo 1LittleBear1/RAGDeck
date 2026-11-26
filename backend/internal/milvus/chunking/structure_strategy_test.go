@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/cloudwego/eino/schema"
-
 	"interview-agents/internal/documentparser"
 )
 
@@ -83,4 +81,3 @@ func TestStructureAwareStrategyFallsBackWhenBlocksAreMissing(t *testing.T) {
 }
 
 var _ Strategy = (*recordingStrategy)(nil)
-var _ = schema.Document{}

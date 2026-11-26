@@ -14,8 +14,7 @@ import (
 //   - 检索前短路：若缓存命中，直接返回缓存结果，不执行检索。
 //   - 检索后回填：若缓存未命中且检索结果未被证据门控拒绝，异步回填缓存。
 //
-// 第一轮迁移中，此装饰器仅作为设计存在，不替换现有 kb.Retrieve 中的 semantic cache 逻辑。
-// 现有 semantic cache 外层短路位置保持不变。
+// HTTP 检索入口使用 internal/cache/semantic 存储检索结果，此装饰器处理领域候选文档。
 type CacheDecorator struct {
 	inner *RetrieveCoreService
 	cache domain.CachePort

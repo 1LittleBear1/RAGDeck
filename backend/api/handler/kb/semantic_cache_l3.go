@@ -17,6 +17,7 @@ import (
 const semanticCacheAsyncTimeout = 3 * time.Second
 
 type semanticCacheBackfillInput struct {
+	cacheFingerprint
 	RequestID          string
 	TenantID           uint64
 	Query              string
@@ -99,10 +100,14 @@ func backfillSemanticCache(ctx context.Context, input semanticCacheBackfillInput
 
 	// 回填和命中共用同一份 scope 规则，保证“怎么写进去”与“怎么读出来”严格一致。
 	scope := semanticcache.Scope{
-		TenantID:        input.TenantID,
-		KBIDs:           append([]uint64(nil), input.KBIDs...),
-		StrategyVersion: strings.TrimSpace(input.StrategyVersion),
-		QueryType:       strings.TrimSpace(input.QueryType),
+		CollectionVersion:    input.CollectionVersion,
+		StrategyProfile:      input.StrategyProfile,
+		MetadataFilterDigest: input.MetadataFilterDigest,
+		PermissionDigest:     input.PermissionDigest,
+		TenantID:             input.TenantID,
+		KBIDs:                append([]uint64(nil), input.KBIDs...),
+		StrategyVersion:      strings.TrimSpace(input.StrategyVersion),
+		QueryType:            strings.TrimSpace(input.QueryType),
 	}
 	if err := scope.Validate(); err != nil {
 		return err
@@ -130,38 +135,4 @@ func backfillSemanticCache(ctx context.Context, input semanticCacheBackfillInput
 	// handler 这一层只负责把业务数据整理成标准缓存 entry。
 	ttl := time.Duration(config.Global.RAG.SemanticCache.TTLSeconds) * time.Second
 	return store.Put(ctx, scope, entry, ttl, config.Global.RAG.SemanticCache.MaxEntriesPerScope)
-}
-
-func scheduleSemanticCacheInvalidation(tenantID uint64, kbID uint64, store semanticCacheStore) {
-	if !config.Global.RAG.FeatureFlags.EnableSemanticCache {
-		return
-	}
-	if tenantID == 0 || kbID == 0 || store == nil {
-		return
-	}
-
-	// 失效也用异步，是因为知识库变更的主流程不应该被 Redis 清理动作拖慢。
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), semanticCacheAsyncTimeout)
-		defer cancel()
-
-		if err := invalidateSemanticCacheByKnowledgeBase(ctx, tenantID, kbID, store); err != nil {
-			log.Printf("[Semantic Cache] invalidation failed tenant_id=%d kb_id=%d err=%v", tenantID, kbID, err)
-		}
-	}()
-}
-
-func invalidateSemanticCacheByKnowledgeBase(ctx context.Context, tenantID uint64, kbID uint64, store semanticCacheStore) error {
-	// 这里按 knowledge base 粒度删除，是 L3 最关键的防污染动作之一。
-	// 一旦知识库内容变了，旧缓存就不应该继续服务新请求。
-	if store == nil {
-		return fmt.Errorf("semantic cache store is not initialized")
-	}
-	if tenantID == 0 {
-		return fmt.Errorf("tenant_id must be > 0")
-	}
-	if kbID == 0 {
-		return fmt.Errorf("kb_id must be > 0")
-	}
-	return store.DeleteByKnowledgeBase(ctx, tenantID, kbID)
 }

@@ -101,9 +101,17 @@ func GetSemanticCacheAcceptance(ctx context.Context, c *app.RequestContext) {
 
 func computeSemanticCacheGate(now time.Time) semanticCacheGateResponse {
 	since := now.Add(-24 * time.Hour)
-	retrieveLogs, _ := listSemanticCacheRetrieveLogs(since, now, nil)
-	costTraces, _ := listSemanticCacheCostTraces(since, now, nil)
-
+	retrieveLogs, err := listSemanticCacheRetrieveLogs(since, now, nil)
+	return evaluateSemanticCacheGate(now, retrieveLogs, err)
+}
+func evaluateSemanticCacheGate(now time.Time, retrieveLogs []*model.KBRetrieveLog, err error) semanticCacheGateResponse {
+	if err != nil {
+		return semanticCacheGateResponse{GeneratedAt: now, Enabled: config.Global.RAG.FeatureFlags.EnableSemanticCache, Risks: []string{"读取检索日志失败"}}
+	}
+	costTraces, err := listSemanticCacheCostTraces(now.Add(-24*time.Hour), now, nil)
+	if err != nil {
+		return semanticCacheGateResponse{GeneratedAt: now, Enabled: config.Global.RAG.FeatureFlags.EnableSemanticCache, Risks: []string{"读取成本记录失败"}}
+	}
 	lookupCount := 0
 	hitCount := 0
 	falseHitCount := 0
@@ -120,7 +128,12 @@ func computeSemanticCacheGate(now time.Time) semanticCacheGateResponse {
 	savedRerankCost := 0.0
 	risks := make([]string, 0, 8)
 
+	// 用窗口内未依赖缓存命中的成功请求验证回退检索路径。
+	rollbackReady := false
 	for _, item := range retrieveLogs {
+		if item != nil && !item.SemanticCacheHit && item.ResultStatus == model.RetrieveResultStatusSuccess {
+			rollbackReady = true
+		}
 		if item == nil || !item.SemanticCacheEnabled {
 			continue
 		}
@@ -200,7 +213,9 @@ func computeSemanticCacheGate(now time.Time) semanticCacheGateResponse {
 		risks = append(risks, "semantic cache is enabled but no lookup traffic was observed in the window")
 	}
 
-	rollbackReady := true
+	if !rollbackReady {
+		risks = append(risks, "窗口内缺少未命中缓存时成功检索的记录")
+	}
 	passed := isolationGuardPassed && latencyGuardPassed && observabilityGuardPassed && rollbackReady
 
 	return semanticCacheGateResponse{

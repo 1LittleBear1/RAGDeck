@@ -2,6 +2,7 @@ package kb
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -323,5 +324,25 @@ func TestSemanticCacheAcceptanceEndpoint(t *testing.T) {
 	}
 	if len(acceptancePayload.Data.CanaryPlan) == 0 || len(acceptancePayload.Data.RollbackPlan) == 0 {
 		t.Fatalf("acceptance plans should not be empty: %+v", acceptancePayload.Data)
+	}
+}
+
+func TestCacheGatesFailOnMissingEvidence(t *testing.T) {
+	now := time.Now()
+	failure := errors.New("模拟查询失败")
+	saved := listSemanticCacheCostTraces
+	t.Cleanup(func() { listSemanticCacheCostTraces = saved })
+	listSemanticCacheCostTraces = func(time.Time, time.Time, *uint64) ([]*model.KBCostTrace, error) { return nil, failure }
+	if gate := evaluateSemanticCacheGate(now, nil, nil); gate.Passed || len(gate.Risks) == 0 {
+		t.Fatalf("成本查询错误: %+v", gate)
+	}
+	if gate := evaluateSemanticCacheGate(now, nil, failure); gate.Passed || len(gate.Risks) == 0 {
+		t.Fatalf("检索查询错误: %+v", gate)
+	}
+	if gate := evaluateEmbeddingCacheGate(now, nil, failure); gate.Passed || len(gate.Risks) == 0 {
+		t.Fatalf("检索查询错误: %+v", gate)
+	}
+	if gate := evaluateEmbeddingCacheGate(now, nil, nil); gate.RollbackReady || gate.Passed {
+		t.Fatalf("缺少回退证据: %+v", gate)
 	}
 }

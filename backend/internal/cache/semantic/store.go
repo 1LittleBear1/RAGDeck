@@ -20,32 +20,15 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// RedisCommander 定义 Store 所需的 Redis 操作接口，便于测试时注入 mock。
-type RedisCommander interface {
-	Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd
-	Get(ctx context.Context, key string) *redis.StringCmd
-	Del(ctx context.Context, keys ...string) *redis.IntCmd
-	ZAdd(ctx context.Context, key string, members ...redis.Z) *redis.IntCmd
-	ZRemRangeByRank(ctx context.Context, key string, start, stop int64) *redis.IntCmd
-	ZRevRange(ctx context.Context, key string, start, stop int64) *redis.StringSliceCmd
-	ZCard(ctx context.Context, key string) *redis.IntCmd
-	Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd
-	TTL(ctx context.Context, key string) *redis.DurationCmd
-	Incr(ctx context.Context, key string) *redis.IntCmd
-	SAdd(ctx context.Context, key string, members ...interface{}) *redis.IntCmd
-	SMembers(ctx context.Context, key string) *redis.StringSliceCmd
-	SRem(ctx context.Context, key string, members ...interface{}) *redis.IntCmd
-}
-
 // Store 语义缓存的 Redis 存储层，封装 scope 索引、entry 读写和容量控制。
 type Store struct {
-	client RedisCommander
+	client redis.Cmdable
 	now    func() time.Time
 }
 
 // NewStore 创建语义缓存存储实例。
 // client 为 Redis 客户端，内部使用 UTC 时间。
-func NewStore(client RedisCommander) *Store {
+func NewStore(client redis.Cmdable) *Store {
 	return &Store{
 		client: client,
 		now: func() time.Time {
@@ -80,6 +63,10 @@ func (s *Store) Put(ctx context.Context, scope Scope, entry *Entry, ttl time.Dur
 	entry.KBScope = joinUint64s(normalizedScope.KBIDs)
 	entry.StrategyVersion = normalizedScope.StrategyVersion
 	entry.QueryType = normalizedScope.QueryType
+	entry.CollectionVersion = normalizedScope.CollectionVersion
+	entry.StrategyProfile = normalizedScope.StrategyProfile
+	entry.MetadataFilterDigest = normalizedScope.MetadataFilterDigest
+	entry.PermissionDigest = normalizedScope.PermissionDigest
 
 	now := s.now()
 	if entry.EntryID == "" {
@@ -108,68 +95,40 @@ func (s *Store) Put(ctx context.Context, scope Scope, entry *Entry, ttl time.Dur
 		return err
 	}
 
-	if err := s.client.Set(ctx, entryKey, payload, ttl).Err(); err != nil {
-		return err
-	}
-	// scopeKey 是一个 ZSET：
-	// member = entry_id，score = created_at
-	// 作用是“按 scope 维护最近的候选 entry 列表”。
-	if err := s.client.ZAdd(ctx, scopeKey, redis.Z{
-		Score:  float64(entry.CreatedAt.Unix()),
-		Member: entry.EntryID,
-	}).Err(); err != nil {
-		return err
-	}
-	if err := s.client.Expire(ctx, scopeKey, ttl).Err(); err != nil {
-		return err
-	}
-	for _, kbID := range normalizedScope.KBIDs {
-		indexKey, keyErr := KnowledgeBaseScopeIndexKey(normalizedScope.TenantID, kbID)
-		if keyErr != nil {
-			return keyErr
-		}
-		// kb_scope_index 是一个 Set：
-		// 记录“某个 kb 关联了哪些 scopeKey”。
-		// 这样知识库变更时，就能从 kb 反向找到所有相关缓存并清理。
-		if err := s.client.SAdd(ctx, indexKey, scopeKey).Err(); err != nil {
-			return err
-		}
-		if err := s.client.Expire(ctx, indexKey, ttl).Err(); err != nil {
-			return err
-		}
-	}
-
-	card, err := s.client.ZCard(ctx, scopeKey).Result()
+	keys, err := indexKeys(normalizedScope, entryKey, scopeKey)
 	if err != nil {
 		return err
 	}
-	if int(card) > maxEntries {
-		overflow := int(card) - maxEntries
-		if overflow > 0 {
-			// 超过每个 scope 的上限后，删除更旧的 entry，避免某个热点 scope 无限膨胀。
-			staleIDs, err := s.client.ZRevRange(ctx, scopeKey, int64(maxEntries), int64(maxEntries+overflow-1)).Result()
-			if err != nil {
-				return err
-			}
-			if len(staleIDs) > 0 {
-				keys := make([]string, 0, len(staleIDs))
-				for _, staleID := range staleIDs {
-					key, keyErr := EntryKey(staleID)
-					if keyErr != nil {
-						return keyErr
-					}
-					keys = append(keys, key)
-				}
-				if err := s.client.ZRemRangeByRank(ctx, scopeKey, 0, int64(overflow-1)).Err(); err != nil {
-					return err
-				}
-				if err := s.client.Del(ctx, keys...).Err(); err != nil {
-					return err
-				}
-			}
+	return s.client.Eval(ctx, putScript, keys, payload, ttl.Milliseconds(), entry.CreatedAt.UnixMilli(), entry.EntryID, maxEntries, KeyPrefix+":entry:").Err()
+}
+
+// 写入、淘汰及反向索引维护由 Redis 原子执行，共享索引的过期时间只延长。
+const extendIndexes = `
+for i=2,#KEYS do
+ if redis.call('PTTL',KEYS[i]) < tonumber(ARGV[2]) then redis.call('PEXPIRE',KEYS[i],ARGV[2]) end
+end
+`
+const putScript = `
+redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[2])
+redis.call('ZADD',KEYS[2],ARGV[3],ARGV[4])
+for i=3,#KEYS do redis.call('SADD',KEYS[i],KEYS[2]) end
+local stale=redis.call('ZREVRANGE',KEYS[2],ARGV[5],-1)
+for _,id in ipairs(stale) do
+ redis.call('ZREM',KEYS[2],id)
+ redis.call('DEL',ARGV[6]..id)
+end
+` + extendIndexes + `return 1`
+
+func indexKeys(scope Scope, entryKey, scopeKey string) ([]string, error) {
+	keys := []string{entryKey, scopeKey}
+	for _, id := range scope.KBIDs {
+		key, err := KnowledgeBaseScopeIndexKey(scope.TenantID, id)
+		if err != nil {
+			return nil, err
 		}
+		keys = append(keys, key)
 	}
-	return nil
+	return keys, nil
 }
 
 // GetCandidates 从指定 scope 召回最近的候选缓存条目。
@@ -205,6 +164,10 @@ func (s *Store) GetCandidates(ctx context.Context, scope Scope, maxCandidates in
 		payload, getErr := s.client.Get(ctx, entryKey).Bytes()
 		if getErr != nil {
 			if getErr == redis.Nil {
+				// 仅当条目仍不存在时移除，避免误删并发回填的候选。
+				if err := s.client.Eval(ctx, `if redis.call('EXISTS',KEYS[1])==0 then return redis.call('ZREM',KEYS[2],ARGV[1]) end return 0`, []string{entryKey, scopeKey}, entryID).Err(); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			return nil, getErr
@@ -213,7 +176,13 @@ func (s *Store) GetCandidates(ctx context.Context, scope Scope, maxCandidates in
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
-		entries = append(entries, entry)
+		entryScopeKey, err := ScopeKey(entry.Scope())
+		if err != nil {
+			return nil, err
+		}
+		if entryScopeKey == scopeKey {
+			entries = append(entries, entry)
+		}
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -228,7 +197,7 @@ func (s *Store) GetCandidates(ctx context.Context, scope Scope, maxCandidates in
 }
 
 // Touch 刷新缓存条目的 TTL 和命中计数（热点续期）。
-// 只更新 entry 本身，不改变 scope 内的排序。
+// 同步延长候选集及反向索引的寿命，保留候选排序。
 func (s *Store) Touch(ctx context.Context, entry *Entry, ttl time.Duration) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("semantic cache store is not initialized")
@@ -240,20 +209,40 @@ func (s *Store) Touch(ctx context.Context, entry *Entry, ttl time.Duration) erro
 		return err
 	}
 
-	entry.LastHitAt = s.now()
-	entry.HitCount++
-	entry.ExpiresAt = entry.LastHitAt.Add(ttl)
-	// Touch 只刷新 entry 本身，不改 scope 排名。
-	// 这里的设计重点是“热点续期”，不是“重新排序候选时间线”。
+	old, err := EncodeEntry(entry)
+	if err != nil {
+		return err
+	}
+	next := *entry
+	next.LastHitAt = s.now()
+	next.HitCount++
+	next.ExpiresAt = next.LastHitAt.Add(ttl)
+	payload, err := EncodeEntry(&next)
+	if err != nil {
+		return err
+	}
 	entryKey, err := EntryKey(entry.EntryID)
 	if err != nil {
 		return err
 	}
-	payload, err := EncodeEntry(entry)
+	scopeKey, err := ScopeKey(entry.Scope())
 	if err != nil {
 		return err
 	}
-	return s.client.Set(ctx, entryKey, payload, ttl).Err()
+	keys, err := indexKeys(entry.Scope(), entryKey, scopeKey)
+	if err != nil {
+		return err
+	}
+	// 比较旧值后续期，避免复活已失效或被重新写入的条目。
+	updated, err := s.client.Eval(ctx, `
+ if redis.call('GET',KEYS[1])~=ARGV[3] or not redis.call('ZSCORE',KEYS[2],ARGV[4]) then return 0 end
+ redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[2])
+ for i=3,#KEYS do redis.call('SADD',KEYS[i],KEYS[2]) end
+ `+extendIndexes+`return 1`, keys, payload, ttl.Milliseconds(), old, entry.EntryID).Int()
+	if err == nil && updated == 1 {
+		*entry = next
+	}
+	return err
 }
 
 // DeleteScope 删除指定 scope 下的所有缓存条目及其索引。

@@ -89,8 +89,13 @@ func GetEmbeddingCacheAcceptance(ctx context.Context, c *app.RequestContext) {
 
 func computeEmbeddingCacheGate(now time.Time) embeddingCacheGateResponse {
 	since := now.Add(-24 * time.Hour)
-	retrieveLogs, _ := listEmbeddingCacheRetrieveLogs(since, now, nil)
-
+	retrieveLogs, err := listEmbeddingCacheRetrieveLogs(since, now, nil)
+	return evaluateEmbeddingCacheGate(now, retrieveLogs, err)
+}
+func evaluateEmbeddingCacheGate(now time.Time, retrieveLogs []*model.KBRetrieveLog, err error) embeddingCacheGateResponse {
+	if err != nil {
+		return embeddingCacheGateResponse{GeneratedAt: now, Enabled: config.Global.Embedding.EnableCache, Risks: []string{"读取检索日志失败"}}
+	}
 	lookupCount := 0
 	hitCount := 0
 	hitLatencies := make([]int64, 0, len(retrieveLogs))
@@ -99,7 +104,12 @@ func computeEmbeddingCacheGate(now time.Time) embeddingCacheGateResponse {
 	latencyGuardPassed := true
 	risks := make([]string, 0, 8)
 
+	// 用窗口内未依赖缓存命中的成功请求验证回退检索路径。
+	rollbackReady := false
 	for _, item := range retrieveLogs {
+		if item != nil && !item.EmbeddingCacheHit && item.ResultStatus == model.RetrieveResultStatusSuccess {
+			rollbackReady = true
+		}
 		if item == nil {
 			continue
 		}
@@ -146,7 +156,9 @@ func computeEmbeddingCacheGate(now time.Time) embeddingCacheGateResponse {
 		risks = append(risks, "embedding cache is enabled but no lookup traffic was observed in the window")
 	}
 
-	rollbackReady := true
+	if !rollbackReady {
+		risks = append(risks, "窗口内缺少未命中缓存时成功检索的记录")
+	}
 	passed := isolationGuardPassed && latencyGuardPassed && observabilityGuardPassed && rollbackReady
 
 	return embeddingCacheGateResponse{

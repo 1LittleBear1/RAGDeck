@@ -3,7 +3,10 @@ package indexlifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"gorm.io/gorm"
+	"interview-agents/internal/cache/semantic"
 	"time"
 
 	milvusClient "github.com/milvus-io/milvus-sdk-go/v2/client"
@@ -191,7 +194,10 @@ func SwitchActive(ctx context.Context, cfg *config.Config, indexVersion string, 
 	if err != nil {
 		return SwitchResult{}, err
 	}
-	active, _ := model.KBIndexRegistryDao.GetByRole(model.CollectionRoleActive)
+	active, err := model.KBIndexRegistryDao.GetByRole(model.CollectionRoleActive)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return SwitchResult{}, err
+	}
 	// 幂等分支：目标版本已是活跃版本，直接返回，不重复切换
 	if active != nil && active.IndexVersion == record.IndexVersion {
 		return SwitchResult{ActiveIndexVersion: record.IndexVersion, PreviousIndexVersion: record.IndexVersion, SwitchedAt: time.Now().UTC()}, nil
@@ -200,8 +206,9 @@ func SwitchActive(ctx context.Context, cfg *config.Config, indexVersion string, 
 		// 回滚候选分支：将原活跃版本降级为 rollback，构建状态置为 rolled_back，作为后续回滚目标
 		active.CollectionRole = model.CollectionRoleRollback
 		active.BuildStatus = model.IndexBuildStatusRolledBack
-		// TODO: error 应检查（存量技术债）：原活跃版本降级保存错误被忽略
-		_ = model.KBIndexRegistryDao.Save(active)
+		if err := model.KBIndexRegistryDao.Save(active); err != nil {
+			return SwitchResult{}, err
+		}
 	}
 	// 激活分支：目标版本升级为 active，构建状态置为 switched
 	record.CollectionRole = model.CollectionRoleActive
@@ -213,8 +220,10 @@ func SwitchActive(ctx context.Context, cfg *config.Config, indexVersion string, 
 	if err := milvus.ReconfigureGlobalManager(ctx, cfg); err != nil {
 		return SwitchResult{}, err
 	}
-	// TODO: error 应检查（存量技术债）：切换操作日志写入失败被忽略，影响回滚审计链
-	_ = model.KBIndexOperationLogDao.Create(&model.KBIndexOperationLog{
+	if err := semantic.InvalidateIndex(ctx); err != nil {
+		return SwitchResult{}, fmt.Errorf("索引切换后缓存失效失败: %w", err)
+	}
+	if err := model.KBIndexOperationLogDao.Create(&model.KBIndexOperationLog{
 		IndexVersion:    record.IndexVersion,
 		CollectionName:  record.CollectionName,
 		Operation:       "switch_active",
@@ -223,7 +232,9 @@ func SwitchActive(ctx context.Context, cfg *config.Config, indexVersion string, 
 		OperatorID:      operatorID,
 		OperationReason: reason,
 		RollbackTarget:  fallbackIndexVersion(active),
-	})
+	}); err != nil {
+		return SwitchResult{}, err
+	}
 	return SwitchResult{
 		ActiveIndexVersion:   record.IndexVersion,
 		PreviousIndexVersion: fallbackIndexVersion(active),

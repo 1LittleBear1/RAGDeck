@@ -103,7 +103,9 @@ type createKnowledgeBaseRequest struct {
 
 // retrieveRequest 知识库检索请求体。
 type retrieveRequest struct {
-	KBID  uint64   `json:"kb_id"`   // 单知识库检索 ID（与 kb_ids 二选一，均可空时检索全部活跃 KB）
+	StrategyProfile string         `json:"strategy_profile"`
+	MetadataFilter  map[string]any `json:"metadata_filter"`
+	KBID            uint64         `json:"kb_id"`               // 单知识库检索 ID（与 kb_ids 二选一，均可空时检索当前身份获准读取的活跃 KB）
 	KBIDs []uint64 `json:"kb_ids"`  // 多知识库检索 ID 列表
 	Query string   `json:"query" vd:"len($)>0"` // 检索查询语句（必填，非空）
 	TopK  int      `json:"top_k"`   // 返回结果数上限，0 时取默认值，会被 clampTopK 限制到 maxRetrieveTopK
@@ -551,7 +553,9 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 		}
 		return nil
 	}); err != nil {
-		_ = os.Remove(storagePath)
+		if removeErr := os.Remove(storagePath); removeErr != nil {
+			log.Printf("清理失败的上传文件: %v", removeErr)
+		}
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to create ingest job", err))
 		return
 	}
@@ -570,7 +574,7 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 		log.Printf("[KB Upload] failed to publish ingest message: job_id=%d document_id=%d kb_id=%d user_id=%d err=%v",
 			job.ID, doc.ID, kbID, userID, publishErr)
 		errMsg := "failed to enqueue ingest task: " + publishErr.Error()
-		_ = model.KBIngestJobDao.UpdateFailureState(
+		if updateErr := model.KBIngestJobDao.UpdateFailureState(
 			job.ID,
 			model.KBIngestJobStatusFailed,
 			errMsg,
@@ -578,8 +582,12 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 			errMsg,
 			nil,
 			false,
-		)
-		_ = model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusFailed, errMsg)
+		); updateErr != nil {
+			log.Printf("记录任务 %d 的入队失败状态: %v", job.ID, updateErr)
+		}
+		if updateErr := model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusFailed, errMsg); updateErr != nil {
+			log.Printf("记录文档 %d 的入队失败状态: %v", doc.ID, updateErr)
+		}
 		response.InternalServerError(ctx, c, "failed to enqueue ingest task")
 		return
 	}
@@ -892,6 +900,15 @@ func DeleteDocument(ctx context.Context, c *app.RequestContext) {
 // 编排流程：解析活跃 KB -> 灰度/实验决策 -> 语义缓存命中判断 -> 向量检索（dense/sparse/hybrid）
 // -> 重排 -> 证据门/引用校验 -> 返回 retrieveResponse；并记录 metrics 与审计。
 func Retrieve(ctx context.Context, c *app.RequestContext) {
+	retrieveWithScope(ctx, c, nil)
+}
+
+// RetrieveAuthorized 复用公开接口已校验的知识库范围。
+func RetrieveAuthorized(ctx context.Context, c *app.RequestContext, scope retrievalapp.AuthorizedRetrieveScope) {
+	retrieveWithScope(ctx, c, &scope)
+}
+
+func retrieveWithScope(ctx context.Context, c *app.RequestContext, scope *retrievalapp.AuthorizedRetrieveScope) {
 	requestID := uuid.New().String()
 	metricsStartedAt := time.Now()
 	metricsStatus := "success"
@@ -901,13 +918,14 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		metrics.ObserveRetrieve(time.Since(metricsStartedAt), metricsStatus, metricsErrorCode, metricsResultCount)
 	}()
 
-	userID := middleware.GetUserID(c)
-	if userID == 0 {
+	identity, ok := authpkg.GetIdentityOk(ctx)
+	if !ok || identity.UserID == 0 || identity.TenantID == 0 {
 		metricsStatus = "error"
 		metricsErrorCode = "unauthorized"
 		response.Unauthorized(ctx, c, "Authorization token is required")
 		return
 	}
+	userID := identity.UserID
 	if !allowRetrieveForUser(userID) {
 		metricsStatus = "error"
 		metricsErrorCode = "rate_limit_exceeded"
@@ -930,6 +948,32 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	if scope == nil {
+		ids := req.KBIDs
+		if req.KBID != 0 {
+			ids = append(ids, req.KBID)
+		}
+		authorized, err := retrievalapp.ProductionRetrieveAuthorizer().Authorize(ctx, ids)
+		if err != nil {
+			metricsStatus = "error"
+			metricsErrorCode = "authorization_failed"
+			switch {
+			case errors.Is(err, retrievalapp.ErrRetrieveIdentity):
+				response.Unauthorized(ctx, c, err.Error())
+			case errors.Is(err, retrievalapp.ErrRetrieveForbidden):
+				response.Forbidden(ctx, c, err.Error())
+			default:
+				response.Error(ctx, c, 503, "知识库授权服务不可用")
+			}
+			return
+		}
+		scope = &authorized
+	}
+	kbIDs := scope.KBIDs()
+	if len(kbIDs) == 0 {
+		response.Success(ctx, c, retrieveResponse{RequestID: requestID, Items: []retrieveItem{}})
+		return
+	}
 	if !config.Global.RAG.Enabled {
 		metricsStatus = "error"
 		metricsErrorCode = "rag_disabled"
@@ -953,25 +997,12 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	}
 	phase2Available := config.Global.RAG.FeatureFlags.EnableHybridRetrieval && manager.GetHybridRetriever() != nil
 	releaseSvc := governanceinfra.NewReleaseGovernanceService()
-	releaseDecision := releaseSvc.Decide(ctx, config.Global.RAG, phase2Available, userID, middleware.GetUserRole(c))
+	releaseDecision := releaseSvc.Decide(ctx, config.Global.RAG, phase2Available, userID, identity.Role)
 	useHybrid := releaseDecision.UsePhase2 && manager.GetHybridRetriever() != nil
 
 	topK := clampTopK(req.TopK)
-	activeKBIDs, err := model.KBKnowledgeBaseDao.ListIDsByStatus(model.KBKnowledgeBaseStatusActive)
-	if err != nil {
-		metricsStatus = "error"
-		metricsErrorCode = "db_error"
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list active knowledge bases", err))
-		return
-	}
-
-	kbIDs := resolveRetrieveKBIDs(req, activeKBIDs)
-	if len(kbIDs) == 0 {
-		response.Success(ctx, c, retrieveResponse{RequestID: requestID, Items: []retrieveItem{}})
-		return
-	}
 	experimentAdapter := governanceinfra.NewExperimentAdapter(&config.Global)
-	experimentDecision := experimentAdapter.Decide(ctx, &config.Global, userID, middleware.GetUserRole(c), kbIDs, req.Query, requestID, topK)
+	experimentDecision := experimentAdapter.Decide(ctx, &config.Global, userID, identity.Role, kbIDs, req.Query, requestID, topK)
 	queryType := firstNonEmptyString(experimentDecision.Override.QueryType, "general")
 	semanticCacheStrategyVersion := resolveSemanticCacheStrategyVersion(experimentDecision, releaseDecision)
 
@@ -988,11 +1019,16 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	defer cancel()
 
 	semanticCacheEnabled := config.Global.RAG.FeatureFlags.EnableSemanticCache
+	cacheStore, fingerprint, cacheErr := prepareSemanticCache(retrieveCtx, identity, kbIDs, targets, req)
+	if cacheErr != nil {
+		log.Printf("读取语义缓存指纹失败 request_id=%s: %v", requestID, cacheErr)
+	}
 	hit, semanticCacheTrace, hitErr := trySemanticCacheHit(
 		retrieveCtx,
 		semanticCacheLookupInput{
+			cacheFingerprint:   fingerprint,
 			RequestID:          requestID,
-			TenantID:           getCurrentTenantID(c),
+			TenantID:           identity.TenantID,
 			UserID:             userID,
 			Query:              req.Query,
 			TopK:               topK,
@@ -1002,7 +1038,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			ExperimentDecision: experimentDecision,
 			DebugRequested:     isSemanticCacheDebugRequest(c),
 		},
-		resolveSemanticCacheStore(),
+		cacheStore,
 		resolveSemanticCacheEmbedder(manager),
 	)
 	metrics.ObserveSemanticCacheLookup(
@@ -1633,8 +1669,9 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 	// L3: 语义缓存回填（异步）
 	scheduleSemanticCacheBackfill(
 		semanticCacheBackfillInput{
+			cacheFingerprint:   fingerprint,
 			RequestID:          requestID,
-			TenantID:           getCurrentTenantID(c),
+			TenantID:           identity.TenantID,
 			Query:              req.Query,
 			TopK:               topK,
 			KBIDs:              kbIDs,
@@ -1652,7 +1689,7 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 			},
 			ResultStatus: resultStatus,
 		},
-		resolveSemanticCacheStore(),
+		cacheStore,
 		resolveSemanticCacheEmbedder(manager),
 	)
 
