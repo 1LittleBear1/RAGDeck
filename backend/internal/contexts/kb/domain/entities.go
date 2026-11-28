@@ -44,27 +44,29 @@ type KnowledgeBase struct {
 
 // Document 文档领域视图，字段覆盖现有 DTO 和状态机所需。
 type Document struct {
-	ID               uint64
-	TenantID         uint64
-	KbID             uint64
-	UserID           uint
-	FileName         string
-	FileType         string
-	FileSize         int64
-	FileHash         string
-	StoragePath      string
-	Status           DocumentStatus
-	ChunkCount       int
-	ErrorMsg         string
-	Deleted          int
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	LastIngestJobID  *uint64
-	IngestDurationMs *int64
+	ActiveVersion, LatestVersion uint32
+	ID                           uint64
+	TenantID                     uint64
+	KbID                         uint64
+	UserID                       uint
+	FileName                     string
+	FileType                     string
+	FileSize                     int64
+	FileHash                     string
+	StoragePath                  string
+	Status                       DocumentStatus
+	ChunkCount                   int
+	ErrorMsg                     string
+	Deleted                      int
+	CreatedAt                    time.Time
+	UpdatedAt                    time.Time
+	LastIngestJobID              *uint64
+	IngestDurationMs             *int64
 }
 
 // IngestJob 入库任务领域视图，字段覆盖现有 DTO 和状态机所需。
 type IngestJob struct {
+	SnapshotVersion uint32
 	ID              uint64
 	TenantID        uint64
 	KbID            uint64

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -121,6 +122,7 @@ type ChunkingPolicy interface {
 
 // IndexerPort 索引器端口，负责将切片写入向量存储
 type IndexerPort interface {
+	DeleteByIDs(ctx context.Context, collection string, ids []string) error
 	// Store 将切片写入默认 collection
 	Store(ctx context.Context, chunks []DocumentChunk) (int, error)
 	// StoreForCollection 将切片写入指定 collection
@@ -167,6 +169,9 @@ type MetricsPort interface {
 
 // IngestCommand 入库命令，由 queue consumer 构建并传递给 IngestDocumentService
 type IngestCommand struct {
+	ClaimStartedAt  time.Time
+	FileName        string
+	SnapshotVersion uint32
 	UserID          uint
 	OperatorAdminID uint
 	KBID            uint64
@@ -176,3 +181,18 @@ type IngestCommand struct {
 	FileType        string
 	Collection      string
 }
+
+// VersionSnapshotPort 在同一版本上串行写向量，提交时重新校验用于计算差异的基线。
+type VersionSnapshotPort interface {
+	// 首次切换与存量消息共用文档行锁，避免旧 Worker 在新版本生效后写回无版本向量。
+	WriteLegacy(ctx context.Context, cmd IngestCommand, count int, write func(context.Context) error) error
+	WithVersion(ctx context.Context, cmd IngestCommand, fn func(context.Context) error) error
+	LoadActive(ctx context.Context, docID uint64) (uint32, []ChunkSnapshotRef, error)
+	Commit(ctx context.Context, cmd IngestCommand, base uint32, plan ChunkDiffPlan) (activated bool, err error)
+	MarkSuperseded(ctx context.Context, cmd IngestCommand) error
+	MarkFailed(ctx context.Context, cmd IngestCommand, detail string) error
+}
+
+var ErrSnapshotBaseChanged = errors.New("生效版本已变化，需要重新计算差异")
+
+var ErrIngestPersistence = errors.New("入库状态持久化失败")

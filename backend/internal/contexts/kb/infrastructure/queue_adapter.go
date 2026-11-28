@@ -20,6 +20,7 @@ func NewIngestPublisherAdapter() *IngestPublisherAdapter {
 // 与 handler.UploadDocument 和 RetryJob 中的 ragqueue.PublishKnowledgeIngest 调用保持一致。
 func (a *IngestPublisherAdapter) Publish(ctx context.Context, payload domain.IngestPayload) error {
 	return ragqueue.PublishKnowledgeIngest(ctx, ragqueue.KnowledgeIngestPayload{
+		SnapshotVersion: payload.SnapshotVersion,
 		UserID:          payload.UserID,
 		OperatorAdminID: payload.OperatorAdminID,
 		KBID:            payload.KBID,

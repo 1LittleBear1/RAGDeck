@@ -3,6 +3,8 @@ package model
 import (
 	"fmt"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // KBDocumentStatus 文档状态类型。
@@ -23,22 +25,24 @@ type (
 	// _KBDocument 文档的 DAO 类型，封装 kb_document 表的读写。
 	_KBDocument struct{}
 	// KBDocument 文档模型，记录文件信息、存储路径、处理状态与切片数量，软删除通过 deleted 字段实现。
-	KBDocument  struct {
-		ID          uint64           `json:"id" gorm:"primaryKey;autoIncrement"`
-		TenantID    uint64           `json:"tenant_id" gorm:"index"`
-		KbID        uint64           `json:"kb_id" gorm:"index;not null"`
-		UserID      uint             `json:"user_id" gorm:"index;not null"`
-		FileName    string           `json:"file_name" gorm:"size:255;not null"`
-		FileType    string           `json:"file_type" gorm:"size:50;not null"`
-		FileSize    int64            `json:"file_size" gorm:"not null"`
-		FileHash    string           `json:"file_hash" gorm:"index;size:64;not null"`
-		StoragePath string           `json:"storage_path" gorm:"size:500;not null"`
-		Status      KBDocumentStatus `json:"status" gorm:"size:20;not null;default:'pending';index"`
-		ChunkCount  int              `json:"chunk_count" gorm:"default:0"`
-		ErrorMsg    string           `json:"error_msg" gorm:"size:500"`
-		Deleted     int              `json:"deleted" gorm:"default:0;index"`
-		CreatedAt   time.Time        `json:"created_at" gorm:"autoCreateTime:milli"`
-		UpdatedAt   time.Time        `json:"updated_at" gorm:"autoUpdateTime:milli"`
+	KBDocument struct {
+		ID            uint64           `json:"id" gorm:"primaryKey;autoIncrement"`
+		ActiveVersion uint32           `gorm:"not null;default:0" json:"active_version"`
+		LatestVersion uint32           `gorm:"not null;default:0" json:"latest_version"`
+		TenantID      uint64           `json:"tenant_id" gorm:"index"`
+		KbID          uint64           `json:"kb_id" gorm:"index:idx_kb_document_kb_filename,priority:1;index;not null"`
+		UserID        uint             `json:"user_id" gorm:"index;not null"`
+		FileName      string           `json:"file_name" gorm:"index:idx_kb_document_kb_filename,priority:2;size:255;not null"`
+		FileType      string           `json:"file_type" gorm:"size:50;not null"`
+		FileSize      int64            `json:"file_size" gorm:"not null"`
+		FileHash      string           `json:"file_hash" gorm:"index;size:64;not null"`
+		StoragePath   string           `json:"storage_path" gorm:"size:500;not null"`
+		Status        KBDocumentStatus `json:"status" gorm:"size:20;not null;default:'pending';index"`
+		ChunkCount    int              `json:"chunk_count" gorm:"default:0"`
+		ErrorMsg      string           `json:"error_msg" gorm:"size:500"`
+		Deleted       int              `json:"deleted" gorm:"index:idx_kb_document_kb_filename,priority:3;default:0;index"`
+		CreatedAt     time.Time        `json:"created_at" gorm:"autoCreateTime:milli"`
+		UpdatedAt     time.Time        `json:"updated_at" gorm:"autoUpdateTime:milli"`
 		// 以下字段由关联查询填充，不存储在 kb_document 表中
 		LastIngestJobID  *uint64 `json:"last_ingest_job_id,omitempty" gorm:"-"`
 		IngestDurationMs *int64  `json:"ingest_duration_ms,omitempty" gorm:"-"`
@@ -239,4 +243,26 @@ func enrichDocumentsWithIngestInfo(docs []*KBDocument) error {
 		}
 	}
 	return nil
+}
+
+func (d *_KBDocument) GetByFileName(tx *gorm.DB, kbID uint64, name string) (*KBDocument, error) {
+	var doc KBDocument
+	err := tx.Where("kb_id = ? AND file_name = ? AND deleted = 0", kbID, name).First(&doc).Error
+	return &doc, err
+}
+
+// 同时校验差异基线，防止引用已被中间版本删除的向量。
+func (d *_KBDocument) ActivateVersion(tx *gorm.DB, v KBDocumentVersion, base uint32, count int) (bool, error) {
+	result := tx.Model(&KBDocument{}).Where("id = ? AND deleted = 0 AND active_version = ? AND active_version < ?", v.DocumentID, base, v.Version).Updates(map[string]any{
+		"active_version": v.Version, "file_hash": v.FileHash, "file_size": v.FileSize, "storage_path": v.StoragePath, "file_type": v.FileType, "file_name": v.FileName, "chunk_count": count, "status": KBDocumentStatusCompleted, "error_msg": "",
+	})
+	return result.RowsAffected == 1, result.Error
+}
+
+// 仅首版任务可改变尚无线上内容的文档状态。
+func (d *_KBDocument) UpdateStagingStatus(tx *gorm.DB, id uint64, version uint32, status KBDocumentStatus, detail string) error {
+	return tx.Model(&KBDocument{}).Where("id = ? AND deleted = 0 AND latest_version = ? AND active_version = 0 AND status <> ?", id, version, KBDocumentStatusCompleted).Updates(map[string]any{
+		"status":    status,
+		"error_msg": detail,
+	}).Error
 }

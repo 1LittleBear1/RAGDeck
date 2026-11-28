@@ -2,13 +2,17 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 
 	appconfig "interview-agents/internal/config"
 	"interview-agents/internal/milvus/chunkmeta"
 
 	"github.com/cloudwego/eino-ext/components/indexer/milvus"
 	"github.com/cloudwego/eino/schema"
+	"github.com/milvus-io/milvus-sdk-go/v2/client"
 	"github.com/milvus-io/milvus-sdk-go/v2/entity"
 )
 
@@ -122,7 +126,21 @@ func (s *IndexerService) Store(ctx context.Context, docs []*schema.Document) ([]
 		return nil, fmt.Errorf("failed to convert documents: %w", err)
 	}
 
-	results, err := s.config.Client.InsertRows(ctx, s.config.Collection, s.config.PartitionName, rows)
+	var results entity.Column
+	if len(docs) > 0 && docs[0].MetaData["snapshot_version"] != nil {
+		// 同一任务宕机后可能再次写入相同主键。
+		coll, e := s.config.Client.DescribeCollection(ctx, s.config.Collection)
+		if e != nil {
+			return nil, e
+		}
+		cols, e := entity.AnyToColumns(rows, coll.Schema)
+		if e != nil {
+			return nil, e
+		}
+		results, err = s.config.Client.Upsert(ctx, s.config.Collection, s.config.PartitionName, cols...)
+	} else {
+		results, err = s.config.Client.InsertRows(ctx, s.config.Collection, s.config.PartitionName, rows)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert rows: %w", err)
 	}
@@ -164,4 +182,67 @@ func (s *IndexerService) DeleteByExpr(ctx context.Context, collection string, ex
 
 func (s *IndexerService) GetConfig() *milvus.IndexerConfig {
 	return s.config
+}
+
+// 使用 JSON 字符串数组编码主键，避免主键中的引号改变表达式结构。
+func (s *IndexerService) DeleteByIDs(ctx context.Context, collection string, ids []string) error {
+	for len(ids) > 0 {
+		n := min(256, len(ids))
+		encoded, err := json.Marshal(ids[:n])
+		if err != nil {
+			return err
+		}
+		if collection == "" && s.config != nil {
+			collection = s.config.Collection
+		}
+		if err := s.DeleteByExpr(ctx, collection, "id in "+string(encoded)); err != nil {
+			return err
+		}
+		ids = ids[n:]
+	}
+	return nil
+}
+
+func (s *IndexerService) DocumentVectorIDs(ctx context.Context, collection string, docID uint64) (map[uint32][]string, error) {
+	if collection == "" {
+		collection = s.config.Collection
+	}
+	// 首次入库可能在创建集合之前宕机，此时没有遗留主键。
+	exists, err := s.config.Client.HasCollection(ctx, collection)
+	if err != nil || !exists {
+		return nil, err
+	}
+	opt := client.NewQueryIteratorOption(collection).WithExpr(fmt.Sprintf(`metadata["document_id"] == %d`, docID)).WithOutputFields("id", "metadata")
+	iter, err := s.config.Client.QueryIterator(ctx, opt)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[uint32][]string)
+	for {
+		rows, err := iter.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return ids, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		meta, ok := rows.GetColumn("metadata").(*entity.ColumnJSONBytes)
+		keys := rows.GetColumn("id")
+		if !ok || keys == nil {
+			return nil, fmt.Errorf("旧向量查询缺少元数据或主键")
+		}
+		for i, raw := range meta.Data() {
+			var fields struct {
+				Version uint32 `json:"snapshot_version"`
+			}
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return nil, err
+			}
+			id, err := keys.GetAsString(i)
+			if err != nil {
+				return nil, err
+			}
+			ids[fields.Version] = append(ids[fields.Version], id)
+		}
+	}
 }

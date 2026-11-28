@@ -11,6 +11,7 @@ import (
 	"interview-agents/internal/repository"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // === KnowledgeBaseRepository 适配器 ===
@@ -151,11 +152,8 @@ func (a *DocumentRepositoryAdapter) GetByID(ctx context.Context, id uint64) (*do
 
 // GetByFileHash 根据文件哈希查找文档，用于去重判断。
 func (a *DocumentRepositoryAdapter) GetByFileHash(ctx context.Context, kbID uint64, fileHash string) (*domain.Document, error) {
-	doc, err := model.KBDocumentDao.GetByFileHash(kbID, fileHash)
-	if err != nil {
-		return nil, err
-	}
-	return ToDomainDocument(doc), nil
+	return reusableUpload(dbFromContext(ctx).WithContext(ctx), kbID, fileHash)
+
 }
 
 // ListByKbID 按知识库 ID 分页列出文档。
@@ -175,7 +173,12 @@ func (a *DocumentRepositoryAdapter) ListByKbID(ctx context.Context, kbID uint64,
 // 通过 context 提取事务句柄，若无事务则使用默认 DB。
 func (a *DocumentRepositoryAdapter) CreateInTx(ctx context.Context, doc *domain.Document) error {
 	db := dbFromContext(ctx)
-	return db.Create(FromDomainDocument(doc)).Error
+	record := FromDomainDocument(doc)
+	if err := db.Create(record).Error; err != nil {
+		return err
+	}
+	doc.ID = record.ID
+	return nil
 }
 
 // UpdateStatus 更新文档状态和错误信息。
@@ -302,7 +305,12 @@ func (a *IngestJobRepositoryAdapter) ListByActor(ctx context.Context, scope doma
 // CreateInTx 在事务内创建任务。
 func (a *IngestJobRepositoryAdapter) CreateInTx(ctx context.Context, job *domain.IngestJob) error {
 	db := dbFromContext(ctx)
-	return db.Create(FromDomainIngestJob(job)).Error
+	record := FromDomainIngestJob(job)
+	if err := db.Create(record).Error; err != nil {
+		return err
+	}
+	job.ID = record.ID
+	return nil
 }
 
 // MarkRetrying 标记任务为 retrying，仅 failed/dead 允许。
@@ -383,4 +391,141 @@ func applyActorIsolationScope(query *gorm.DB, tenantID uint64, userID uint, tena
 		return query.Where(fmt.Sprintf("%s = ?", userColumn), userID)
 	}
 	return query.Where("1 = 0")
+}
+
+// 同时检查在线文件和正在处理的版本；返回命中版本自己的任务编号。
+func reusableUpload(tx *gorm.DB, kbID uint64, hash string) (*domain.Document, error) {
+	var doc model.KBDocument
+	err := tx.Where("kb_id = ? AND file_hash = ? AND deleted = 0 AND (status = 'completed' OR latest_version = 0) AND status IN ?", kbID, hash, []string{"completed", "pending", "processing"}).First(&doc).Error
+	if err == nil {
+		version := doc.ActiveVersion
+		var j model.KBIngestJob
+		e := tx.Where("document_id = ? AND snapshot_version = ?", doc.ID, version).Order("id DESC").First(&j).Error
+		if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
+			return nil, e
+		}
+		if e == nil {
+			doc.LastIngestJobID = &j.ID
+		}
+		return ToDomainDocument(&doc), nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	var v model.KBDocumentVersion
+	err = tx.Joins("JOIN kb_document d ON d.id=kb_document_version.document_id AND d.deleted=0").Joins("JOIN kb_ingest_job j ON j.id=kb_document_version.job_id").Where("kb_document_version.kb_id=? AND kb_document_version.file_hash=? AND kb_document_version.status=? AND j.status IN ?", kbID, hash, "staging", []string{"pending", "processing", "retrying"}).Order("kb_document_version.id DESC").First(&v).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &domain.Document{ID: v.DocumentID, ActiveVersion: v.Version, LastIngestJobID: &v.JobID, Status: domain.DocumentStatusPending}, nil
+}
+func (a *DocumentRepositoryAdapter) StageUpload(ctx context.Context, targetID uint64, doc *domain.Document, job *domain.IngestJob) (domain.UploadReservation, error) {
+	var result domain.UploadReservation
+	tx := dbFromContext(ctx).WithContext(ctx)
+	// 锁定已有知识库行，使并发首次同名上传也能串行分配版本。
+	lock := clause.Locking{Strength: "UPDATE"}
+	var kb model.KBKnowledgeBase
+	if err := tx.Clauses(lock).Select("id").First(&kb, doc.KbID).Error; err != nil {
+		return result, err
+	}
+	match, err := reusableUpload(tx, doc.KbID, doc.FileHash)
+	if err != nil {
+		return result, err
+	}
+	if match != nil {
+		result = domain.UploadReservation{DocumentID: match.ID, Version: match.ActiveVersion, Status: string(match.Status), Reused: true}
+		if match.LastIngestJobID != nil {
+			result.JobID = *match.LastIngestJobID
+		}
+		return result, nil
+	}
+	var existing *model.KBDocument
+	if targetID > 0 {
+		existing = &model.KBDocument{}
+		err = tx.Clauses(lock).Where("id=? AND kb_id=? AND deleted=0", targetID, doc.KbID).First(existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return result, domain.ErrDocumentNotFound
+		}
+	} else {
+		existing, err = model.KBDocumentDao.GetByFileName(tx.Clauses(lock), doc.KbID, doc.FileName)
+	}
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		doc.LatestVersion = 1
+		if err = a.CreateInTx(ctx, doc); err != nil {
+			return result, err
+		}
+	case err != nil:
+		return result, err
+	default:
+		doc.ID = existing.ID
+		doc.LatestVersion = existing.LatestVersion + 1
+		if doc.LatestVersion == 0 {
+			return result, fmt.Errorf("文档版本已达上限")
+		}
+		if err := tx.Model(existing).Update("latest_version", gorm.Expr("latest_version + 1")).Error; err != nil {
+			return result, err
+		}
+		result.Updated = true
+	}
+	job.DocumentID = doc.ID
+	job.SnapshotVersion = doc.LatestVersion
+	if err := NewIngestJobRepositoryAdapter().CreateInTx(ctx, job); err != nil {
+		return result, err
+	}
+	v := model.KBDocumentVersion{
+		TenantID:    doc.TenantID,
+		KbID:        doc.KbID,
+		DocumentID:  doc.ID,
+		Version:     job.SnapshotVersion,
+		JobID:       job.ID,
+		FileName:    doc.FileName,
+		FileType:    doc.FileType,
+		FileSize:    doc.FileSize,
+		FileHash:    doc.FileHash,
+		StoragePath: doc.StoragePath,
+		Status:      "staging",
+	}
+	err = tx.Create(&v).Error
+	result.DocumentID, result.JobID, result.Version, result.Status = doc.ID, job.ID, job.SnapshotVersion, string(job.Status)
+	return result, err
+}
+
+func (a *DocumentRepositoryAdapter) SetUploadState(ctx context.Context, id uint64, version uint32, status domain.DocumentStatus, detail string) error {
+	return dbFromContext(ctx).WithContext(ctx).Transaction(func(tx *gorm.DB) error { return setUploadState(tx, id, version, status, detail) })
+}
+
+func setUploadState(tx *gorm.DB, id uint64, version uint32, status domain.DocumentStatus, detail string) error {
+	if version > 0 {
+		next := "staging"
+		if status == domain.DocumentStatusFailed {
+			next = "failed"
+		}
+		if err := tx.Model(&model.KBDocumentVersion{}).Where("document_id=? AND version=? AND status IN ?", id, version, []string{"staging", "failed"}).Updates(map[string]any{
+			"status":    next,
+			"error_msg": detail,
+		}).Error; err != nil {
+			return err
+		}
+	}
+	return model.KBDocumentDao.UpdateStagingStatus(tx, id, version, model.KBDocumentStatus(status), detail)
+}
+
+// 入队响应丢失时，仅仍待投递的任务可标失败，已被消费的任务由 Worker 收尾。
+func (a *DocumentRepositoryAdapter) FailEnqueue(ctx context.Context, job *domain.IngestJob, expected domain.JobStatus, detail string) error {
+	return dbFromContext(ctx).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		r := tx.Model(&model.KBIngestJob{}).Where("id=? AND status=?", job.ID, expected).Updates(map[string]any{
+			"status":            model.KBIngestJobStatusFailed,
+			"error_msg":         detail,
+			"last_error_detail": detail,
+			"last_error_code":   "enqueue_error",
+			"finished_at":       time.Now(),
+		})
+		if r.Error != nil || r.RowsAffected == 0 {
+			return r.Error
+		}
+		return setUploadState(tx, job.DocumentID, job.SnapshotVersion, domain.DocumentStatusFailed, detail)
+	})
 }

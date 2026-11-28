@@ -1,6 +1,9 @@
 package application
 
-import "errors"
+import (
+	"errors"
+	"interview-agents/internal/contexts/kb/domain"
+)
 
 // 应用层错误定义。
 // 与 handler 中使用的 myerrors.NewNotFoundError 等保持语义一致，
@@ -14,7 +17,7 @@ var (
 	// ErrKBHasActiveJobs 知识库有活跃任务，无法删除。
 	ErrKBHasActiveJobs = errors.New("knowledge base has active ingest jobs, cancel or wait for them first")
 	// ErrDocumentNotFound 文档不存在或不可访问。
-	ErrDocumentNotFound = errors.New("document not found")
+	ErrDocumentNotFound = domain.ErrDocumentNotFound
 	// ErrJobNotFound 任务不存在或不可访问。
 	ErrJobNotFound = errors.New("job not found")
 	// ErrJobRetryNotAllowed 仅 failed/dead 任务允许手动重试。

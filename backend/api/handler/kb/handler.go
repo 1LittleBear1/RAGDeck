@@ -12,7 +12,6 @@
 package kb
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,7 +21,6 @@ import (
 	"io"
 	"log"
 	"mime/multipart"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,7 +31,6 @@ import (
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
 	govapplication "interview-agents/internal/contexts/governance/application"
-	govdomain "interview-agents/internal/contexts/governance/domain"
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	"interview-agents/internal/contexts/kb/application"
 	kbdomain "interview-agents/internal/contexts/kb/domain"
@@ -47,7 +44,6 @@ import (
 	"interview-agents/internal/observability/metrics"
 	"interview-agents/internal/ragqueue"
 	"interview-agents/internal/repository"
-	"interview-agents/internal/storage"
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -122,10 +118,12 @@ type knowledgeBaseListResponse struct {
 
 // uploadDocumentResponse 上传文档响应体。
 type uploadDocumentResponse struct {
-	DocumentID uint64 `json:"document_id"`           // 文档 ID
-	JobID      uint64 `json:"job_id"`                // 入库任务 ID
-	Status     string `json:"status"`                // 任务状态（accepted/failed 等）
-	Reused     bool   `json:"reused,omitempty"`      // 是否复用已有文档（重复文件上传时为 true）
+	Version    uint32 `json:"version,omitempty"`
+	Updated    bool   `json:"updated,omitempty"`
+	DocumentID uint64 `json:"document_id"`      // 文档 ID
+	JobID      uint64 `json:"job_id"`           // 入库任务 ID
+	Status     string `json:"status"`           // 任务状态（accepted/failed 等）
+	Reused     bool   `json:"reused,omitempty"` // 是否复用已有文档（重复文件上传时为 true）
 }
 
 // jobListResponse 入库任务列表响应。
@@ -457,17 +455,18 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	kb, err := mustKnowledgeBaseExistForActor(c, kbID)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, err)
-		return
+	var documentID uint64
+	if raw := c.PostForm("document_id"); raw != "" {
+		documentID, err = parseUint64(raw, "document_id")
+		if err != nil {
+			response.BadRequest(ctx, c, err.Error())
+			return
+		}
+		if documentID == 0 {
+			response.BadRequest(ctx, c, "document_id must be positive")
+			return
+		}
 	}
-	collection, err := ensureKnowledgeBaseCollectionAssigned(kb)
-	if err != nil {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to resolve knowledge base collection", err))
-		return
-	}
-
 	fileHeader, err := c.FormFile(knowledgeUploadFormKey)
 	if err != nil || fileHeader == nil {
 		response.BadRequest(ctx, c, "file is required")
@@ -487,127 +486,36 @@ func UploadDocument(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	existingDoc, err := model.KBDocumentDao.GetByFileHash(kbID, fileHash)
-	if err == nil && existingDoc != nil {
-		jobID := uint64(0)
-		if job, jobErr := model.KBIngestJobDao.GetLatestByDocumentID(existingDoc.ID); jobErr == nil && job != nil {
-			jobID = job.ID
-		}
-		response.Success(ctx, c, uploadDocumentResponse{
-			DocumentID: existingDoc.ID,
-			JobID:      jobID,
-			Status:     string(existingDoc.Status),
-			Reused:     true,
-		})
+	factory := getKBFactory()
+	if factory == nil {
+		response.InternalServerError(ctx, c, "知识库服务未初始化")
 		return
 	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to check duplicate document", err))
-		return
-	}
-
-	ossClient, err := getKnowledgeOSS()
-	if err != nil {
-		response.InternalServerError(ctx, c, "failed to initialize knowledge storage")
-		return
-	}
-
-	objectKey := buildKnowledgeObjectKey(kbID, fileName)
-	storagePath, err := ossClient.PutObject(ctx, objectKey, bytes.NewReader(content), int64(len(content)), fileHeader.Header.Get("Content-Type"))
-	if err != nil {
-		response.InternalServerError(ctx, c, "failed to save document")
-		return
-	}
-
-	resourceTenantID := kb.TenantID
-	if resourceTenantID == 0 {
-		resourceTenantID = getCurrentTenantID(c)
-	}
-
-	doc := &model.KBDocument{
-		TenantID:    resourceTenantID,
-		KbID:        kbID,
-		UserID:      userID,
+	result, err := factory.DocumentCommandService().Upload(ctx, application.UploadDocumentCommand{
+		KBID:        kbID,
+		DocumentID:  documentID,
 		FileName:    fileName,
 		FileType:    fileType,
-		FileSize:    int64(len(content)),
-		FileHash:    fileHash,
-		StoragePath: storagePath,
-		Status:      model.KBDocumentStatusPending,
-	}
-	job := &model.KBIngestJob{
-		TenantID:   resourceTenantID,
-		KbID:       kbID,
-		DocumentID: 0,
-		UserID:     userID,
-		Status:     model.KBIngestJobStatusPending,
-	}
-
-	if err := repository.GetDB().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(doc).Error; err != nil {
-			return err
+		ContentType: fileHeader.Header.Get("Content-Type"),
+		Content:     content,
+		Hash:        fileHash,
+		Scope:       actorScope(c),
+	})
+	if err != nil {
+		if errors.Is(err, application.ErrKBNotFound) || errors.Is(err, application.ErrDocumentNotFound) {
+			response.NotFound(ctx, c, err.Error())
+			return
 		}
-		job.DocumentID = doc.ID
-		if err := tx.Create(job).Error; err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		if removeErr := os.Remove(storagePath); removeErr != nil {
-			log.Printf("清理失败的上传文件: %v", removeErr)
-		}
-		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to create ingest job", err))
+		response.ErrorFromErr(ctx, c, myerrors.NewDBError("文档上传失败", err))
 		return
 	}
-
-	publishErr := ragqueue.PublishKnowledgeIngest(ctx, ragqueue.KnowledgeIngestPayload{
-		UserID:          userID,
-		OperatorAdminID: userID,
-		KBID:            kbID,
-		DocumentID:      doc.ID,
-		JobID:           job.ID,
-		FilePath:        storagePath,
-		FileType:        fileType,
-		Collection:      collection,
-	})
-	if publishErr != nil {
-		log.Printf("[KB Upload] failed to publish ingest message: job_id=%d document_id=%d kb_id=%d user_id=%d err=%v",
-			job.ID, doc.ID, kbID, userID, publishErr)
-		errMsg := "failed to enqueue ingest task: " + publishErr.Error()
-		if updateErr := model.KBIngestJobDao.UpdateFailureState(
-			job.ID,
-			model.KBIngestJobStatusFailed,
-			errMsg,
-			"enqueue_error",
-			errMsg,
-			nil,
-			false,
-		); updateErr != nil {
-			log.Printf("记录任务 %d 的入队失败状态: %v", job.ID, updateErr)
-		}
-		if updateErr := model.KBDocumentDao.UpdateStatus(doc.ID, model.KBDocumentStatusFailed, errMsg); updateErr != nil {
-			log.Printf("记录文档 %d 的入队失败状态: %v", doc.ID, updateErr)
-		}
-		response.InternalServerError(ctx, c, "failed to enqueue ingest task")
-		return
-	}
-	persistAuditEvent(&model.KBAuditEvent{
-		AuditTraceID: fmt.Sprintf("audit-upload-%d-%d", job.ID, doc.ID),
-		OperatorID:   userID,
-		UserID:       userID,
-		KBID:         kbID,
-		DocumentID:   doc.ID,
-		Action:       govdomain.ActionDocumentUpload,
-		ResourceType: "document",
-		ResourceID:   strconv.FormatUint(doc.ID, 10),
-		AfterData:    fmt.Sprintf(`{"file_name":"%s","job_id":%d}`, doc.FileName, job.ID),
-		Result:       "accepted",
-	})
-
 	response.Success(ctx, c, uploadDocumentResponse{
-		DocumentID: doc.ID,
-		JobID:      job.ID,
-		Status:     string(job.Status),
+		DocumentID: result.DocumentID,
+		JobID:      result.JobID,
+		Status:     result.Status,
+		Reused:     result.Reused,
+		Version:    result.Version,
+		Updated:    result.Updated,
 	})
 }
 
@@ -2247,13 +2155,6 @@ func clampTopK(topK int) int {
 	return topK
 }
 
-func getKnowledgeOSS() (storage.OSS, error) {
-	wd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	return storage.NewLocalOSS(filepath.Join(wd, "uploads", "knowledge"))
-}
 
 func validateKnowledgeFile(fileHeader *multipart.FileHeader) (string, error) {
 	if fileHeader == nil {
@@ -2290,7 +2191,9 @@ func readKnowledgeFile(fileHeader *multipart.FileHeader) ([]byte, string, error)
 		return nil, "", fmt.Errorf("failed to open uploaded file: %w", err)
 	}
 	defer func(file multipart.File) {
-		_ = file.Close()
+		if err := file.Close(); err != nil {
+			log.Printf("关闭上传文件失败: %v", err)
+		}
 	}(file)
 
 	content, err := io.ReadAll(io.LimitReader(file, maxKnowledgeFileSize+1))
@@ -2308,10 +2211,6 @@ func readKnowledgeFile(fileHeader *multipart.FileHeader) ([]byte, string, error)
 	return content, hex.EncodeToString(sum[:]), nil
 }
 
-func buildKnowledgeObjectKey(kbID uint64, fileName string) string {
-	safeName := strings.ReplaceAll(filepath.Base(fileName), " ", "_")
-	return fmt.Sprintf("kb_%d_%d_%s", kbID, time.Now().UnixNano(), safeName)
-}
 
 func resolveRetrieveKBIDs(req retrieveRequest, activeKBIDs []uint64) []uint64 {
 	activeSet := make(map[uint64]struct{}, len(activeKBIDs))

@@ -42,8 +42,8 @@ import (
 )
 
 const (
-	ragServerReadTimeout  = 3 * time.Second
-	ragServerWriteTimeout = 120 * time.Second
+	ragServerReadTimeout            = 3 * time.Second
+	ragServerWriteTimeout           = 120 * time.Second
 	devBypassDefaultTenantID uint64 = 1
 	devBypassDefaultUserID   uint   = 1
 )
@@ -113,23 +113,6 @@ func main() {
 	var messageQueue ragqueue.MessageQueue
 	var consumerCtx context.Context
 	var cancelConsumer context.CancelFunc
-	redisClient := repository.GetRedis()
-	if redisClient != nil {
-		log.Println("[RAG-Server] Initializing MQ...")
-		messageQueue = ragqueue.NewRedisStreamQueue(redisClient, "rag-consumer-group", fmt.Sprintf("rag-consumer-%s", cfg.Host))
-		ragqueue.InitMessageQueue(messageQueue)
-
-		ragConsumer := ragmq.NewRAGConsumer(messageQueue)
-		consumerCtx, cancelConsumer = context.WithCancel(context.Background())
-		go func() {
-			if err := ragConsumer.Start(consumerCtx); err != nil {
-				log.Printf("[RAG-Server] RAG consumer stopped: %v", err)
-			}
-		}()
-		log.Println("[RAG-Server] RAG MQ consumer started")
-	} else {
-		log.Println("[RAG-Server] Warning: Redis client not available, skipping MQ initialization")
-	}
 
 	var milvusManager *milvus.MilvusManager
 	if cfg.RAG.Enabled {
@@ -145,6 +128,27 @@ func main() {
 		log.Println("[RAG-Server] Milvus Manager initialized and healthy")
 	} else {
 		log.Println("[RAG-Server] RAG disabled, skipping Milvus initialization")
+	}
+
+	redisClient := repository.GetRedis()
+	if redisClient != nil {
+		log.Println("[RAG-Server] Initializing MQ...")
+		streamQueue := ragqueue.NewRedisStreamQueue(redisClient, "rag-consumer-group", "")
+		messageQueue = streamQueue
+		ragqueue.InitMessageQueue(messageQueue)
+
+		ragConsumer := ragmq.NewRAGConsumer(messageQueue)
+		consumerCtx, cancelConsumer = context.WithCancel(context.Background())
+		go ragqueue.StartRetryCompensator(consumerCtx)
+		go streamQueue.StartPendingRecovery(consumerCtx)
+		go func() {
+			if err := ragConsumer.Start(consumerCtx); err != nil {
+				log.Printf("[RAG-Server] RAG consumer stopped: %v", err)
+			}
+		}()
+		log.Println("[RAG-Server] RAG MQ consumer started")
+	} else {
+		log.Println("[RAG-Server] Warning: Redis client not available, skipping MQ initialization")
 	}
 
 	// 初始化 Auth Handler 依赖

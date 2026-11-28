@@ -144,3 +144,40 @@ func TestIngestRedeliveryInvalidatesOnlyCompletedJob(t *testing.T) {
 		t.Fatalf("空失效回调应安全跳过: %v", err)
 	}
 }
+
+func TestCompletedDeliverySkipsIndexing(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.KBIngestJob{}); err != nil {
+		t.Fatal(err)
+	}
+	model.SetDBGetter(func() *gorm.DB { return db })
+	t.Cleanup(func() { model.SetDBGetter(nil) })
+	j := model.KBIngestJob{KbID: 2, DocumentID: 3, TenantID: 1, SnapshotVersion: 3, Status: model.KBIngestJobStatusCompleted}
+	if err := db.Create(&j).Error; err != nil {
+		t.Fatal(err)
+	}
+	msg := &Message{Payload: map[string]any{"kb_id": 2, "document_id": 3, "user_id": 9, "job_id": j.ID, "file_path": "旧消息"}}
+	for i := 0; i < 2; i++ {
+		err := handleKnowledgeIngest(context.Background(), msg, nil, func(context.Context, KnowledgeIngestPayload) (int, knowledgeIngestStats, error) {
+			t.Fatal("已完成任务不应进入解析、Embedding 或向量写入")
+			return 0, knowledgeIngestStats{}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPayloadPreservesUint64IDs(t *testing.T) {
+	var fields map[string]any
+	if err := decodePayload([]byte(`{"kb_id":18446744073709551615,"document_id":3,"job_id":4,"user_id":5,"file_path":"文件","snapshot_version":7}`), &fields); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseKnowledgeIngestPayload(fields)
+	if err != nil || got.KBID != ^uint64(0) || got.SnapshotVersion != 7 {
+		t.Fatal(got, err)
+	}
+}

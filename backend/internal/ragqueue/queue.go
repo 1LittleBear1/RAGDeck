@@ -1,12 +1,13 @@
 package ragqueue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"sync"
+	"time"
 )
 
 type MessageType string
@@ -21,14 +22,17 @@ type Message struct {
 }
 
 type KnowledgeIngestPayload struct {
-	UserID          uint   `json:"user_id"`
-	OperatorAdminID uint   `json:"operator_admin_id,omitempty"`
-	KBID            uint64 `json:"kb_id"`
-	DocumentID      uint64 `json:"document_id"`
-	JobID           uint64 `json:"job_id"`
-	FilePath        string `json:"file_path"`
-	FileType        string `json:"file_type"`
-	Collection      string `json:"collection,omitempty"`
+	ClaimStartedAt  time.Time `json:"-"`
+	FileName        string    `json:"-"`
+	SnapshotVersion uint32    `json:"snapshot_version,omitempty"`
+	UserID          uint      `json:"user_id"`
+	OperatorAdminID uint      `json:"operator_admin_id,omitempty"`
+	KBID            uint64    `json:"kb_id"`
+	DocumentID      uint64    `json:"document_id"`
+	JobID           uint64    `json:"job_id"`
+	FilePath        string    `json:"file_path"`
+	FileType        string    `json:"file_type"`
+	Collection      string    `json:"collection,omitempty"`
 }
 
 type MessageQueue interface {
@@ -157,10 +161,13 @@ func IsKnowledgeIngestPaused() bool {
 func PublishKnowledgeIngest(ctx context.Context, payload KnowledgeIngestPayload) error {
 	mq := GetMessageQueue()
 
-	payloadBytes, _ := json.Marshal(payload)
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("编码入库消息: %w", err)
+	}
 	var payloadMap map[string]interface{}
-	if err := json.Unmarshal(payloadBytes, &payloadMap); err != nil {
-		return errors.New("failed to marshal message payload")
+	if err := decodePayload(payloadBytes, &payloadMap); err != nil {
+		return fmt.Errorf("解码入库消息: %w", err)
 	}
 
 	message := &Message{
@@ -170,4 +177,14 @@ func PublishKnowledgeIngest(ctx context.Context, payload KnowledgeIngestPayload)
 
 	log.Printf("[RAG Queue] publishing message type=%s", MessageTypeKnowledgeIngest)
 	return mq.Publish(ctx, message)
+}
+
+// 保留整型主键精度，经动态消息映射转发时仍可还原 uint64。
+func decodePayload(data []byte, out *map[string]any) error {
+	if !json.Valid(data) {
+		return fmt.Errorf("载荷不是有效的 JSON")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(out)
 }

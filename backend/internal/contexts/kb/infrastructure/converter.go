@@ -33,6 +33,7 @@ func ToDomainDocument(doc *model.KBDocument) *domain.Document {
 		return nil
 	}
 	return &domain.Document{
+		ActiveVersion: doc.ActiveVersion, LatestVersion: doc.LatestVersion,
 		ID:               doc.ID,
 		TenantID:         doc.TenantID,
 		KbID:             doc.KbID,
@@ -59,6 +60,7 @@ func ToDomainIngestJob(job *model.KBIngestJob) *domain.IngestJob {
 		return nil
 	}
 	return &domain.IngestJob{
+		SnapshotVersion: job.SnapshotVersion,
 		ID:              job.ID,
 		TenantID:        job.TenantID,
 		KbID:            job.KbID,
@@ -109,6 +111,7 @@ func FromDomainDocument(doc *domain.Document) *model.KBDocument {
 		return nil
 	}
 	return &model.KBDocument{
+		ActiveVersion: doc.ActiveVersion, LatestVersion: doc.LatestVersion,
 		ID:          doc.ID,
 		TenantID:    doc.TenantID,
 		KbID:        doc.KbID,
@@ -131,6 +134,7 @@ func FromDomainIngestJob(job *domain.IngestJob) *model.KBIngestJob {
 		return nil
 	}
 	return &model.KBIngestJob{
+		SnapshotVersion: job.SnapshotVersion,
 		ID:              job.ID,
 		TenantID:        job.TenantID,
 		KbID:            job.KbID,

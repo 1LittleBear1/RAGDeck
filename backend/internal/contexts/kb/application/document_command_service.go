@@ -2,9 +2,10 @@ package application
 
 import (
 	"context"
-	"interview-agents/internal/cache/semantic"
+	"errors"
 	"log"
 
+	"interview-agents/internal/cache/semantic"
 	"interview-agents/internal/contexts/kb/domain"
 )
 
@@ -17,7 +18,6 @@ import (
 //   - Delete：软删文档、删除向量、审计。
 type DocumentCommandService struct {
 	docRepo          domain.DocumentRepository
-	jobRepo          domain.IngestJobRepository
 	kbRepo           domain.KnowledgeBaseRepository
 	collectionBinder *CollectionBindingService
 	publisher        domain.IngestPublisher
@@ -31,7 +31,7 @@ type DocumentCommandService struct {
 // NewDocumentCommandService 创建文档命令应用服务。
 func NewDocumentCommandService(
 	docRepo domain.DocumentRepository,
-	jobRepo domain.IngestJobRepository,
+	_ domain.IngestJobRepository, // 兼容旧构造参数，任务与版本已在同一事务中创建。
 	kbRepo domain.KnowledgeBaseRepository,
 	collectionBinder *CollectionBindingService,
 	publisher domain.IngestPublisher,
@@ -43,7 +43,6 @@ func NewDocumentCommandService(
 ) *DocumentCommandService {
 	return &DocumentCommandService{
 		docRepo:          docRepo,
-		jobRepo:          jobRepo,
 		kbRepo:           kbRepo,
 		collectionBinder: collectionBinder,
 		publisher:        publisher,
@@ -79,21 +78,18 @@ func (s *DocumentCommandService) Upload(ctx context.Context, cmd UploadDocumentC
 
 	// 文件去重检查
 	existingDoc, err := s.docRepo.GetByFileHash(ctx, cmd.KBID, cmd.Hash)
-	if err == nil && existingDoc != nil {
-		jobID := uint64(0)
-		if job, jobErr := s.jobRepo.GetLatestByDocumentID(ctx, existingDoc.ID); jobErr == nil && job != nil {
-			jobID = job.ID
-		}
-		return UploadDocumentResult{
-			DocumentID: existingDoc.ID,
-			JobID:      jobID,
-			Status:     string(existingDoc.Status),
-			Reused:     true,
-		}, nil
+	if err != nil {
+		return UploadDocumentResult{}, err
 	}
-
+	if existingDoc != nil && (existingDoc.Status == domain.DocumentStatusPending || existingDoc.Status == domain.DocumentStatusProcessing || existingDoc.Status == domain.DocumentStatusCompleted) {
+		r := UploadDocumentResult{DocumentID: existingDoc.ID, Status: string(existingDoc.Status), Reused: true, Version: existingDoc.ActiveVersion}
+		if existingDoc.LastIngestJobID != nil {
+			r.JobID = *existingDoc.LastIngestJobID
+		}
+		return r, nil
+	}
 	// 上传文件到存储
-	stored, err := s.storage.PutObject(ctx, buildObjectKey(cmd.KBID, cmd.FileName), cmd.Content, "")
+	stored, err := s.storage.PutObject(ctx, buildObjectKey(cmd.KBID, cmd.FileName), cmd.Content, cmd.ContentType)
 	if err != nil {
 		return UploadDocumentResult{}, err
 	}
@@ -123,24 +119,33 @@ func (s *DocumentCommandService) Upload(ctx context.Context, cmd UploadDocumentC
 		Status:     domain.JobStatusPending,
 	}
 
-	// 事务内创建 doc 和 job
-	if err := s.txManager.ExecuteInTx(ctx, func(ctx context.Context) error {
-		if err := s.docRepo.CreateInTx(ctx, doc); err != nil {
-			return err
+	var reservation domain.UploadReservation
+	err = s.txManager.ExecuteInTx(ctx, func(ctx context.Context) error {
+		var stageErr error
+		reservation, stageErr = s.docRepo.StageUpload(ctx, cmd.DocumentID, doc, job)
+		return stageErr
+	})
+	if err != nil || reservation.Reused {
+		// 提交结果不确定时保留已分配任务的源文件，供恢复核对。
+		if err == nil || reservation.JobID == 0 {
+			if removeErr := s.fileRemover.Remove(stored.StoragePath); removeErr != nil {
+				log.Printf("清理未使用的上传文件失败: %v", removeErr)
+			}
 		}
-		job.DocumentID = doc.ID
-		if err := s.jobRepo.CreateInTx(ctx, job); err != nil {
-			return err
+		if err != nil {
+			return UploadDocumentResult{}, err
 		}
-		return nil
-	}); err != nil {
-		// 事务失败时清理已上传文件
-		_ = s.fileRemover.Remove(stored.StoragePath)
-		return UploadDocumentResult{}, err
+		return UploadDocumentResult{
+			DocumentID: reservation.DocumentID,
+			JobID:      reservation.JobID,
+			Version:    reservation.Version,
+			Reused:     true,
+			Status:     reservation.Status,
+		}, nil
 	}
-
 	// 发布入库消息
 	publishErr := s.publisher.Publish(ctx, domain.IngestPayload{
+		SnapshotVersion: job.SnapshotVersion,
 		UserID:          cmd.Scope.UserID,
 		OperatorAdminID: cmd.Scope.UserID,
 		KBID:            cmd.KBID,
@@ -155,22 +160,14 @@ func (s *DocumentCommandService) Upload(ctx context.Context, cmd UploadDocumentC
 			job.ID, doc.ID, cmd.KBID, cmd.Scope.UserID, publishErr)
 		errMsg := "failed to enqueue ingest task: " + publishErr.Error()
 		// 发布失败补偿：标记 job/doc 为 failed
-		_ = s.jobRepo.UpdateFailureState(
-			ctx,
-			job.ID,
-			domain.JobStatusFailed,
-			errMsg,
-			"enqueue_error",
-			errMsg,
-			nil,
-			false,
-		)
-		_ = s.docRepo.UpdateStatus(ctx, doc.ID, domain.DocumentStatusFailed, errMsg)
+		if e := s.docRepo.FailEnqueue(ctx, job, domain.JobStatusPending, errMsg); e != nil {
+			return UploadDocumentResult{}, errors.Join(ErrPublishIngestFailed, e)
+		}
 		return UploadDocumentResult{}, ErrPublishIngestFailed
 	}
 
 	// 记录审计事件
-	_ = s.auditRecorder.Record(ctx, &domain.AuditEvent{
+	if err := s.auditRecorder.Record(ctx, &domain.AuditEvent{
 		AuditTraceID: formatUploadAuditTraceID(job.ID, doc.ID),
 		OperatorID:   cmd.Scope.UserID,
 		UserID:       cmd.Scope.UserID,
@@ -181,9 +178,11 @@ func (s *DocumentCommandService) Upload(ctx context.Context, cmd UploadDocumentC
 		ResourceID:   formatUint64(doc.ID),
 		AfterData:    formatUploadAfterData(doc.FileName, job.ID),
 		Result:       "accepted",
-	})
+	}); err != nil {
+		log.Printf("记录上传审计失败: %v", err)
+	}
 
-	return UploadDocumentResult{
+	return UploadDocumentResult{Version: job.SnapshotVersion, Updated: reservation.Updated,
 		DocumentID: doc.ID,
 		JobID:      job.ID,
 		Status:     string(job.Status),
