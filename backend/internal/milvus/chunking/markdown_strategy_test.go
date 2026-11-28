@@ -2,8 +2,10 @@ package chunking
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cloudwego/eino-ext/components/document/transformer/splitter/recursive"
 	"github.com/cloudwego/eino/schema"
@@ -224,5 +226,198 @@ func assertParentChildMetadata(t *testing.T, chunk *schema.Document) {
 	}
 	if got := chunk.MetaData["parent_build_version"]; got != "phase3-parent-child-v1" {
 		t.Fatalf("parent_build_version = %v", got)
+	}
+}
+
+type unexpectedFallback struct{}
+
+func (unexpectedFallback) SplitMarkdownDocument(context.Context, *schema.Document) ([]*schema.Document, error) {
+	return nil, fmt.Errorf("unexpected recursive fallback")
+}
+
+func splitForTest(t *testing.T, content string, req Request) []*schema.Document {
+	t.Helper()
+	req.Document = &documentparser.NormalizedDocument{ContentMarkdown: content}
+	chunks, err := NewMarkdownStrategy(unexpectedFallback{}).Split(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chunks
+}
+
+func TestLongCodeRepeatsFenceAndPreservesSource(t *testing.T) {
+	for _, opener := range []string{"```go", "~~~yaml"} {
+		closeLine := opener[:3]
+		body := "func first() {\n\treturn\n}\n\n" + strings.Repeat("  # 中文缩进\n", 18) + "  end\n"
+		source := opener + "\n" + body + closeLine
+		chunks := splitForTest(t, source, Request{MaxChunkRunes: 65})
+		if len(chunks) < 2 {
+			t.Fatal("expected continuation")
+		}
+		var recovered strings.Builder
+		next := 0
+		for i, c := range chunks {
+			if c.MetaData["content_type"] != "code" || c.MetaData["chunk_index"] != i ||
+				!strings.HasPrefix(c.Content, opener+"\n") || !strings.HasSuffix(c.Content, "\n"+closeLine) || utf8.RuneCountInString(c.Content) > 65 {
+				t.Fatalf("%q %+v", c.Content, c.MetaData)
+			}
+			recovered.WriteString(strings.TrimSuffix(strings.TrimPrefix(c.Content, opener+"\n"), closeLine))
+			start, end := readIntMetadata(c.MetaData, "child_start_offset"), readIntMetadata(c.MetaData, "child_end_offset")
+			if start != next || end <= start || end > len(source) {
+				t.Fatalf("span %d:%d after %d", start, end, next)
+			}
+			next = end
+		}
+		if next != len(source) || recovered.String() != body {
+			t.Fatalf("recovered=%q", recovered.String())
+		}
+	}
+}
+
+func TestMarkdownTableRepeatsHeaderAndDataOnce(t *testing.T) {
+	const header = "| 地区 | 条件 |\n| --- | --- |"
+	rows := ""
+	for i := 0; i < 24; i++ {
+		rows += fmt.Sprintf("\n| 区%02d | 保留 |", i)
+	}
+	chunks := splitForTest(t, header+rows, Request{MaxChunkRunes: 80})
+	if len(chunks) < 2 {
+		t.Fatal("expected continuation")
+	}
+	var got strings.Builder
+	for i, c := range chunks {
+		if c.MetaData["chunk_index"] != i || c.MetaData["content_type"] != "table" || !strings.HasPrefix(c.Content, header+"\n") {
+			t.Fatalf("%q %+v", c.Content, c.MetaData)
+		}
+		got.WriteString(strings.TrimPrefix(c.Content, header))
+	}
+	if got.String() != rows {
+		t.Fatalf("rows %q", got.String())
+	}
+}
+
+func TestPolicyHierarchyAndChineseRuneBudget(t *testing.T) {
+	text := "第一章 总则\n管理要求。\n第一条 申请。\n第二条 复核。\n第二章 附则\n施行日期。"
+	chunks := splitForTest(t, text, Request{Profile: "strict_policy"})
+	paths := []string{"第一章 总则", "第一章 总则 > 第一条", "第一章 总则 > 第二条", "第二章 附则"}
+	if len(chunks) != len(paths) {
+		t.Fatalf("chunks=%d", len(chunks))
+	}
+	for i, c := range chunks {
+		if c.MetaData["content_type"] != "text" || c.MetaData["section_path"] != paths[i] || c.MetaData["hierarchy_path"] != paths[i] || c.MetaData["chunk_index"] != i {
+			t.Fatalf("%+v", c.MetaData)
+		}
+	}
+	source := "# 指南\n\n" + strings.Repeat("中", 600)
+	chunks = splitForTest(t, source, Request{})
+	if len(chunks) != 1 || chunks[0].Content != source || approximateTokenCount(strings.Repeat("中", 600)) != 600 {
+		t.Fatal("unexpected rune or token count")
+	}
+	if approximateTokenCount("中文 API") != 3 {
+		t.Fatal("unexpected mixed token count")
+	}
+}
+
+func TestProfilesAndMixedContent(t *testing.T) {
+	code := "```txt\n" + strings.Repeat("字", 1250) + "\n```"
+	if got := splitForTest(t, code, Request{Profile: "tech_doc"}); len(got) != 1 || got[0].Content != code {
+		t.Fatal("expected atomic tech code block")
+	}
+	chunks := splitForTest(t, "## 接口\n\n说明。\n\n~~~go\nfunc demo() {}\n~~~", Request{})
+	if len(chunks) != 1 || chunks[0].MetaData["content_type"] != "mixed" || chunks[0].MetaData["section_path"] != "接口" {
+		t.Fatalf("%+v", chunks)
+	}
+	for profile, limit := range map[string]int{"": 800, "general": 800, "strict_policy": 500, "tech_doc": 1000} {
+		if (Request{Profile: profile}).chunkLimit() != limit {
+			t.Fatal(profile)
+		}
+	}
+}
+
+func TestHeadingBeforeSplitGoBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name, body  string
+		keepHeading bool
+	}{
+		{"多段函数", strings.Repeat("func 示例() {\n\treturn\n}\n\n", 200), true},
+		{"字节已满", "//" + strings.Repeat("字", 3000) + "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const heading = "### 示例代码\n\n"
+			const open = "```go\n"
+			const close = "\n```"
+			source := heading + open + tc.body + "```"
+			chunks := splitForTest(t, source, Request{Profile: "tech_doc"})
+			if len(chunks) < 2 {
+				t.Fatal("长代码块应当拆分")
+			}
+			wantStart := len(heading)
+			if tc.keepHeading {
+				wantStart = 0
+			}
+			if chunks[0].MetaData["child_start_offset"] != wantStart {
+				t.Fatalf("首片起点 = %v，期望 %d", chunks[0].MetaData["child_start_offset"], wantStart)
+			}
+			for i, c := range chunks {
+				prefix := open
+				if i == 0 && tc.keepHeading {
+					prefix = heading + open
+				}
+				if !strings.HasPrefix(c.Content, prefix) || !strings.HasSuffix(c.Content, close) ||
+					len(c.Content) > defaultMaxChunkContentBytes || c.MetaData["section_path"] != "示例代码" ||
+					c.MetaData["section_segment_index"] != i || c.MetaData["section_segment_count"] != len(chunks) {
+					t.Fatalf("切片 %d 围栏、字节数或元数据异常：%+v", i, c.MetaData)
+				}
+			}
+		})
+	}
+}
+
+func TestFeishuEscapesInHeadingPath(t *testing.T) {
+	source := "# 6\\.向量数据库持久化\n\n##### 向量数据库方案（PostgreSQL \\+ pgvector）\n\n正文。"
+	chunks := splitForTest(t, source, Request{})
+	const title = "向量数据库方案（PostgreSQL + pgvector）"
+	if len(chunks) != 1 || chunks[0].MetaData["section_title"] != title ||
+		chunks[0].MetaData["section_path"] != "6.向量数据库持久化 > "+title {
+		t.Fatalf("标题路径未正确还原：%+v", chunks)
+	}
+}
+
+func TestHeadingPathKeepsInlineCodeEscapes(t *testing.T) {
+	chunks := splitForTest(t, "# 6\\.配置 `dir\\.local\\chat.yaml`\n\n正文", Request{})
+	if len(chunks) != 1 || chunks[0].MetaData["section_path"] != `6.配置 dir\.local\chat.yaml` {
+		t.Fatalf("标题路径破坏了行内代码：%+v", chunks)
+	}
+}
+
+func TestHeadingOnlyDocumentSkipsRecursiveFallback(t *testing.T) {
+	chunks := splitForTest(t, "# 手册\n\n## 截图\n", Request{})
+	if len(chunks) != 0 {
+		t.Fatalf("纯标题文档产生 %d 个切片", len(chunks))
+	}
+}
+
+func TestIsOrphanMarkdownHeading(t *testing.T) {
+	for _, source := range []string{"### 标题", " # 一级\r\n\r\n  ### 二级 ###", "标题\n====", "###"} {
+		if !IsOrphanMarkdownHeading(source) {
+			t.Errorf("漏报纯标题：%q", source)
+		}
+	}
+	for _, source := range []string{"\n ", "#配置", "    # 缩进代码", "~~~sh\n# 注释\n~~~", "## 标题\n正文", "---"} {
+		if IsOrphanMarkdownHeading(source) {
+			t.Errorf("误报纯标题：%q", source)
+		}
+	}
+}
+
+func TestHeadingSegmentFilteredBeforeNumbering(t *testing.T) {
+	chunks := splitForTest(t, "## 截图示例\n\n第一段文字。\n\n第二段文字。", Request{MaxChunkRunes: 8})
+	if len(chunks) != 2 {
+		t.Fatalf("期望只保留两段正文，实际有 %d 片", len(chunks))
+	}
+	for i, chunk := range chunks {
+		if chunk.MetaData["section_segment_index"] != i || chunk.MetaData["section_segment_count"] != 2 {
+			t.Fatalf("删除独立标题后的片号异常：%+v", chunk.MetaData)
+		}
 	}
 }

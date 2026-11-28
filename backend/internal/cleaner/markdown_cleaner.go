@@ -2,7 +2,13 @@ package cleaner
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark/util"
+
+	"interview-agents/internal/documentparser"
 )
 
 // MarkdownCleaner Markdown 专用清洗器。
@@ -42,7 +48,7 @@ func (c *MarkdownCleaner) Clean(ctx context.Context, raw string, opts CleanOptio
 
 	// Step A1: 编码标准化
 	before := len(current)
-	current = normalizeEncoding(current)
+	current = documentparser.MapMarkdownProse(current, normalizeEncoding)
 	report.AddStep("encoding_normalization", before, len(current), "统一换行符、移除BOM/NULL/控制字符")
 
 	// Step A2: YAML front matter 移除
@@ -75,12 +81,12 @@ func (c *MarkdownCleaner) Clean(ctx context.Context, raw string, opts CleanOptio
 
 	// Step A5: 空行压缩
 	before = len(current)
-	current = compressBlankLines(current, opts.MaxConsecutiveBlankLines)
+	current = documentparser.MapMarkdownProse(current, func(prose string) string { return compressBlankLines(prose, opts.MaxConsecutiveBlankLines) })
 	report.AddStep("blank_lines_compression", before, len(current), "连续空行压缩")
 
 	// Step A6: 行尾空白清理
 	before = len(current)
-	current = trimTrailingSpaces(current)
+	current = documentparser.MapMarkdownProse(current, trimTrailingSpaces)
 	report.AddStep("trailing_spaces_trim", before, len(current), "行尾空白清理")
 
 	// Step A7: 移除首尾空行
@@ -127,7 +133,10 @@ func stripYAMLFrontMatter(raw string) string {
 //   - 保留 <code>/<pre>/<table> 标签
 //   - 行内 style 属性移除
 func stripMarkdownHTML(raw string) string {
-	s := raw
+	return documentparser.MapMarkdownProse(raw, cleanProseHTML)
+}
+
+func cleanProseHTML(s string) string {
 
 	// 1. 移除 <script>...</script> 和 <style>...</style>（整段）
 	s = htmlScriptStylePattern.ReplaceAllString(s, "")
@@ -150,21 +159,31 @@ func stripMarkdownHTML(raw string) string {
 
 // stripMarkdownImages 处理 Markdown 图片和引用链接。
 // 规则:
-//   - ![alt](url) → alt 非空保留为 [图片: alt]，alt 为空则移除整行
+//   - 仅保留有语义的图片描述，空描述和默认截图名随图片标记移除
 //   - 引用定义 [n]: url → 移除整行
 func stripMarkdownImages(raw string) string {
-	s := raw
+	return documentparser.MapMarkdownProse(raw, cleanProseImages)
+}
 
-	// 处理图片: ![alt](url)
-	if mdImagePattern.MatchString(s) {
-		s = mdImagePattern.ReplaceAllStringFunc(s, func(match string) string {
-			matches := mdImagePattern.FindStringSubmatch(match)
-			if len(matches) >= 2 && matches[1] != "" {
-				return "[图片: " + matches[1] + "]"
-			}
-			return ""
-		})
+// 常见导出工具用序号或时间戳命名截图，完整匹配以保留含业务描述的名称。
+var defaultScreenshotName = regexp.MustCompile(`(?i)^(?:image|img|screenshot|屏幕截图|微信图片|未命名(?:文件|图片)?)[0-9 _().:：年月日时分秒-]*(?:\.(?:png|jpe?g|gif|bmp|webp|heic|tiff?))?$`)
+
+// 图片描述中的转义右方括号属于描述本身，不能当作描述的结束标记。
+var escapedAltImage = regexp.MustCompile(`!\[((?:\\.|[^\]\\])*)\]\([^)]+\)`)
+
+func cleanProseImages(s string) string {
+	pattern := mdImagePattern
+	if strings.Contains(s, `\]`) {
+		pattern = escapedAltImage
 	}
+	s = pattern.ReplaceAllStringFunc(s, func(match string) string {
+		rawAlt := pattern.FindStringSubmatch(match)[1]
+		alt := strings.TrimSpace(string(util.UnescapePunctuations([]byte(rawAlt))))
+		if alt == "" || defaultScreenshotName.MatchString(alt) {
+			return ""
+		}
+		return "[图片: " + alt + "]"
+	})
 
 	// 处理引用定义: [1]: url（按行处理）
 	lines := strings.Split(s, "\n")
@@ -182,3 +201,32 @@ func stripMarkdownImages(raw string) string {
 
 // 编译时检查接口实现
 var _ Cleaner = (*MarkdownCleaner)(nil)
+
+// 显式页码常见于导出的公文文本，保留没有页码标记的数字正文。
+var textPageLabel = regexp.MustCompile(`(?im)^[ \t]*(?:第[ \t]*[0-9]+[ \t]*页|page[ \t]+[0-9]+[ \t]+of[ \t]+[0-9]+)[ \t]*\r?$`)
+
+// CleanParsedDocument 执行清洗并保留解析告警。仅本地文档可通过重建表格安全替换正文。
+func CleanParsedDocument(ctx context.Context, doc *documentparser.NormalizedDocument, pipeline *Pipeline) error {
+	original := doc.ContentMarkdown
+	cleaned, report, err := pipeline.Run(ctx, original, doc.Source.FileType, nil)
+	if report != nil {
+		doc.Quality.Score = report.QualityScore
+		doc.Quality.Warnings = append(doc.Quality.Warnings, report.Warnings...)
+	}
+	if err != nil {
+		return err
+	}
+	if doc.Source.FileType == "txt" && pipeline.defaultOpts.RemoveHeaderFooter {
+		cleaned = documentparser.MapMarkdownProse(cleaned, func(prose string) string { return textPageLabel.ReplaceAllString(prose, "") })
+	}
+	if documentparser.IsLocalType(doc.Source.FileType) && cleaned != original {
+		if strings.TrimSpace(cleaned) == "" {
+			return fmt.Errorf("cleaning removed all document content")
+		}
+		if doc.ContentMarkdownRaw == "" {
+			doc.ContentMarkdownRaw = original
+		}
+		doc.ContentMarkdown, doc.Tables = documentparser.NormalizeMarkdownPipeTables(cleaned)
+	}
+	return nil
+}

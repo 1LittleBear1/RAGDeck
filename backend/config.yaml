@@ -83,7 +83,7 @@ rag:
     enable_vector_ops: false
     enable_governance_alerts: false
     enable_semantic_cache: false
-    enable_cleaning: false
+    enable_cleaning: true
     cleaner_shadow_mode: false
   semantic_cache:
     similarity_threshold: 0.92
@@ -134,15 +134,15 @@ rag:
     canary_percent: 5
     batch_percent: 25
   cleaner:
-    remove_header_footer: false
-    merge_broken_lines: false
+    remove_header_footer: true
+    merge_broken_lines: true
     strip_html: true
     strip_front_matter: true
     max_consecutive_blank_lines: 3
     min_valid_char_ratio: 0.3
     enable_dedup: true
     simhash_threshold: 4
-    enable_pii_redaction: true
+    enable_pii_redaction: false
     verbose: false
     user_allowlist: []
 
@@ -188,7 +188,7 @@ DocumentSplitter:
     - "! "
     - "? "
   KeepType: 0
-  ContextualEmbeddingEnabled: false
+  ContextualEmbeddingEnabled: true
   ContextualEmbeddingStrategy: "title_section_v1"
   ContextualEmbeddingMaxPrefixChars: 400
   ContextualEmbeddingMaxContentChars: 3000

@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 	"golang.org/x/text/unicode/norm"
 
 	"interview-agents/internal/documentparser"
@@ -41,12 +44,17 @@ func Normalize(doc *documentparser.NormalizedDocument) (*documentparser.Normaliz
 	applied := make([]string, 0)
 	warnings := make([]string, 0)
 	content := raw
+	// 本地清洗后的正文用于切分，原始解析文本仅用于审计。
+	if documentparser.IsLocalType(doc.Source.FileType) && doc.ContentMarkdown != "" {
+		content = doc.ContentMarkdown
+	}
 
 	content = applyRule(content, normalizeUnicodeAndLineEndings, "unicode-whitespace", &applied)
+	content = applyRule(content, cleanMarkdownProseEscapes, "markdown-escape-cleanup", &applied)
 	content = applyRule(content, normalizeLineNoise, "parser-noise", &applied)
 	content = applyRule(content, normalizeHeadings, "heading-cleanup", &applied)
 	content = applyRule(content, normalizeHeadingContinuations, "heading-continuation-merge", &applied)
-	content = strings.TrimSpace(blankLines.ReplaceAllString(content, "\n\n"))
+	content = documentparser.TrimMarkdownSpace(documentparser.MapMarkdownProse(content, func(prose string) string { return blankLines.ReplaceAllString(prose, "\n\n") }))
 	content, tables := normalizeTablesAndSpans(content, doc.Tables, &applied)
 
 	out := *doc
@@ -111,11 +119,50 @@ func mergeTableMetadata(existing, parsed []documentparser.NormalizedTable) []doc
 }
 
 func applyRule(content string, fn func(string) string, rule string, applied *[]string) string {
-	next := fn(content)
+	next := documentparser.MapMarkdownProse(content, fn)
 	if next != content {
 		*applied = append(*applied, rule)
 	}
 	return next
+}
+
+var markdownEscapes = strings.NewReplacer(
+	`\\`, `\\`, `\.`, ".", `\+`, "+", `\-`, "-", `\(`, "(", `\)`, ")",
+	`\[`, "[", `\]`, "]", `\!`, "!",
+)
+
+// UnescapeMarkdownPunctuation 还原导出正文、标题和图片描述中的标点，保留成对反斜杠。
+func UnescapeMarkdownPunctuation(content string) string {
+	return markdownEscapes.Replace(content)
+}
+
+func cleanMarkdownProseEscapes(prose string) string {
+	if !strings.Contains(prose, `\`) {
+		return prose
+	}
+	if !strings.ContainsRune(prose, '`') {
+		return UnescapeMarkdownPunctuation(prose)
+	}
+	// 按解析器识别的行内代码原文范围跳过替换，支持多反引号、跨行及未配对的反引号。
+	root := goldmark.New().Parser().Parse(text.NewReader([]byte(prose)))
+	var out strings.Builder
+	start := 0
+	err := ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering || node.Kind() != ast.KindCodeSpan {
+			return ast.WalkContinue, nil
+		}
+		first := node.FirstChild().(*ast.Text).Segment.Start
+		last := node.LastChild().(*ast.Text).Segment.Stop
+		out.WriteString(UnescapeMarkdownPunctuation(prose[start:first]))
+		out.WriteString(prose[first:last])
+		start = last
+		return ast.WalkSkipChildren, nil
+	})
+	if err != nil {
+		return prose
+	}
+	out.WriteString(UnescapeMarkdownPunctuation(prose[start:]))
+	return out.String()
 }
 
 func normalizeUnicodeAndLineEndings(content string) string {
@@ -196,7 +243,8 @@ func parseHeading(line string) (string, string, bool) {
 
 func normalizeHeadingTitle(title string) string {
 	title = strings.TrimSpace(title)
-	title = strings.Trim(title, "*_`")
+	// 保留标题里的行内代码定界符，重复规范化时仍可识别其中的路径与转义。
+	title = strings.Trim(title, "*_")
 	title = strings.TrimSpace(title)
 	title = regexp.MustCompile(`^(\d+(?:\.\d+)*)([^\d\s.])`).ReplaceAllString(title, "$1 $2")
 	title = cjkHeadingSpace.ReplaceAllString(title, "$1$2")
