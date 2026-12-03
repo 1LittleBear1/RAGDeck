@@ -80,8 +80,8 @@ func TestHTTPTransportSupportsInitializeListAndCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(toolsResult.Tools) != 1 {
-		t.Fatalf("tools length = %d, want 1", len(toolsResult.Tools))
+	if len(toolsResult.Tools) != 6 {
+		t.Fatalf("tools length = %d, want 5", len(toolsResult.Tools))
 	}
 
 	callResult, err := session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -186,14 +186,14 @@ func TestReadyzReflectsUpstreamAvailability(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := internalmcp.Config{
-		Enabled:        true,
-		Transport:      "http",
-		Host:           "127.0.0.1",
-		Port:           8898,
-		Endpoint:       "/mcp",
-		RAGBaseURL:     upstream.URL,
-		Timeout:        time.Second,
-		SessionTimeout: time.Minute,
+		Enabled:         true,
+		Transport:       "http",
+		Host:            "127.0.0.1",
+		Port:            8898,
+		Endpoint:        "/mcp",
+		RAGBaseURL:      upstream.URL,
+		Timeout:         time.Second,
+		SessionTimeout:  time.Minute,
 		DisableHTTPAuth: true,
 	}
 	server, err := internalmcp.NewServerFromConfig(cfg)

@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	defaultTransport       = "http"
-	defaultHost            = "127.0.0.1"
-	defaultPort            = 8898
-	defaultEndpoint        = "/mcp"
-	defaultUpstreamTimeout = 5 * time.Second
+	DefaultHTTPMaxBodyBytes int64 = 1 << 20
+	defaultTransport              = "http"
+	defaultHost                   = "127.0.0.1"
+	defaultPort                   = 8898
+	defaultEndpoint               = "/mcp"
+	defaultUpstreamTimeout        = 5 * time.Second
 )
 
 // Config MCP Server 运行配置，涵盖传输模式、监听地址、上游 RAG 连接、安全策略和超时控制等。
@@ -35,6 +36,8 @@ type Config struct {
 	DisableHTTPAuth     bool
 	SessionTimeout      time.Duration
 	RequireOriginHeader bool
+	HTTPJSONResponse    bool
+	HTTPMaxBodyBytes    int64
 }
 
 // LoadConfigFromEnv 从环境变量加载 MCP Server 配置，解析完成后自动执行校验。
@@ -67,7 +70,16 @@ func LoadConfigFromEnv() (Config, error) {
 		sessionTimeout = time.Duration(parsed) * time.Millisecond
 	}
 
+	maxBody, err := strconv.ParseInt(defaultStringEnv("MCP_HTTP_MAX_BODY_BYTES", strconv.FormatInt(DefaultHTTPMaxBodyBytes, 10)), 10, 64)
+	if err != nil || maxBody == 0 {
+		return Config{}, fmt.Errorf("MCP_HTTP_MAX_BODY_BYTES must be between 1024 and 16777216")
+	}
+	jsonResponse, err := strconv.ParseBool(defaultStringEnv("MCP_HTTP_JSON_RESPONSE", "true"))
+	if err != nil {
+		return Config{}, fmt.Errorf("MCP_HTTP_JSON_RESPONSE must be a boolean")
+	}
 	cfg := Config{
+		HTTPJSONResponse: jsonResponse, HTTPMaxBodyBytes: maxBody,
 		Enabled:             readBoolEnv("MCP_ENABLED", true),
 		AppEnv:              strings.ToLower(strings.TrimSpace(defaultStringEnv("APP_ENV", "dev"))),
 		Transport:           strings.ToLower(strings.TrimSpace(defaultStringEnv("MCP_TRANSPORT", defaultTransport))),
@@ -93,6 +105,9 @@ func LoadConfigFromEnv() (Config, error) {
 // Validate 校验配置合法性，包括传输模式、生产环境安全约束、上游 URL 格式和端口范围等。
 // 校验失败时返回描述性 error。
 func (c Config) Validate() error {
+	if c.HTTPMaxBodyBytes != 0 && (c.HTTPMaxBodyBytes < 1024 || c.HTTPMaxBodyBytes > 16<<20) {
+		return fmt.Errorf("MCP_HTTP_MAX_BODY_BYTES must be between 1024 and 16777216")
+	}
 	if !c.Enabled {
 		return fmt.Errorf("MCP_ENABLED is false")
 	}

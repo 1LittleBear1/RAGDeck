@@ -120,6 +120,7 @@ func TestMapStatus(t *testing.T) {
 		{status: http.StatusUnauthorized, code: "unauthorized"},
 		{status: http.StatusForbidden, code: "forbidden"},
 		{status: http.StatusNotFound, code: "not_found"},
+		{status: 409, code: "conflict"}, {status: 413, code: "payload_too_large"}, {status: 422, code: "unprocessable_entity"}, {status: 502, code: "bad_gateway", retryable: true},
 		{status: http.StatusTooManyRequests, code: "rate_limited", retryable: true},
 		{status: http.StatusServiceUnavailable, code: "backend_unavailable", retryable: true},
 		{status: http.StatusGatewayTimeout, code: "backend_timeout", retryable: true},

@@ -2,9 +2,11 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"time"
@@ -66,9 +68,14 @@ func NewHTTPHandler(cfg internalmcp.Config, server *mcp.Server, logger *log.Logg
 	}, &mcp.StreamableHTTPOptions{
 		SessionTimeout: cfg.SessionTimeout,
 		Stateless:      true,
+		JSONResponse:   cfg.HTTPJSONResponse,
 	})
 
-	var endpointHandler http.Handler = mcpHandler
+	maxBytes := cfg.HTTPMaxBodyBytes
+	if maxBytes == 0 {
+		maxBytes = internalmcp.DefaultHTTPMaxBodyBytes
+	}
+	endpointHandler := limitRequestBody(mcpHandler, maxBytes)
 	if !cfg.DisableHTTPAuth {
 		endpointHandler = mcpauth.RequireBearerToken(passThroughTokenVerifier(), nil)(endpointHandler)
 	}
@@ -82,6 +89,37 @@ func NewHTTPHandler(cfg internalmcp.Config, server *mcp.Server, logger *log.Logg
 		mux.Handle("/metrics", promhttp.Handler())
 	}
 	return mux
+}
+
+// limitRequestBody 在 SDK 读包前限制流式请求，统一返回 JSON 413。
+func limitRequestBody(next http.Handler, maxBytes int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tooLarge := func() {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "payload_too_large"})
+		}
+		if r.ContentLength > maxBytes {
+			tooLarge()
+			return
+		}
+		// 已知长度由 net/http 限定读取范围；分块请求必须先读到边界才能判断是否超限。
+		if r.Body != nil && r.ContentLength >= 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+		} else if r.Body != nil {
+			body := http.MaxBytesReader(w, r.Body, maxBytes)
+			data, err := io.ReadAll(body)
+			if err != nil {
+				var limitErr *http.MaxBytesError
+				if errors.As(err, &limitErr) {
+					tooLarge()
+				} else {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+				}
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(data))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func healthzHandler(w http.ResponseWriter, _ *http.Request) {
@@ -129,13 +167,14 @@ func passThroughTokenVerifier() mcpauth.TokenVerifier {
 }
 
 func withRequestLogging(next http.Handler, logger *log.Logger) http.Handler {
-	if logger == nil {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		startedAt := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, statusCode: http.StatusOK}
+		recorder.secureHeaders()
 		next.ServeHTTP(recorder, r)
+		if logger == nil {
+			return
+		}
 		logger.Printf(
 			"http request method=%s path=%s status=%d duration_ms=%d origin=%q auth=%s",
 			r.Method,
@@ -151,13 +190,31 @@ func withRequestLogging(next http.Handler, logger *log.Logger) http.Handler {
 type statusRecorder struct {
 	http.ResponseWriter
 	statusCode int
+	committed  bool
 }
 
 func (r *statusRecorder) WriteHeader(statusCode int) {
+	if r.committed {
+		return
+	}
+	r.committed = true
+	r.secureHeaders()
 	r.statusCode = statusCode
 	r.ResponseWriter.WriteHeader(statusCode)
 }
 
+// SDK 会设置自身缓存策略，提交响应头时统一补齐敏感响应的缓存限制。
+func (r *statusRecorder) secureHeaders() {
+	r.Header().Set("X-Content-Type-Options", "nosniff")
+	r.Header().Set("Cache-Control", "no-store, no-transform")
+}
+func (r *statusRecorder) Write(data []byte) (int, error) {
+	if !r.committed {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.ResponseWriter.Write(data)
+}
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 func writeJSON(w http.ResponseWriter, statusCode int, payload interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)

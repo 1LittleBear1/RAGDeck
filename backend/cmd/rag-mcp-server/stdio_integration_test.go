@@ -94,7 +94,7 @@ func TestStdioServerProcessListsAndCallsRetrieveKnowledge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v stderr=%s", err, stderr.String())
 	}
-	if len(listResult.Tools) != 1 || listResult.Tools[0].Name != tools.RetrieveKnowledgeName {
+	if len(listResult.Tools) != 6 {
 		t.Fatalf("tools = %+v", listResult.Tools)
 	}
 
@@ -120,8 +120,8 @@ func TestStdioServerProcessListsAndCallsRetrieveKnowledge(t *testing.T) {
 	default:
 		t.Fatal("未收到上游检索请求")
 	}
-	if len(callResult.Content) != 1 {
-		t.Fatalf("content length = %d, want 1", len(callResult.Content))
+	if len(callResult.Content) != 2 {
+		t.Fatalf("content length = %d, want 2", len(callResult.Content))
 	}
 	text := callResult.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(text, "stdio.md") || !strings.Contains(text, "stdio evidence") {

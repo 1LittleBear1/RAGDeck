@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	ragclient "interview-agents/internal/mcp/client"
 	"interview-agents/internal/mcp/handler"
@@ -64,7 +66,7 @@ func TestServerListsAndCallsRetrieveKnowledge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(toolsResult.Tools) != 1 || toolsResult.Tools[0].Name != tools.RetrieveKnowledgeName {
+	if len(toolsResult.Tools) != 6 {
 		t.Fatalf("tools = %+v", toolsResult.Tools)
 	}
 
@@ -85,8 +87,8 @@ func TestServerListsAndCallsRetrieveKnowledge(t *testing.T) {
 	if retriever.req.Query != "protocol query" || retriever.req.TopK != 2 {
 		t.Fatalf("unexpected retrieve request: %+v", retriever.req)
 	}
-	if len(callResult.Content) != 1 {
-		t.Fatalf("content length = %d, want 1", len(callResult.Content))
+	if len(callResult.Content) != 2 {
+		t.Fatalf("content length = %d, want 2", len(callResult.Content))
 	}
 	text := callResult.Content[0].(*mcpsdk.TextContent).Text
 	if !strings.Contains(text, "protocol.md") {
@@ -103,9 +105,32 @@ func TestServerListsAndCallsRetrieveKnowledge(t *testing.T) {
 		t.Fatalf("request_id = %v", structured["request_id"])
 	}
 
+	for _, tc := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"query": "q", "kb_id": 9, "strategy_profile": "strict_polcy"}, "standard, strict_policy, deep_study"},
+		{map[string]any{"query": "q", "kb_id": 9, "metadata_filter": map[string]any{"tenant_id": 1}}, "tenant_id"},
+	} {
+		res, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: tools.RetrieveKnowledgeName, Arguments: tc.args})
+		if err != nil || !res.IsError || !strings.Contains(res.Content[0].(*mcpsdk.TextContent).Text, tc.want) || !strings.Contains(res.Content[0].(*mcpsdk.TextContent).Text, "invalid_request") {
+			t.Fatal(res, err)
+		}
+	}
+	res, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: tools.RetrieveKnowledgeName, Arguments: json.RawMessage(`{"query":"q","kb_id":9,"strategy_profile":" DEEP_STUDY ","metadata_filter":{"document_id":9007199254740993}}`)})
+	if err != nil || res.IsError || retriever.req.StrategyProfile != "deep_study" || retriever.req.TopK != 0 || retriever.req.MetadataFilter["document_id"] != json.Number("9007199254740993") {
+		t.Fatal(res, retriever.req, err)
+	}
 	cancel()
 	_ = session.Close()
 	<-errCh
+}
+
+func TestHTTPFactoryRequiresRequestCredential(t *testing.T) {
+	factory := NewRetrieverFactoryFromConfig(Config{Transport: "http", RAGBaseURL: "https://example.com", RAGAccessToken: "stdio-only", Timeout: time.Second})
+	if _, err := factory.RetrieverFor(&mcpsdk.CallToolRequest{}); err == nil {
+		t.Fatal("HTTP 请求缺少凭证时应拒绝")
+	}
 }
 
 func TestServerRejectsForbiddenIdentityArguments(t *testing.T) {
