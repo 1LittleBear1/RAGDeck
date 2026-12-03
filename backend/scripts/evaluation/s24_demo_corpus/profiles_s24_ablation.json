@@ -1,0 +1,43 @@
+{
+  "profile_version": "s24-v1",
+  "description": "L2 与两种 L3 使用相同的本地 Jaccard 重排器，隔离领域策略增益。",
+  "profiles": [
+    {
+      "name": "L0_dense_only",
+      "mode": "dense",
+      "baseline": true
+    },
+    {
+      "name": "L1_hybrid_rrf",
+      "skip_rerank": true,
+      "mode": "hybrid",
+      "fusion_strategy": "rrf_v1",
+      "rrf_k": 60,
+      "candidate_top_k": 24
+    },
+    {
+      "name": "L2_hybrid_rerank",
+      "mode": "hybrid",
+      "fusion_strategy": "rrf_v1",
+      "rrf_k": 60,
+      "candidate_top_k": 24
+    },
+    {
+      "name": "L3_domain_profile_standard",
+      "strategy_profile": "standard",
+      "candidate": true,
+      "mode": "hybrid",
+      "fusion_strategy": "rrf_v1",
+      "rrf_k": 60,
+      "candidate_top_k": 24
+    },
+    {
+      "name": "L3_domain_profile_strict",
+      "strategy_profile": "strict_policy",
+      "mode": "hybrid",
+      "fusion_strategy": "rrf_v1",
+      "rrf_k": 60,
+      "candidate_top_k": 24
+    }
+  ]
+}

@@ -1,12 +1,18 @@
 package domain
 
 import "time"
+import policy "interview-agents/internal/contexts/retrieval/domain"
 
 // CitationTarget 表示评估用例期望命中的引用目标，支持按 chunkID、文档ID、文件名多维匹配。
 type CitationTarget struct {
 	DocumentID uint64 `json:"document_id,omitempty"`
 	ChunkID    string `json:"chunk_id,omitempty"`
 	FileName   string `json:"file_name,omitempty"`
+}
+
+func (p StrategyProfile) validateRetrievalMode() error {
+	_, _, err := policy.ResolveRetrievalMode(policy.StrategyProfileSpec{}, p.RetrievalMode)
+	return err
 }
 
 // DatasetBundle 包装数据集版本信息与用例列表，用于导入/导出场景。
@@ -25,6 +31,14 @@ type ProfileBundle struct {
 
 // DatasetCase 表示单条评估用例，承载查询、期望结果、引用目标等评估输入。
 type DatasetCase struct {
+	RetrievalMode               string         `json:"retrieval_mode,omitempty"`
+	EnableTreeNavigation        *bool          `json:"enable_tree_navigation,omitempty"`
+	TenantID                    uint64         `json:"tenant_id,omitempty"`
+	Bucket                      string         `json:"bucket,omitempty"`
+	AnchorQuotes                []AnchorTarget `json:"anchor_quotes,omitempty"`
+	CrossChunkAnchors           []AnchorTarget `json:"cross_chunk_anchors,omitempty"`
+	MetadataFilter              map[string]any `json:"metadata_filter,omitempty"`
+	evidence                    []anchorMatch
 	ID                          string           `json:"id"`
 	Question                    string           `json:"question,omitempty"`
 	Query                       string           `json:"query"`
@@ -48,6 +62,10 @@ type DatasetCase struct {
 
 // StrategyProfile 描述一次评估运行中检索策略的完整配置。
 type StrategyProfile struct {
+	RetrievalMode               string  `json:"retrieval_mode,omitempty"`
+	EnableTreeNavigation        *bool   `json:"enable_tree_navigation,omitempty"`
+	DomainProfile               string  `json:"strategy_profile,omitempty"`
+	SkipRerank                  bool    `json:"skip_rerank,omitempty"`
 	Name                        string  `json:"name"`
 	Label                       string  `json:"label,omitempty"`
 	Family                      string  `json:"family,omitempty"`
@@ -117,6 +135,8 @@ type RetrievedItem struct {
 
 // SearchOutcome 表示一次检索的完整输出，包括结果列表与各类路由/改写统计。
 type SearchOutcome struct {
+	policy.AgenticMetrics
+	policy.TreeNavMetrics
 	Items                 []RetrievedItem
 	Refused               bool
 	RefusalReason         string
@@ -146,55 +166,61 @@ type SearchOutcome struct {
 
 // QueryMetrics 表示单条查询的完整评估指标。
 type QueryMetrics struct {
-	QueryID                     string           `json:"query_id"`
-	Query                       string           `json:"query"`
-	QueryType                   string           `json:"query_type,omitempty"`
-	Tags                        []string         `json:"tags,omitempty"`
-	TopK                        int              `json:"top_k"`
-	Latency                     time.Duration    `json:"latency"`
-	RecallAtK                   float64          `json:"recall_at_k"`
-	MRR                         float64          `json:"mrr"`
-	NDCG                        float64          `json:"ndcg"`
-	CitationAccuracy            float64          `json:"citation_accuracy"`
-	CitationPrecision           float64          `json:"citation_precision"`
-	CitationRecall              float64          `json:"citation_recall"`
-	LongDocCompleteness         float64          `json:"long_doc_completeness"`
-	ContextualRecallGain        float64          `json:"contextual_recall_gain"`
-	ChunkPurity                 float64          `json:"chunk_purity"`
-	ChunkSelfContainedRate      float64          `json:"chunk_self_contained_rate"`
-	IngestLatencyMS             float64          `json:"ingest_latency_ms"`
-	EmbeddingTextLength         int              `json:"embedding_text_length"`
-	ChunksPerDocument           int              `json:"chunks_per_document"`
-	Refused                     bool             `json:"refused"`
-	RefusalReason               string           `json:"refusal_reason,omitempty"`
-	RefusalExpected             bool             `json:"refusal_expected"`
-	RefusalCorrect              bool             `json:"refusal_correct"`
-	RefusalFalsePositive        bool             `json:"refusal_false_positive"`
-	ParentFillCount             int              `json:"parent_fill_count"`
-	RewriteApplied              bool             `json:"rewrite_applied"`
-	ModelRewriteApplied         bool             `json:"model_rewrite_applied"`
-	ExpectedPrimaryRoute        string           `json:"expected_primary_route,omitempty"`
-	ExpectedParticipatingRoutes []string         `json:"expected_participating_routes,omitempty"`
-	MustContainTerms            []string         `json:"must_contain_terms,omitempty"`
-	DenseHits                   int              `json:"dense_hits"`
-	SparseHits                  int              `json:"sparse_hits"`
-	DenseParticipation          int              `json:"dense_participation"`
-	SparseParticipation         int              `json:"sparse_participation"`
-	PrimaryDenseCount           int              `json:"primary_dense_count"`
-	PrimarySparseCount          int              `json:"primary_sparse_count"`
-	DualRouteFinalCount         int              `json:"dual_route_final_count"`
-	PrimaryRoute                string           `json:"primary_route,omitempty"`
-	EmptyResult                 bool             `json:"empty_result"`
-	EmptyReason                 string           `json:"empty_reason,omitempty"`
-	DenseContribution           int              `json:"dense_contribution"`
-	SparseContribution          int              `json:"sparse_contribution"`
-	SparseCandidateBefore       int              `json:"sparse_candidate_before_bm25"`
-	SparseCandidateAfter        int              `json:"sparse_candidate_after_bm25"`
-	ResultIDs                   []string         `json:"result_ids"`
-	RelevantIDs                 []string         `json:"relevant_ids"`
-	CitationTargets             []CitationTarget `json:"citation_targets,omitempty"`
-	RetrievalMetricsApplicable  bool             `json:"retrieval_metrics_applicable"`
-	CitationMetricsApplicable   bool             `json:"citation_metrics_applicable"`
+	policy.AgenticMetrics
+	policy.TreeNavMetrics
+	Bucket                      string            `json:"bucket"`
+	FilterChecked               int               `json:"filter_checked"`
+	FilterViolations            int               `json:"filter_violations"`
+	Window                      *WindowComparison `json:"window,omitempty"`
+	QueryID                     string            `json:"query_id"`
+	Query                       string            `json:"query"`
+	QueryType                   string            `json:"query_type,omitempty"`
+	Tags                        []string          `json:"tags,omitempty"`
+	TopK                        int               `json:"top_k"`
+	Latency                     time.Duration     `json:"latency"`
+	RecallAtK                   float64           `json:"recall_at_k"`
+	MRR                         float64           `json:"mrr"`
+	NDCG                        float64           `json:"ndcg"`
+	CitationAccuracy            float64           `json:"citation_accuracy"`
+	CitationPrecision           float64           `json:"citation_precision"`
+	CitationRecall              float64           `json:"citation_recall"`
+	LongDocCompleteness         float64           `json:"long_doc_completeness"`
+	ContextualRecallGain        float64           `json:"contextual_recall_gain"`
+	ChunkPurity                 float64           `json:"chunk_purity"`
+	ChunkSelfContainedRate      float64           `json:"chunk_self_contained_rate"`
+	IngestLatencyMS             float64           `json:"ingest_latency_ms"`
+	EmbeddingTextLength         int               `json:"embedding_text_length"`
+	ChunksPerDocument           int               `json:"chunks_per_document"`
+	Refused                     bool              `json:"refused"`
+	RefusalReason               string            `json:"refusal_reason,omitempty"`
+	RefusalExpected             bool              `json:"refusal_expected"`
+	RefusalCorrect              bool              `json:"refusal_correct"`
+	RefusalFalsePositive        bool              `json:"refusal_false_positive"`
+	ParentFillCount             int               `json:"parent_fill_count"`
+	RewriteApplied              bool              `json:"rewrite_applied"`
+	ModelRewriteApplied         bool              `json:"model_rewrite_applied"`
+	ExpectedPrimaryRoute        string            `json:"expected_primary_route,omitempty"`
+	ExpectedParticipatingRoutes []string          `json:"expected_participating_routes,omitempty"`
+	MustContainTerms            []string          `json:"must_contain_terms,omitempty"`
+	DenseHits                   int               `json:"dense_hits"`
+	SparseHits                  int               `json:"sparse_hits"`
+	DenseParticipation          int               `json:"dense_participation"`
+	SparseParticipation         int               `json:"sparse_participation"`
+	PrimaryDenseCount           int               `json:"primary_dense_count"`
+	PrimarySparseCount          int               `json:"primary_sparse_count"`
+	DualRouteFinalCount         int               `json:"dual_route_final_count"`
+	PrimaryRoute                string            `json:"primary_route,omitempty"`
+	EmptyResult                 bool              `json:"empty_result"`
+	EmptyReason                 string            `json:"empty_reason,omitempty"`
+	DenseContribution           int               `json:"dense_contribution"`
+	SparseContribution          int               `json:"sparse_contribution"`
+	SparseCandidateBefore       int               `json:"sparse_candidate_before_bm25"`
+	SparseCandidateAfter        int               `json:"sparse_candidate_after_bm25"`
+	ResultIDs                   []string          `json:"result_ids"`
+	RelevantIDs                 []string          `json:"relevant_ids"`
+	CitationTargets             []CitationTarget  `json:"citation_targets,omitempty"`
+	RetrievalMetricsApplicable  bool              `json:"retrieval_metrics_applicable"`
+	CitationMetricsApplicable   bool              `json:"citation_metrics_applicable"`
 }
 
 // MetricApplicability 表示聚合指标的适用样本范围。
@@ -205,45 +231,49 @@ type MetricApplicability struct {
 
 // AggregateMetrics 表示一组查询的聚合指标。
 type AggregateMetrics struct {
-	RecallAtK                float64                        `json:"recall_at_k"`
-	MRR                      float64                        `json:"mrr"`
-	NDCG                     float64                        `json:"ndcg"`
-	CitationAccuracy         float64                        `json:"citation_accuracy"`
-	CitationPrecision        float64                        `json:"citation_precision"`
-	CitationRecall           float64                        `json:"citation_recall"`
-	LongDocCompleteness      float64                        `json:"long_doc_completeness"`
-	ContextualRecallGain     float64                        `json:"contextual_recall_gain"`
-	ChunkPurity              float64                        `json:"chunk_purity"`
-	ChunkSelfContainedRate   float64                        `json:"chunk_self_contained_rate"`
-	EvidenceRefusalRate      float64                        `json:"evidence_refusal_rate"`
-	RefusalFalsePositiveRate float64                        `json:"refusal_false_positive_rate"`
-	ParentFillGain           float64                        `json:"parent_fill_gain"`
-	RewriteAppliedRate       float64                        `json:"rewrite_applied_rate"`
-	ModelRewriteRate         float64                        `json:"model_rewrite_rate"`
-	DenseHitRate             float64                        `json:"dense_hit_rate"`
-	SparseHitRate            float64                        `json:"sparse_hit_rate"`
-	DenseParticipationRate   float64                        `json:"dense_participation_rate"`
-	SparseParticipationRate  float64                        `json:"sparse_participation_rate"`
-	PrimaryDenseRate         float64                        `json:"primary_dense_rate"`
-	PrimarySparseRate        float64                        `json:"primary_sparse_rate"`
-	DualRouteRate            float64                        `json:"dual_route_rate"`
-	EmptyRate                float64                        `json:"empty_rate"`
-	DenseRouteContribution   float64                        `json:"dense_route_contribution"`
-	SparseRouteContribution  float64                        `json:"sparse_route_contribution"`
-	IngestP95MS              float64                        `json:"ingest_p95_ms"`
-	AvgEmbeddingTextLength   float64                        `json:"avg_embedding_text_length"`
-	P95EmbeddingTextLength   float64                        `json:"p95_embedding_text_length"`
-	AvgChunksPerDocument     float64                        `json:"avg_chunks_per_document"`
-	P95ChunksPerDocument     float64                        `json:"p95_chunks_per_document"`
-	P50LatencyMS             float64                        `json:"p50_latency_ms"`
-	P95LatencyMS             float64                        `json:"p95_latency_ms"`
-	AvgLatencyMS             float64                        `json:"avg_latency_ms"`
-	TotalLatency             time.Duration                  `json:"total_latency"`
-	Applicability            map[string]MetricApplicability `json:"applicability"`
+	RefusalAccuracy             float64                        `json:"refusal_accuracy"`
+	FalseRefusalRate            float64                        `json:"false_refusal_rate"`
+	MetadataFilterViolationRate float64                        `json:"metadata_filter_violation_rate"`
+	RecallAtK                   float64                        `json:"recall_at_k"`
+	MRR                         float64                        `json:"mrr"`
+	NDCG                        float64                        `json:"ndcg"`
+	CitationAccuracy            float64                        `json:"citation_accuracy"`
+	CitationPrecision           float64                        `json:"citation_precision"`
+	CitationRecall              float64                        `json:"citation_recall"`
+	LongDocCompleteness         float64                        `json:"long_doc_completeness"`
+	ContextualRecallGain        float64                        `json:"contextual_recall_gain"`
+	ChunkPurity                 float64                        `json:"chunk_purity"`
+	ChunkSelfContainedRate      float64                        `json:"chunk_self_contained_rate"`
+	EvidenceRefusalRate         float64                        `json:"evidence_refusal_rate"`
+	RefusalFalsePositiveRate    float64                        `json:"refusal_false_positive_rate"`
+	ParentFillGain              float64                        `json:"parent_fill_gain"`
+	RewriteAppliedRate          float64                        `json:"rewrite_applied_rate"`
+	ModelRewriteRate            float64                        `json:"model_rewrite_rate"`
+	DenseHitRate                float64                        `json:"dense_hit_rate"`
+	SparseHitRate               float64                        `json:"sparse_hit_rate"`
+	DenseParticipationRate      float64                        `json:"dense_participation_rate"`
+	SparseParticipationRate     float64                        `json:"sparse_participation_rate"`
+	PrimaryDenseRate            float64                        `json:"primary_dense_rate"`
+	PrimarySparseRate           float64                        `json:"primary_sparse_rate"`
+	DualRouteRate               float64                        `json:"dual_route_rate"`
+	EmptyRate                   float64                        `json:"empty_rate"`
+	DenseRouteContribution      float64                        `json:"dense_route_contribution"`
+	SparseRouteContribution     float64                        `json:"sparse_route_contribution"`
+	IngestP95MS                 float64                        `json:"ingest_p95_ms"`
+	AvgEmbeddingTextLength      float64                        `json:"avg_embedding_text_length"`
+	P95EmbeddingTextLength      float64                        `json:"p95_embedding_text_length"`
+	AvgChunksPerDocument        float64                        `json:"avg_chunks_per_document"`
+	P95ChunksPerDocument        float64                        `json:"p95_chunks_per_document"`
+	P50LatencyMS                float64                        `json:"p50_latency_ms"`
+	P95LatencyMS                float64                        `json:"p95_latency_ms"`
+	AvgLatencyMS                float64                        `json:"avg_latency_ms"`
+	TotalLatency                time.Duration                  `json:"total_latency"`
+	Applicability               map[string]MetricApplicability `json:"applicability"`
 }
 
 // StrategyResult 表示单个策略的完整评估结果。
 type StrategyResult struct {
+	Buckets  []BucketSummary  `json:"buckets,omitempty"`
 	Strategy StrategyProfile  `json:"strategy"`
 	Metrics  AggregateMetrics `json:"metrics"`
 	Queries  []QueryMetrics   `json:"queries"`

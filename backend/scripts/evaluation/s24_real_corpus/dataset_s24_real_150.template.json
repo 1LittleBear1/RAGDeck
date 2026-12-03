@@ -1,0 +1,97 @@
+{
+  "dataset_version": "模板-请替换",
+  "description": "每桶一个字段样例。替换原文及范围，完成人工复核后按 30/35/35/25/25 配齐。",
+  "cases": [
+    {
+      "id": "s24-01",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "exact_term",
+      "query": "X1 报 C12 先做什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X1.md",
+          "quote": "X1 显示 C12 时先重插存储卡"
+        }
+      ]
+    },
+    {
+      "id": "s24-06",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "光看我拆了盒子就能判机器坏了吗？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "消费退货与平台受理.md",
+          "quote": "查验包装不能单独决定机器是否完好"
+        }
+      ]
+    },
+    {
+      "id": "s24-11",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "cross_section_detail",
+      "query": "电池保多久，发现电池仓腐蚀要先查什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚三包表.md",
+          "quote": "星岚电池按签收日起保十二个月"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "星岚三包表.md",
+          "quote": "电池仓腐蚀须先检测液体侵入原因"
+        }
+      ]
+    },
+    {
+      "id": "s24-16",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "multi_doc_filter",
+      "query": "只查 X1 手册，巡检单段续航是多少？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X1.md",
+          "quote": "X1 单段巡检续航标称 80 分钟"
+        }
+      ],
+      "metadata_filter": {
+        "title": {
+          "eq": "星岚X1"
+        }
+      }
+    },
+    {
+      "id": "s24-21",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "X1 能否连接卫星电话拨号？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": []
+    }
+  ]
+}

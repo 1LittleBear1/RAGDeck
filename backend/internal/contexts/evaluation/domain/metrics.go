@@ -19,14 +19,19 @@ func ComputeRecallAtK(relevantIDs, resultIDs []string, k int) float64 {
 			rel[normalized] = struct{}{}
 		}
 	}
+	total := len(rel)
+	if total == 0 {
+		return 0
+	}
 	hits := 0
 	limit := min(k, len(resultIDs))
 	for i := 0; i < limit; i++ {
 		if _, ok := rel[normalizeID(resultIDs[i])]; ok {
 			hits++
+			delete(rel, normalizeID(resultIDs[i]))
 		}
 	}
-	return float64(hits) / float64(len(rel))
+	return float64(hits) / float64(total)
 }
 
 // ComputeMRR 计算前 K 条结果中的倒数排名。
@@ -61,16 +66,18 @@ func ComputeNDCG(relevantIDs, resultIDs []string, k int) float64 {
 		}
 	}
 
+	ideal := min(k, len(rel))
 	dcg := 0.0
 	limit := min(k, len(resultIDs))
 	for i := 0; i < limit; i++ {
 		if _, ok := rel[normalizeID(resultIDs[i])]; ok {
+			delete(rel, normalizeID(resultIDs[i]))
 			dcg += 1.0 / math.Log2(float64(i+2))
 		}
 	}
 
 	idcg := 0.0
-	ideal := min(k, len(rel))
+
 	for i := 0; i < ideal; i++ {
 		idcg += 1.0 / math.Log2(float64(i+2))
 	}
@@ -203,6 +210,7 @@ func AggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duratio
 	contextualRecallGain := 0.0
 	chunkPurity := 0.0
 	chunkSelfContainedRate := 0.0
+	expected, correctRefusals, violations, checked := 0, 0, 0, 0
 	refusalCount := 0.0
 	refusalFalsePositive := 0.0
 	parentFillGain := 0.0
@@ -224,6 +232,14 @@ func AggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duratio
 	embeddingTextLengths := make([]int, 0, len(queryMetrics))
 	chunksPerDocument := make([]int, 0, len(queryMetrics))
 	for _, metric := range queryMetrics {
+		if metric.RefusalExpected {
+			expected++
+			if metric.Refused {
+				correctRefusals++
+			}
+		}
+		checked += metric.FilterChecked
+		violations += metric.FilterViolations
 		if metric.RetrievalMetricsApplicable {
 			recall += metric.RecallAtK
 			mrr += metric.MRR
@@ -302,47 +318,52 @@ func AggregateQueryMetrics(queryMetrics []QueryMetrics, latencies []time.Duratio
 		citationCount = 1
 	}
 	return AggregateMetrics{
-		RecallAtK:                recall / retrievalCount,
-		MRR:                      mrr / retrievalCount,
-		NDCG:                     ndcg / retrievalCount,
-		CitationAccuracy:         citationAccuracy / citationCount,
-		CitationPrecision:        citationPrecision / citationCount,
-		CitationRecall:           citationRecall / citationCount,
-		LongDocCompleteness:      longDocCompleteness / count,
-		ContextualRecallGain:     contextualRecallGain / count,
-		ChunkPurity:              chunkPurity / count,
-		ChunkSelfContainedRate:   chunkSelfContainedRate / count,
-		EvidenceRefusalRate:      refusalCount / count,
-		RefusalFalsePositiveRate: refusalFalsePositive / count,
-		ParentFillGain:           parentFillGain / count,
-		RewriteAppliedRate:       rewriteApplied / count,
-		ModelRewriteRate:         modelRewrite / count,
-		DenseHitRate:             denseHitRate / count,
-		SparseHitRate:            sparseHitRate / count,
-		DenseParticipationRate:   denseParticipationRate / count,
-		SparseParticipationRate:  sparseParticipationRate / count,
-		PrimaryDenseRate:         primaryDenseRate / count,
-		PrimarySparseRate:        primarySparseRate / count,
-		DualRouteRate:            dualRouteRate / count,
-		EmptyRate:                emptyRate / count,
-		DenseRouteContribution:   denseContribution / count,
-		SparseRouteContribution:  sparseContribution / count,
-		IngestP95MS:              percentileFloat64(ingestLatencies, 95),
-		AvgEmbeddingTextLength:   averageInt(embeddingTextLengths),
-		P95EmbeddingTextLength:   percentileInt(embeddingTextLengths, 95),
-		AvgChunksPerDocument:     averageInt(chunksPerDocument),
-		P95ChunksPerDocument:     percentileInt(chunksPerDocument, 95),
-		P50LatencyMS:             percentileLatency(latencies, 50),
-		P95LatencyMS:             percentileLatency(latencies, 95),
-		AvgLatencyMS:             averageLatency(latencies),
-		TotalLatency:             totalLatency,
+		RefusalAccuracy: ratio(correctRefusals, expected), FalseRefusalRate: ratio(int(refusalFalsePositive), len(queryMetrics)-expected),
+		MetadataFilterViolationRate: ratio(violations, checked),
+		RecallAtK:                   recall / retrievalCount,
+		MRR:                         mrr / retrievalCount,
+		NDCG:                        ndcg / retrievalCount,
+		CitationAccuracy:            citationAccuracy / citationCount,
+		CitationPrecision:           citationPrecision / citationCount,
+		CitationRecall:              citationRecall / citationCount,
+		LongDocCompleteness:         longDocCompleteness / count,
+		ContextualRecallGain:        contextualRecallGain / count,
+		ChunkPurity:                 chunkPurity / count,
+		ChunkSelfContainedRate:      chunkSelfContainedRate / count,
+		EvidenceRefusalRate:         refusalCount / count,
+		RefusalFalsePositiveRate:    refusalFalsePositive / count,
+		ParentFillGain:              parentFillGain / count,
+		RewriteAppliedRate:          rewriteApplied / count,
+		ModelRewriteRate:            modelRewrite / count,
+		DenseHitRate:                denseHitRate / count,
+		SparseHitRate:               sparseHitRate / count,
+		DenseParticipationRate:      denseParticipationRate / count,
+		SparseParticipationRate:     sparseParticipationRate / count,
+		PrimaryDenseRate:            primaryDenseRate / count,
+		PrimarySparseRate:           primarySparseRate / count,
+		DualRouteRate:               dualRouteRate / count,
+		EmptyRate:                   emptyRate / count,
+		DenseRouteContribution:      denseContribution / count,
+		SparseRouteContribution:     sparseContribution / count,
+		IngestP95MS:                 percentileFloat64(ingestLatencies, 95),
+		AvgEmbeddingTextLength:      averageInt(embeddingTextLengths),
+		P95EmbeddingTextLength:      percentileInt(embeddingTextLengths, 95),
+		AvgChunksPerDocument:        averageInt(chunksPerDocument),
+		P95ChunksPerDocument:        percentileInt(chunksPerDocument, 95),
+		P50LatencyMS:                percentileLatency(latencies, 50),
+		P95LatencyMS:                percentileLatency(latencies, 95),
+		AvgLatencyMS:                averageLatency(latencies),
+		TotalLatency:                totalLatency,
 		Applicability: map[string]MetricApplicability{
-			"recall_at_k":               {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
-			"mrr":                       {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
-			"ndcg":                      {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
-			"citation_target_recall":    {ApplicableCount: citationApplicable, TotalCount: len(queryMetrics)},
-			"citation_target_precision": {ApplicableCount: citationApplicable, TotalCount: len(queryMetrics)},
-			"p95_latency_ms":            {ApplicableCount: len(latencies), TotalCount: len(queryMetrics)},
+			"refusal_accuracy":               {ApplicableCount: expected, TotalCount: len(queryMetrics)},
+			"false_refusal_rate":             {ApplicableCount: len(queryMetrics) - expected, TotalCount: len(queryMetrics)},
+			"metadata_filter_violation_rate": {ApplicableCount: checked, TotalCount: checked},
+			"recall_at_k":                    {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
+			"mrr":                            {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
+			"ndcg":                           {ApplicableCount: retrievalApplicable, TotalCount: len(queryMetrics)},
+			"citation_target_recall":         {ApplicableCount: citationApplicable, TotalCount: len(queryMetrics)},
+			"citation_target_precision":      {ApplicableCount: citationApplicable, TotalCount: len(queryMetrics)},
+			"p95_latency_ms":                 {ApplicableCount: len(latencies), TotalCount: len(queryMetrics)},
 		},
 	}
 }

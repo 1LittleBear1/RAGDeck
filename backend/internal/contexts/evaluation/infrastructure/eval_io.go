@@ -1,6 +1,7 @@
 package infrastructure
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,7 +16,12 @@ func LoadDatasetBundle(path string) (domain.DatasetBundle, error) {
 	if err != nil {
 		return bundle, err
 	}
-	if err := json.Unmarshal(data, &bundle); err != nil {
+	if !json.Valid(data) {
+		return bundle, fmt.Errorf("数据集 %s 不是有效的 JSON", path)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&bundle); err != nil {
 		return bundle, fmt.Errorf("parse dataset %s: %w", path, err)
 	}
 	return bundle, nil

@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,7 +18,9 @@ type SearcherFactory func(profile StrategyProfile) (Searcher, error)
 
 // Runner 评估运行器，编排数据集与策略的评估流程并生成报告。
 type Runner struct {
-	Factory SearcherFactory
+	Factory    SearcherFactory
+	Snapshot   EvidenceSnapshot
+	SkipWindow bool
 }
 
 // Run 执行评估，遍历数据集与策略，计算指标、对比与质量门，最终返回报告。
@@ -32,8 +35,15 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 		return nil, fmt.Errorf("searcher factory is required")
 	}
 
+	dataset, err := ResolveDataset(dataset, r.Snapshot)
+	if err != nil {
+		return nil, err
+	}
 	results := make([]StrategyResult, 0, len(profiles))
 	for _, profile := range profiles {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if profile.Name == "" {
 			return nil, fmt.Errorf("strategy profile name is required")
 		}
@@ -47,6 +57,9 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 		totalLatency := time.Duration(0)
 
 		for _, item := range dataset {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			topK := item.TopK
 			if topK <= 0 {
 				topK = 5
@@ -59,13 +72,31 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 			}
 
 			resultIDs := make([]string, 0, len(outcome.Items))
-			for _, result := range outcome.Items {
-				resultIDs = append(resultIDs, result.ResultID)
+			if r.Snapshot != nil && len(item.evidence) > 0 {
+				outcome.Items = slices.Clone(outcome.Items)
+			}
+			for i, result := range outcome.Items {
+				id := result.ResultID
+				if r.Snapshot != nil && len(item.evidence) > 0 {
+					id = r.Snapshot.CurrentID(id)
+					outcome.Items[i].ResultID = id
+					outcome.Items[i].Citation.ChunkID = r.Snapshot.CurrentID(result.Citation.ChunkID)
+				}
+				resultIDs = append(resultIDs, id)
 			}
 			refusalExpected := expectsRefusal(item)
 			retrievalMetricsApplicable := hasNormalizedIDs(item.RelevantIDs)
 			citationMetricsApplicable := hasCitationTargets(item.CitationTargets) || retrievalMetricsApplicable
+			var window *WindowComparison
+			if !r.SkipWindow && (item.Bucket != "cross_section_exception" || profile.EnableParentChildRetrieval) {
+				window, err = compareWindow(item, resultIDs[:min(len(resultIDs), topK)], r.Snapshot)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("用例 %s 扩读: %w", item.ID, err)
+			}
+			checked, violations := checkFilter(item.MetadataFilter, outcome.Items)
 			queryMetrics = append(queryMetrics, QueryMetrics{
+				Bucket: CaseBucket(item), Window: window, FilterChecked: checked, FilterViolations: violations,
 				QueryID:                     item.ID,
 				Query:                       item.Query,
 				QueryType:                   item.QueryType,
@@ -97,30 +128,32 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 				ExpectedParticipatingRoutes: append([]string(nil), item.ExpectedParticipatingRoutes...),
 				MustContainTerms:            append([]string(nil), item.MustContainTerms...),
 				DenseHits:                   outcome.DenseHits,
-				SparseHits:                  outcome.SparseHits,
-				DenseParticipation:          outcome.DenseParticipation,
-				SparseParticipation:         outcome.SparseParticipation,
-				PrimaryDenseCount:           outcome.PrimaryDenseCount,
-				PrimarySparseCount:          outcome.PrimarySparseCount,
-				DualRouteFinalCount:         outcome.DualRouteFinalCount,
-				PrimaryRoute:                resolvePrimaryRoute(outcome),
-				EmptyResult:                 len(resultIDs) == 0,
-				EmptyReason:                 outcome.EmptyReason,
-				DenseContribution:           outcome.DenseContribution,
-				SparseContribution:          outcome.SparseContribution,
-				SparseCandidateBefore:       outcome.SparseCandidateBefore,
-				SparseCandidateAfter:        outcome.SparseCandidateAfter,
-				ResultIDs:                   resultIDs,
-				RelevantIDs:                 item.RelevantIDs,
-				CitationTargets:             item.CitationTargets,
-				RetrievalMetricsApplicable:  retrievalMetricsApplicable,
-				CitationMetricsApplicable:   citationMetricsApplicable,
+				AgenticMetrics:              outcome.AgenticMetrics, TreeNavMetrics: outcome.TreeNavMetrics,
+				SparseHits:                 outcome.SparseHits,
+				DenseParticipation:         outcome.DenseParticipation,
+				SparseParticipation:        outcome.SparseParticipation,
+				PrimaryDenseCount:          outcome.PrimaryDenseCount,
+				PrimarySparseCount:         outcome.PrimarySparseCount,
+				DualRouteFinalCount:        outcome.DualRouteFinalCount,
+				PrimaryRoute:               resolvePrimaryRoute(outcome),
+				EmptyResult:                len(resultIDs) == 0,
+				EmptyReason:                outcome.EmptyReason,
+				DenseContribution:          outcome.DenseContribution,
+				SparseContribution:         outcome.SparseContribution,
+				SparseCandidateBefore:      outcome.SparseCandidateBefore,
+				SparseCandidateAfter:       outcome.SparseCandidateAfter,
+				ResultIDs:                  resultIDs,
+				RelevantIDs:                item.RelevantIDs,
+				CitationTargets:            item.CitationTargets,
+				RetrievalMetricsApplicable: retrievalMetricsApplicable,
+				CitationMetricsApplicable:  citationMetricsApplicable,
 			})
 			latencies = append(latencies, latency)
 			totalLatency += latency
 		}
 
 		results = append(results, StrategyResult{
+			Buckets:  bucketSummary(queryMetrics),
 			Strategy: profile,
 			Metrics:  AggregateQueryMetrics(queryMetrics, latencies, totalLatency),
 			Queries:  queryMetrics,
@@ -147,6 +180,22 @@ func (r *Runner) Run(ctx context.Context, dataset []DatasetCase, profiles []Stra
 		Candidate:      candidate.Strategy.Name,
 	}
 	report.Gate = EvaluateGate(report.Comparison, thresholds)
+	for _, res := range results {
+		n := 0
+		for _, q := range res.Queries {
+			n += q.FilterChecked
+		}
+		if n == 0 {
+			continue
+		}
+		rate := res.Metrics.MetadataFilterViolationRate
+		check := GateCheck{Name: "metadata_filter_violation_rate/" + res.Strategy.Name, Actual: rate, Passed: rate == 0, ApplicableCount: n, TotalCount: n, Direction: "lower_is_better", Status: "passed", Message: "返回结果必须全部满足元数据条件"}
+		if !check.Passed {
+			check.Status = "failed"
+			report.Gate.Passed = false
+		}
+		report.Gate.Checks = append(report.Gate.Checks, check)
+	}
 	report.Conclusion = BuildReportConclusion(report)
 	return report, nil
 }
@@ -213,7 +262,7 @@ func buildComparison(baseline, candidate StrategyResult) ComparisonSummary {
 		ChunkSelfContainedDelta:      candidate.Metrics.ChunkSelfContainedRate - baseline.Metrics.ChunkSelfContainedRate,
 		ParentFillGainDelta:          candidate.Metrics.ParentFillGain - baseline.Metrics.ParentFillGain,
 		EvidenceRefusalRateDelta:     candidate.Metrics.EvidenceRefusalRate - baseline.Metrics.EvidenceRefusalRate,
-		RefusalFalsePositiveRate:     candidate.Metrics.RefusalFalsePositiveRate,
+		RefusalFalsePositiveRate:     candidate.Metrics.FalseRefusalRate,
 		RewriteGainDelta:             computeRewriteGainDelta(baseline, candidate),
 		DenseRouteContributionDelta:  candidate.Metrics.DenseRouteContribution - baseline.Metrics.DenseRouteContribution,
 		SparseRouteContributionDelta: candidate.Metrics.SparseRouteContribution - baseline.Metrics.SparseRouteContribution,
@@ -284,7 +333,7 @@ func resolveReportFusionStrategy(baseline, candidate StrategyResult) string {
 
 // expectsRefusal 判断用例是否期望检索系统拒绝回答。
 func expectsRefusal(item DatasetCase) bool {
-	if strings.Contains(strings.ToLower(strings.TrimSpace(item.ExpectedBehavior)), "refus") {
+	if item.Bucket == "out_of_domain_refusal" || strings.Contains(strings.ToLower(strings.TrimSpace(item.ExpectedBehavior)), "refus") {
 		return true
 	}
 	for _, tag := range item.Tags {

@@ -48,6 +48,15 @@ func ValidateStrategyProfile(profile StrategyProfile) error {
 		return profileFieldError(profile, "mode", "仅支持 dense 或 hybrid")
 	}
 
+	if err := profile.validateRetrievalMode(); err != nil {
+		return err
+	}
+	if profile.SkipRerank && (mode != ProfileModeHybrid || profile.EnableAdvancedRerank) {
+		return profileFieldError(profile, "skip_rerank", "仅可在未启用高级重排的混合检索中跳过重排")
+	}
+	if profile.DomainProfile != "" && mode != ProfileModeHybrid {
+		return profileFieldError(profile, "strategy_profile", "领域消融需要混合检索")
+	}
 	fusion := strings.ToLower(strings.TrimSpace(profile.FusionStrategy))
 	if fusion != "" && fusion != FusionStrategyMinMaxV1 && fusion != FusionStrategyRRFV1 {
 		return profileFieldError(profile, "fusion_strategy", "仅支持 minmax_v1 或 rrf_v1")

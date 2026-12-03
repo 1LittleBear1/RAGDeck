@@ -7,6 +7,8 @@ import (
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/evaluation/domain"
+	"interview-agents/internal/milvus"
+	"interview-agents/internal/milvus/native"
 	"interview-agents/internal/milvus/retrieval"
 
 	"github.com/cloudwego/eino/schema"
@@ -222,5 +224,21 @@ func testEvaluationConfig() *config.Config {
 				ModelRewriteShadowRatio:     0.1,
 			},
 		},
+	}
+}
+
+func TestPublicSparseRequiresNative(t *testing.T) {
+	cfg := config.DefaultBM25Config()
+	sparse := &retrieval.SparseRetrieverConfig{}
+	mgr := &milvus.MilvusManager{}
+	if err := configurePublicSparse(sparse, mgr, cfg); err == nil {
+		t.Fatal("原生客户端缺失应当失败")
+	}
+	mgr.Native = &native.Client{}
+	if err := configurePublicSparse(sparse, mgr, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if sparse.Native != mgr.Native || sparse.BM25.FallbackToLegacyLike || !sparse.BM25.Enabled {
+		t.Fatal("公开基准不能回退 LIKE")
 	}
 }
