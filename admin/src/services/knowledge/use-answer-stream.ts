@@ -374,7 +374,10 @@ export function useAnswerStream(): UseAnswerStreamResult {
       setCitations(nextCitations);
       const lastAssistant = [...nextMessages].reverse().find((msg) => msg.role === 'assistant');
       setCurrentRequestID(lastAssistant?.requestId ?? null);
-      setState(nextMessages.length > 0 ? 'grounded' : 'idle');
+      lastRequestRef.current = null;
+      const status = lastAssistant?.status;
+      setState(status === 'failed' || status === 'insufficient_evidence' || status === 'stopped'
+        ? status : nextMessages.length > 0 ? 'grounded' : 'idle');
     },
     []
   );

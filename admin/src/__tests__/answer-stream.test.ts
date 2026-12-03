@@ -84,6 +84,44 @@ describe('streamAnswer', () => {
     );
   });
 
+  it('接收服务端步骤、缓存账单并跳过注释心跳', async () => {
+    const frame = (event: string, seq: number, fields: Record<string, unknown>) =>
+      'event: ' +
+      event +
+      '\ndata: ' +
+      JSON.stringify({ request_id: 'r', message_id: 'm', seq, ...fields }) +
+      '\n\n';
+    const usage = { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15, cached_tokens: 5 };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          streamResponse([
+            frame('answer.started', 1, {}),
+            ': ping\n\n',
+            frame('meta', 2, { strategy_profile: 'standard', retrieval_mode: 'fast' }),
+            frame('step', 3, { phase: 'route', summary: '已选择检索模式' }),
+            frame('tool_start', 4, { action: 'search', summary: '开始检索' }),
+            frame('tool_result', 5, { action: 'search', summary: '首轮完成', latency_ms: 8 }),
+            frame('answer.citations', 6, { citations: [] }),
+            frame('answer.completed', 7, { answer_status: 'grounded', usage }),
+          ])
+        )
+    );
+    const events: AnswerStreamEvent[] = [];
+    await streamAnswer(request, { onEvent: (event) => events.push(event) });
+    expect(events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(events[1]).toMatchObject({ type: 'meta', retrieval_mode: 'fast' });
+    expect(events[4]).toMatchObject({
+      type: 'answer.step',
+      tool_name: 'search',
+      duration_ms: 8,
+      status: 'completed',
+    });
+    expect(events[6]).toMatchObject({ usage });
+  });
+
   it('支持跨网络 chunk、CRLF 与多行 data', async () => {
     const frames = [
       'event: answer.started\r\ndata: {"request_id":"req-1",\r\ndata: "message_id":"msg-1"}\r\n\r\n',

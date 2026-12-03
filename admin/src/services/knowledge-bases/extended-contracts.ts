@@ -145,6 +145,17 @@ export async function fetchDocumentChunkWindow(params: {
   );
 }
 
+/** 将访客错误翻译为可直接采取行动的提示。 */
+export function publicShareErrorMessage(error: unknown): string {
+  const { status, response } = normalizeAPIError(error);
+  const code = (response as { data?: { code?: string } } | undefined)?.data?.code;
+  if (status === 403 && code === 'share_password_invalid') return '访问密码错误，请重新输入';
+  if (status === 429 && code === 'share_password_locked') return '密码输错次数过多，请稍后再试';
+  if (status === 429) return '今日提问次数已达上限或操作过于频繁';
+  if (status === 410 || status === 404) return '分享链接已过期或已被撤销';
+  return '分享服务暂不可用，请稍后重试';
+}
+
 /** 查询资料库已创建的只读分享链接。 */
 export async function listKnowledgeBaseShares(kbId: number): Promise<KnowledgeBaseShareItem[]> {
   const data = (await apiClient.get(`${API_BASE_URL}/admin/kb/${kbId}/shares`)) as
@@ -162,7 +173,7 @@ export async function createKnowledgeBaseShare(
     {
       ...(input.password?.trim() ? { password: input.password.trim() } : {}),
       ...(input.expires_in_days ? { expires_in_days: input.expires_in_days } : {}),
-      ...(input.daily_limit ? { daily_limit: input.daily_limit } : {}),
+      ...(input.daily_limit != null ? { daily_limit: input.daily_limit } : {}),
     }
   );
 }

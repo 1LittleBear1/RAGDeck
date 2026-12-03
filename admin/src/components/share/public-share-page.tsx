@@ -13,7 +13,7 @@ import { PhotoPageBackground } from '@/components/ui/photo-page-background';
 import {
   askPublicShareQuestion,
   fetchPublicShareMeta,
-  isContractPendingError,
+  publicShareErrorMessage,
   type PublicShareMeta,
 } from '@/services/knowledge-bases/extended-contracts';
 import { resolveThemeSurface, useThemeStore } from '@/services/theme/theme-store';
@@ -73,11 +73,8 @@ export function PublicSharePage({ token }: PublicSharePageProps) {
         }
       } catch (error) {
         if (!cancelled) {
-          setMetaError(
-            isContractPendingError(error)
-              ? '当前后端尚未开启公开分享访客接口（GET /api/public/shares/:token），上线后访客即可直接通过此链接提问。'
-              : '分享链接无效或已失效，请联系分享者重新获取。'
-          );
+          setMeta(null);
+          setMetaError(publicShareErrorMessage(error));
         }
       } finally {
         if (!cancelled) {
@@ -131,11 +128,8 @@ export function PublicSharePage({ token }: PublicSharePageProps) {
         setMessages((prev) => [...prev, assistantMsg]);
       }
     } catch (error) {
-      setAskError(
-        isContractPendingError(error)
-          ? '公开访客问答接口尚未开启（POST /api/public/shares/:token/answer）。'
-          : '提问失败，请确认访问密码是否正确或稍后重试。'
-      );
+      setAskError(publicShareErrorMessage(error));
+      setQuery(cleaned);
     } finally {
       setSubmitting(false);
     }
@@ -237,6 +231,7 @@ export function PublicSharePage({ token }: PublicSharePageProps) {
               <Space direction="vertical" size={10} className="w-full">
                 <TextArea
                   aria-label="访客提问输入框"
+                  maxLength={1000}
                   variant="borderless"
                   autoSize={{ minRows: 2, maxRows: 6 }}
                   disabled={submitting}
@@ -267,6 +262,7 @@ export function PublicSharePage({ token }: PublicSharePageProps) {
         )}
 
         <CitationDrawer
+          snapshotOnly
           open={drawerOpen}
           citations={drawerCitations}
           selectedNumber={selectedCitationNumber}

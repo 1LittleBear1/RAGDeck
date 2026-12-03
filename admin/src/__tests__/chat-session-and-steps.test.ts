@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { streamAnswer } from '@/services/knowledge/answer-stream';
+import apiClient from '@/services/api/client';
+import { setStoredSession, clearStoredSession } from '@/services/auth/session';
 import {
   CHAT_SESSIONS_STORAGE_KEY,
   deriveSessionTitle,
@@ -61,6 +63,101 @@ describe('本地多会话持久化与步骤事件 SSE 解析', () => {
     expect(useChatSessionStore.getState().sessions).toHaveLength(0);
   });
 
+  it('云端列表与详情按需加载，切换、重命名及删除均与服务端同步', async () => {
+    setStoredSession({
+      tenant_id: 3,
+      user_id: 4,
+      role: 'admin',
+      access_token: 'test',
+      refresh_token: 'test',
+      expires_in: 3600,
+    });
+    const row = {
+      id: 'a',
+      title: '会话',
+      kbIds: [1],
+      strategyProfile: 'deep_study',
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const ref = {
+      kb_id: 1,
+      document_id: 3,
+      chunk_id: 'c',
+      file_name: '手册',
+      content: '历史原文',
+      chunk_index: 1,
+    };
+    const get = vi
+      .spyOn(apiClient, 'get')
+      .mockResolvedValueOnce({ items: [row, { ...row, id: 'b' }] })
+      .mockResolvedValueOnce({
+        ...row,
+        id: 'b',
+        messages: [{ id: 'm', role: 'assistant', content: '答', citations: [ref] }],
+      });
+    const patch = vi.spyOn(apiClient, 'patch').mockResolvedValue({});
+    const del = vi.spyOn(apiClient, 'delete').mockResolvedValue({});
+    try {
+      const store = useChatSessionStore.getState();
+      await store.hydrate();
+      expect(useChatSessionStore.getState().source).toBe('remote');
+      expect(get).toHaveBeenCalledTimes(1);
+      store.selectSession('b');
+      const detail = await store.loadDetail('b');
+      expect(detail?.messages[0].citations).toEqual([ref]);
+      expect(detail?.strategyProfile).toBe('deep');
+      expect(await store.renameSession('b', '新标题')).toBe(true);
+      expect(patch).toHaveBeenCalledWith('/v1/chat/sessions/b', { title: '新标题' });
+      expect(await store.deleteSession('b')).toBe(true);
+      expect(del).toHaveBeenCalledWith('/v1/chat/sessions/b');
+      expect(useChatSessionStore.getState().activeSessionId).toBe('a');
+    } finally {
+      clearStoredSession();
+      vi.restoreAllMocks();
+    }
+  });
+  it('离线重命名与删除在刷新后重试，到云端恢复时保留用户修改', async () => {
+    setStoredSession({
+      tenant_id: 1,
+      user_id: 5,
+      role: 'member',
+      access_token: 'test',
+      refresh_token: 'test',
+      expires_in: 3600,
+    });
+    const row = {
+      id: 'a',
+      title: '原名',
+      kbIds: [7],
+      strategyProfile: 'standard',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ items: [row, { ...row, id: 'b' }] });
+    const patch = vi
+      .spyOn(apiClient, 'patch')
+      .mockRejectedValueOnce(new Error('离线'))
+      .mockResolvedValue({});
+    const del = vi
+      .spyOn(apiClient, 'delete')
+      .mockRejectedValueOnce(new Error('离线'))
+      .mockResolvedValue({});
+    try {
+      const store = useChatSessionStore.getState();
+      await store.hydrate();
+      await store.renameSession('a', '新名');
+      await store.deleteSession('b');
+      expect(useChatSessionStore.getState().sessions.map((s) => s.title)).toEqual(['新名']);
+      await store.hydrate();
+      expect(patch).toHaveBeenCalledTimes(2);
+      expect(del).toHaveBeenCalledTimes(2);
+      expect(useChatSessionStore.getState().sessions.map((s) => s.title)).toEqual(['新名']);
+    } finally {
+      clearStoredSession();
+      vi.restoreAllMocks();
+    }
+  });
   it('正确推导会话标题', () => {
     expect(deriveSessionTitle([])).toBe('新对话');
     expect(deriveSessionTitle([{ id: '1', role: 'user', content: '  排查错误码 502  ' }])).toBe(

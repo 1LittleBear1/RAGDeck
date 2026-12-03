@@ -9,6 +9,8 @@ import {
 } from '@/components/knowledge/chat-page';
 import { useChatSessionStore } from '@/services/knowledge/chat-session-store';
 import type { KnowledgeBase } from '@/types/kb';
+import apiClient from '@/services/api/client';
+import { setStoredSession, clearStoredSession } from '@/services/auth/session';
 
 vi.mock('@/services/knowledge/use-answer-stream', () => ({
   useAnswerStream: () => createAnswerStream(),
@@ -84,6 +86,46 @@ describe('ChatPage', () => {
     });
   });
 
+  it('登录用户首次发送前创建云端会话并传入其 ID', async () => {
+    setStoredSession({
+      tenant_id: 8,
+      user_id: 9,
+      role: 'admin',
+      access_token: 'test',
+      refresh_token: 'test',
+      expires_in: 3600,
+    });
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ items: [] });
+    const post = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValue({
+        id: 'server-id',
+        title: '新对话',
+        strategyProfile: 'standard',
+        kbIds: [1],
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    try {
+      const user = userEvent.setup();
+      const stream = createAnswerStream();
+      render(<ChatPage answerStream={stream} />);
+      await user.type(screen.getByLabelText('问题'), '测试');
+      await user.click(screen.getByRole('button', { name: /发送$/ }));
+      expect(post).toHaveBeenCalledWith('/v1/chat/sessions', {
+        kb_ids: [1],
+        strategy_profile: 'standard',
+      });
+      expect(stream.send).toHaveBeenCalledWith({
+        conversation_id: 'server-id',
+        kb_ids: [1],
+        query: '测试',
+      });
+    } finally {
+      clearStoredSession();
+      vi.restoreAllMocks();
+    }
+  });
   it('识别知识库范围变化，顺序变化不误判', () => {
     expect(hasKnowledgeBaseSelectionChanged([1, 2], [2, 1])).toBe(false);
     expect(hasKnowledgeBaseSelectionChanged([1, 2], [1, 3])).toBe(true);

@@ -35,7 +35,7 @@ import {
   useAnswerStream,
   type UseAnswerStreamResult,
 } from '@/services/knowledge/use-answer-stream';
-import type { AnswerRequest, StrategyProfile } from '@/types/chat';
+import type { AnswerRequest, ChatSession, StrategyProfile } from '@/types/chat';
 
 import { ChatMessage } from './chat-message';
 import { CitationDrawer } from './citation-drawer';
@@ -99,15 +99,46 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
+  const [preparing, setPreparing] = useState(false);
+  const turnPending = useRef(false);
+  const selection = useRef(0);
+  const streamRef = useRef(activeAnswerStream);
+  streamRef.current = activeAnswerStream;
   const isBusy =
-    activeAnswerStream.state === 'submitting' || activeAnswerStream.state === 'streaming';
+    preparing ||
+    activeAnswerStream.state === 'submitting' ||
+    activeAnswerStream.state === 'streaming';
   const numberedCitations = useMemo(
     () => numberChatCitations(activeAnswerStream.citations),
     [activeAnswerStream.citations]
   );
 
   useEffect(() => {
-    hydrateSessions();
+    const version = ++selection.current;
+    const restore = (s?: ChatSession | null) => {
+      if (s && selection.current === version && !turnPending.current) {
+        streamRef.current.hydrateConversation?.(s.messages, s.citations);
+        if (s.kbIds.length) setSelectedKnowledgeBaseIds(s.kbIds);
+        setStrategyProfile(s.strategyProfile);
+      }
+    };
+    const loaded = hydrateSessions();
+    const state = useChatSessionStore.getState();
+    restore(state.sessions.find((s) => s.id === state.activeSessionId));
+    void loaded.then(async () => {
+      if (selection.current !== version || turnPending.current) return;
+      const current = useChatSessionStore.getState();
+      if (current.source === 'remote') {
+        const target = current.activeSessionId
+          ? await current.loadDetail(current.activeSessionId)
+          : null;
+        if (target) restore(target);
+        else if (selection.current === version) streamRef.current.reset();
+      }
+    });
+    return () => {
+      ++selection.current;
+    };
   }, [hydrateSessions]);
 
   useEffect(() => {
@@ -126,7 +157,7 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
   useEffect(() => {
     if (
       activeAnswerStream.messages.length > 0 &&
-      (activeAnswerStream.state === 'grounded' || activeAnswerStream.state === 'stopped')
+      ['grounded', 'stopped', 'failed', 'insufficient_evidence'].includes(activeAnswerStream.state)
     ) {
       syncActiveSession({
         kbIds: selectedKnowledgeBaseIds,
@@ -145,6 +176,8 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
   ]);
 
   const handleKnowledgeBaseChange = (ids: number[]) => {
+    if (isBusy) return;
+    ++selection.current;
     const normalizedIds = ids.slice(0, 10);
     if (
       activeAnswerStream.messages.length > 0 &&
@@ -162,23 +195,49 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
 
   const sendQuestion = async (rawText: string, overrideProfile?: StrategyProfile) => {
     const normalizedQuery = rawText.trim();
-    if (!normalizedQuery || selectedKnowledgeBaseIds.length === 0 || isBusy) {
+    if (
+      !normalizedQuery ||
+      selectedKnowledgeBaseIds.length === 0 ||
+      isBusy ||
+      turnPending.current
+    ) {
       return;
     }
 
     const effectiveProfile = overrideProfile ?? strategyProfile;
-    const request: AnswerRequest = {
-      query: normalizedQuery,
-      kb_ids: selectedKnowledgeBaseIds,
-      ...(effectiveProfile !== 'standard' ? { strategy_profile: effectiveProfile } : {}),
-    };
-    await activeAnswerStream.send(request);
-    setQuery('');
+    ++selection.current;
+    turnPending.current = true;
+    setPreparing(true);
+    try {
+      const store = useChatSessionStore.getState();
+      const current =
+        store.sessions.find((s) => s.id === store.activeSessionId) ??
+        createSession(selectedKnowledgeBaseIds, effectiveProfile);
+      const remote = await store.ensureRemote(current);
+      if (remote && remote.id !== current.id && current.messages.length) {
+        activeAnswerStream.reset();
+        antdMessage.info('历史记录已保留在本机，本次提问将保存到新的云端会话');
+      }
+      const request: AnswerRequest = {
+        ...(remote ? { conversation_id: remote.id } : {}),
+        query: normalizedQuery,
+        kb_ids: selectedKnowledgeBaseIds,
+        ...(effectiveProfile !== 'standard' ? { strategy_profile: effectiveProfile } : {}),
+      };
+      await activeAnswerStream.send(request);
+      setQuery('');
+    } finally {
+      turnPending.current = false;
+      setPreparing(false);
+    }
   };
 
   const handleNewConversation = () => {
+    ++selection.current;
     activeAnswerStream.reset();
-    createSession(selectedKnowledgeBaseIds, strategyProfile);
+    void useChatSessionStore
+      .getState()
+      .ensureRemote(createSession(selectedKnowledgeBaseIds, strategyProfile));
     setQuery('');
     setCitationDrawerOpen(false);
     setSelectedCitationNumber(undefined);
@@ -186,18 +245,26 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
     setMobileSidebarOpen(false);
   };
 
-  const handleSelectSession = (sessionId: string) => {
+  const handleSelectSession = async (sessionId: string) => {
     if (isBusy) {
       return;
     }
-    const target = selectSession(sessionId);
+    const version = ++selection.current;
+    const cached = selectSession(sessionId);
+    if (cached) {
+      setSelectedKnowledgeBaseIds(cached.kbIds);
+      setSelectedBaseId(cached.kbIds[0] ?? null);
+      setStrategyProfile(cached.strategyProfile);
+      activeAnswerStream.hydrateConversation?.(cached.messages, cached.citations);
+    }
+    const target = await useChatSessionStore.getState().loadDetail(sessionId);
+    if (version !== selection.current) return;
     if (!target) {
+      activeAnswerStream.reset();
       return;
     }
-    if (target.kbIds.length > 0) {
-      setSelectedKnowledgeBaseIds(target.kbIds);
-      setSelectedBaseId(target.kbIds[0]);
-    }
+    setSelectedKnowledgeBaseIds(target.kbIds);
+    setSelectedBaseId(target.kbIds[0] ?? null);
     setStrategyProfile(target.strategyProfile);
     activeAnswerStream.hydrateConversation?.(target.messages, target.citations);
     setCitationDrawerOpen(false);
@@ -255,6 +322,17 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
     } else {
       await activeAnswerStream.retry();
     }
+  };
+
+  const retryQuestion = (messageId?: string) => {
+    const messages = activeAnswerStream.messages;
+    const end = messageId ? messages.findIndex((m) => m.id === messageId) : messages.length;
+    const question = messages
+      .slice(0, end)
+      .reverse()
+      .find((m) => m.role === 'user');
+    if (question) return sendQuestion(question.content, question.strategyProfile);
+    return activeAnswerStream.retry();
   };
 
   const sidebarContent = (
@@ -315,7 +393,18 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
                       type="text"
                       onClick={(event) => {
                         event.stopPropagation();
-                        deleteSession(session.id);
+                        if (isBusy) return;
+                        void deleteSession(session.id).then((ok) => {
+                          if (!ok) {
+                            antdMessage.error('删除失败，请稍后重试');
+                            return;
+                          }
+                          if (isActive) {
+                            activeAnswerStream.reset();
+                            const id = useChatSessionStore.getState().activeSessionId;
+                            if (id) void handleSelectSession(id);
+                          }
+                        });
                       }}
                     />
                   </span>
@@ -487,11 +576,11 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
                 <ChatMessage
                   key={item.id}
                   message={item}
-                  citations={activeAnswerStream.citations}
+                  citations={item.citations ?? activeAnswerStream.citations}
                   onCitationClick={openCitation}
                   onRegenerate={
                     item.role === 'assistant' && !isBusy
-                      ? () => void activeAnswerStream.retry()
+                      ? () => void retryQuestion(item.id)
                       : undefined
                   }
                 />
@@ -525,7 +614,7 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
           {activeAnswerStream.state === 'insufficient_evidence' ? (
             <div className="mx-auto mt-5 w-full max-w-4xl">
               <RefusalCard
-                onRetry={() => void activeAnswerStream.retry()}
+                onRetry={() => void retryQuestion()}
                 onRetryDeep={() => void handleRetryDeep()}
               />
             </div>
@@ -539,7 +628,7 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
                 message="本次回答失败"
                 description={activeAnswerStream.error?.message ?? '服务暂时不可用，请稍后重试。'}
                 action={
-                  <Button icon={<ReloadOutlined />} onClick={() => void activeAnswerStream.retry()}>
+                  <Button icon={<ReloadOutlined />} onClick={() => void retryQuestion()}>
                     重试
                   </Button>
                 }
@@ -644,7 +733,9 @@ export function ChatPage({ answerStream, initialKnowledgeBaseId }: ChatPageProps
         onCancel={() => setRenamingSessionId(null)}
         onOk={() => {
           if (renamingSessionId) {
-            renameSession(renamingSessionId, renameValue);
+            void renameSession(renamingSessionId, renameValue).then((ok) => {
+              if (!ok) antdMessage.error('重命名失败，请稍后重试');
+            });
           }
           setRenamingSessionId(null);
         }}

@@ -74,9 +74,7 @@ export function KnowledgeBaseShareModal({
       setShares(list);
     } catch (error) {
       if (isContractPendingError(error)) {
-        setPendingNotice(
-          '后端只读分享接口尚未开启（/api/admin/kb/:kb_id/shares），待后端补齐后即可生成可对外访问的链接。'
-        );
+        setPendingNotice('无法读取分享链接，请确认资料库仍可用且你具有管理权限。');
       } else {
         message.error('加载分享链接失败，请稍后重试');
       }
@@ -100,16 +98,14 @@ export function KnowledgeBaseShareModal({
         kbId,
         password: values.password,
         expires_in_days: values.expires_in_days > 0 ? values.expires_in_days : undefined,
-        daily_limit: values.daily_limit > 0 ? values.daily_limit : undefined,
+        daily_limit: values.daily_limit ?? undefined,
       });
       setShares((current) => [created, ...current]);
       form.resetFields(['password']);
       message.success('已生成只读分享链接');
     } catch (error) {
       if (isContractPendingError(error)) {
-        setPendingNotice(
-          '后端只读分享接口尚未开启（POST /api/admin/kb/:kb_id/shares），前端契约已就绪，后端补齐后即可生效。'
-        );
+        setPendingNotice('无法创建分享链接，请确认资料库仍可用且你具有管理权限。');
       } else {
         message.error('创建分享链接失败，请稍后重试');
       }
@@ -131,11 +127,13 @@ export function KnowledgeBaseShareModal({
   const handleRevoke = async (item: KnowledgeBaseShareItem) => {
     try {
       await revokeKnowledgeBaseShare(kbId, item.id);
-      setShares((current) => current.filter((share) => share.id !== item.id));
+      setShares((current) =>
+        current.map((share) => (share.id === item.id ? { ...share, status: 'revoked' } : share))
+      );
       message.success('分享链接已撤销');
     } catch (error) {
       if (isContractPendingError(error)) {
-        setPendingNotice('后端只读分享接口尚未开启。');
+        setPendingNotice('分享链接不存在或已失去管理权限。');
       } else {
         message.error('撤销分享链接失败，请稍后重试');
       }
@@ -186,7 +184,7 @@ export function KnowledgeBaseShareModal({
             </Form.Item>
 
             <Form.Item label="每日提问上限" name="daily_limit">
-              <InputNumber min={0} max={10000} className="w-full" placeholder="0 表示不限" />
+              <InputNumber min={0} max={10000} className="w-full" placeholder="0 使用系统上限" />
             </Form.Item>
           </div>
 
@@ -206,6 +204,7 @@ export function KnowledgeBaseShareModal({
                 actions={[
                   <Button
                     key="copy"
+                    disabled={item.status !== 'active'}
                     icon={<CopyOutlined />}
                     size="small"
                     type="link"
@@ -221,7 +220,13 @@ export function KnowledgeBaseShareModal({
                     cancelText="取消"
                     onConfirm={() => void handleRevoke(item)}
                   >
-                    <Button danger icon={<DeleteOutlined />} size="small" type="link">
+                    <Button
+                      disabled={item.status !== 'active'}
+                      danger
+                      icon={<DeleteOutlined />}
+                      size="small"
+                      type="link"
+                    >
                       撤销
                     </Button>
                   </Popconfirm>,
@@ -233,6 +238,9 @@ export function KnowledgeBaseShareModal({
                       <Text code className="text-xs">
                         {buildShareURL(item)}
                       </Text>
+                      {item.status !== 'active' && (
+                        <Tag>{item.status === 'revoked' ? '已撤销' : '已过期'}</Tag>
+                      )}
                       {item.has_password ? <Tag color="gold">需密码</Tag> : null}
                       {item.daily_limit ? <Tag>{item.daily_limit} 次/日</Tag> : null}
                     </Space>

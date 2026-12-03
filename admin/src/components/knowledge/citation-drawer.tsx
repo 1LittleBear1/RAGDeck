@@ -39,6 +39,7 @@ export function getCitationDrawerPlacement(isDesktop: boolean): CitationDrawerPl
 }
 
 export interface CitationDrawerProps {
+  snapshotOnly?: boolean;
   open: boolean;
   citations: ChatCitation[];
   selectedNumber?: number;
@@ -73,6 +74,7 @@ function renderOutlineNodes(nodes: DocumentOutlineNode[], depth = 0): React.Reac
  * 展示命中证据片段，支持在多条来源间快速切换，并提供「读上一段 / 读下一段 / 查看文档目录」扩展能力。
  */
 export function CitationDrawer({
+  snapshotOnly = false,
   open,
   citations,
   selectedNumber,
@@ -241,34 +243,36 @@ export function CitationDrawer({
             ) : null}
           </Descriptions>
 
-          {/* 扩读工具栏 */}
-          <Space wrap size={8}>
-            <Button
-              icon={<ArrowUpOutlined />}
-              loading={loadingWindow}
-              size="small"
-              onClick={() => void loadContextWindow('prev')}
-            >
-              读上一段
-            </Button>
-            <Button
-              icon={<ArrowDownOutlined />}
-              loading={loadingWindow}
-              size="small"
-              onClick={() => void loadContextWindow('next')}
-            >
-              读下一段
-            </Button>
-            <Button
-              icon={<BookOutlined />}
-              loading={loadingOutline}
-              size="small"
-              type={outlineOpen ? 'primary' : 'default'}
-              onClick={() => void handleToggleOutline()}
-            >
-              查看文档目录
-            </Button>
-          </Space>
+          {/* 访客仅查看分享回答附带的引用原文。 */}
+          {!snapshotOnly && (
+            <Space wrap size={8}>
+              <Button
+                icon={<ArrowUpOutlined />}
+                loading={loadingWindow}
+                size="small"
+                onClick={() => void loadContextWindow('prev')}
+              >
+                读上一段
+              </Button>
+              <Button
+                icon={<ArrowDownOutlined />}
+                loading={loadingWindow}
+                size="small"
+                onClick={() => void loadContextWindow('next')}
+              >
+                读下一段
+              </Button>
+              <Button
+                icon={<BookOutlined />}
+                loading={loadingOutline}
+                size="small"
+                type={outlineOpen ? 'primary' : 'default'}
+                onClick={() => void handleToggleOutline()}
+              >
+                查看文档目录
+              </Button>
+            </Space>
+          )}
 
           {windowNotice ? <Alert showIcon type="info" message={windowNotice} /> : null}
 

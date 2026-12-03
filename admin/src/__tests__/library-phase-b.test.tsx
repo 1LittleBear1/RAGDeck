@@ -128,6 +128,26 @@ describe('Phase B 资料库扩展能力与独立访客页', () => {
     expect(await screen.findByText(/\/share\/tok-abc123/)).toBeInTheDocument();
   });
 
+  it.each([
+    [403, 'share_password_invalid', '访问密码错误，请重新输入'],
+    [429, 'share_password_locked', '密码输错次数过多，请稍后再试'],
+    [429, 'share_daily_limit_exceeded', '今日提问次数已达上限或操作过于频繁'],
+    [410, 'share_gone', '分享链接已过期或已被撤销'],
+  ])('访客页展示 %s %s 的提示', async (status, code, hint) => {
+    vi.mocked(extendedContracts.fetchPublicShareMeta).mockResolvedValue({
+      token: 'tok',
+      kb_name: '资料库',
+      requires_password: false,
+    });
+    vi.mocked(extendedContracts.askPublicShareQuestion).mockRejectedValue({
+      response: { status, data: { code } },
+    });
+    render(<PublicSharePage token="tok" />);
+    await screen.findByText('直接向「资料库」提问');
+    fireEvent.change(screen.getByLabelText('访客提问输入框'), { target: { value: '问题' } });
+    fireEvent.click(screen.getByRole('button', { name: /提 问|提问/ }));
+    expect(await screen.findByText(String(hint))).toBeInTheDocument();
+  });
   it('独立免登录访客页 /share/[token] 支持展示资料简介并完成带引用提问', async () => {
     vi.mocked(extendedContracts.fetchPublicShareMeta).mockResolvedValue({
       token: 'tok-abc123',
@@ -160,5 +180,8 @@ describe('Phase B 资料库扩展能力与独立访客页', () => {
 
     expect(await screen.findByText(/支持 7 天无理由退货/)).toBeInTheDocument();
     expect(screen.getByText('售后手册.pdf')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看引用 1' }));
+    expect(await screen.findByText('证据片段')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '读下一段' })).toBeNull();
   });
 });

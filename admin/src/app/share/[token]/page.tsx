@@ -8,5 +8,5 @@ interface ShareRoutePageProps {
 
 /** 独立免登录只读分享访客页。 */
 export default function ShareRoutePage({ params }: ShareRoutePageProps) {
-  return <PublicSharePage token={params.token} />;
+  return <PublicSharePage key={params.token} token={params.token} />;
 }

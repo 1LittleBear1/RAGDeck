@@ -57,6 +57,7 @@ export interface AnswerStep {
 }
 
 interface AnswerEventIdentity {
+  seq?: number;
   request_id: string;
   message_id: string;
 }
@@ -83,6 +84,18 @@ export interface AnswerStepData extends AnswerEventIdentity {
 }
 
 export interface AnswerCompletedData extends AnswerEventIdentity {
+  finish_reason?: string;
+  stop_reason?: string;
+  retrieval_ms?: number;
+  generation_ms?: number;
+  total_ms?: number;
+  static_prefix_est_tokens?: number;
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    cached_tokens: number;
+  };
   answer_status: AnswerStatus;
 }
 
@@ -94,6 +107,7 @@ export interface AnswerErrorData extends AnswerEventIdentity {
 
 export type AnswerStreamEvent =
   | ({ type: 'answer.started' } & AnswerStartedData)
+  | ({ type: 'meta'; strategy_profile: string; retrieval_mode: string } & AnswerEventIdentity)
   | ({ type: 'answer.step' } & AnswerStepData)
   | ({ type: 'answer.delta' } & AnswerDeltaData)
   | ({ type: 'answer.citations' } & AnswerCitationsData)
@@ -117,6 +131,7 @@ export interface ChatMessage {
 
 /** 浏览器本地（及后续云端同步）持久化的对话会话记录。 */
 export interface ChatSession {
+  source?: 'local' | 'remote';
   id: string;
   title: string;
   kbIds: number[];
