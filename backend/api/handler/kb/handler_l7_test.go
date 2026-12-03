@@ -19,7 +19,7 @@ func TestMergeKnowledgeBaseSearchResultsRecomputesFinalRouteMetrics(t *testing.T
 			"score": 5.0,
 			"route": "dense",
 			"route_contrib": map[string]interface{}{
-				"dense": 0.9,
+				"dense":  0.9,
 				"sparse": 0.2,
 			},
 		},
@@ -45,29 +45,29 @@ func TestMergeKnowledgeBaseSearchResultsRecomputesFinalRouteMetrics(t *testing.T
 		},
 	}
 
-	merged := mergeKnowledgeBaseSearchResults([]*retrievalapp.SearchResult{
+	merged := retrievalapp.MergeSearchResults([]*retrievalapp.SearchResult{
 		{
 			Documents: []*schema.Document{densePrimary, trimmedDense},
 			Metrics: retrievalapp.SearchMetrics{
-				DenseHits:             2,
-				DenseParticipation:    2,
-				PrimaryDenseCount:     2,
-				DenseContribution:     2,
-				CandidateTopK:         2,
-				FinalTopK:             2,
-				RetrieverVersion:      retrievalapp.HybridRetrieverVersion,
+				DenseHits:          2,
+				DenseParticipation: 2,
+				PrimaryDenseCount:  2,
+				DenseContribution:  2,
+				CandidateTopK:      2,
+				FinalTopK:          2,
+				RetrieverVersion:   retrievalapp.HybridRetrieverVersion,
 			},
 		},
 		{
 			Documents: []*schema.Document{sparsePrimary},
 			Metrics: retrievalapp.SearchMetrics{
-				SparseHits:            3,
-				SparseParticipation:   1,
-				PrimarySparseCount:    1,
-				SparseContribution:    1,
-				CandidateTopK:         3,
-				FinalTopK:             1,
-				RetrieverVersion:      retrievalapp.HybridRetrieverVersion,
+				SparseHits:          3,
+				SparseParticipation: 1,
+				PrimarySparseCount:  1,
+				SparseContribution:  1,
+				CandidateTopK:       3,
+				FinalTopK:           1,
+				RetrieverVersion:    retrievalapp.HybridRetrieverVersion,
 			},
 		},
 	}, "multi:kb-a,kb-b", 2, true)
@@ -87,8 +87,8 @@ func TestMergeKnowledgeBaseSearchResultsRecomputesFinalRouteMetrics(t *testing.T
 	if merged.Metrics.DualRouteFinalCount != 1 {
 		t.Fatalf("DualRouteFinalCount = %d, want 1", merged.Metrics.DualRouteFinalCount)
 	}
-	if merged.Metrics.DenseContribution != 1 || merged.Metrics.SparseContribution != 1 {
-		t.Fatalf("contribution should follow primary counts after recompute, got dense=%d sparse=%d", merged.Metrics.DenseContribution, merged.Metrics.SparseContribution)
+	if merged.Metrics.DenseContribution != 2 || merged.Metrics.SparseContribution != 1 {
+		t.Fatalf("分集合的原始贡献应累计，截断后的主路由数量由 PrimaryCount 单独记录, got dense=%d sparse=%d", merged.Metrics.DenseContribution, merged.Metrics.SparseContribution)
 	}
 	if merged.Metrics.CandidateTopK != 3 || merged.Metrics.FinalTopK != 2 {
 		t.Fatalf("topk metrics = candidate:%d final:%d", merged.Metrics.CandidateTopK, merged.Metrics.FinalTopK)
@@ -147,26 +147,26 @@ func TestBuildRetrieveDebugTraceIncludesParentFillDiff(t *testing.T) {
 		ResultStatus:      model.RetrieveResultStatusSuccess,
 	}
 	metrics := retrievalapp.SearchMetrics{
-		OriginalQuery:      "what is mvcc",
-		RewriteQuery:       "mvcc multi version concurrency control",
-		FinalQuery:         "mvcc multi version concurrency control",
-		DenseQuery:         "mvcc",
-		SparseQuery:        "mvcc multi version concurrency control",
-		RouteRewriteDense:  "rule_based",
-		RouteRewriteSparse: "rule_based+route_specific:aggressive",
-		RewriteApplied:     true,
-		ParentChildEnabled: true,
-		ParentFillStrategy: "section_window",
-		ParentFillCount:    1,
-		DenseHits:          3,
-		SparseHits:         2,
-		DenseParticipation: 1,
+		OriginalQuery:       "what is mvcc",
+		RewriteQuery:        "mvcc multi version concurrency control",
+		FinalQuery:          "mvcc multi version concurrency control",
+		DenseQuery:          "mvcc",
+		SparseQuery:         "mvcc multi version concurrency control",
+		RouteRewriteDense:   "rule_based",
+		RouteRewriteSparse:  "rule_based+route_specific:aggressive",
+		RewriteApplied:      true,
+		ParentChildEnabled:  true,
+		ParentFillStrategy:  "section_window",
+		ParentFillCount:     1,
+		DenseHits:           3,
+		SparseHits:          2,
+		DenseParticipation:  1,
 		SparseParticipation: 1,
-		PrimaryDenseCount:  1,
-		PrimarySparseCount: 0,
+		PrimaryDenseCount:   1,
+		PrimarySparseCount:  0,
 		DualRouteFinalCount: 1,
-		DenseContribution:  1,
-		SparseContribution: 0,
+		DenseContribution:   1,
+		SparseContribution:  0,
 	}
 	docs := []*schema.Document{
 		{
@@ -185,31 +185,26 @@ func TestBuildRetrieveDebugTraceIncludesParentFillDiff(t *testing.T) {
 		},
 	}
 
-	trace := buildRetrieveDebugTrace(logEntry, metrics, docs, nil)
-	if trace.ParentChild.FillCount != 1 {
-		t.Fatalf("ParentChild.FillCount = %d, want 1", trace.ParentChild.FillCount)
+	structured := &retrievalapp.DebugTrace{
+		ParentChild: retrievalapp.ParentChildDebugInfo{ChildHits: []retrievalapp.DebugDocument{{ChunkID: docs[0].ID, OriginalChild: docs[0].MetaData["original_child_content"].(string), Content: docs[0].Content}}},
+		RouteHits:   []retrievalapp.RouteDebugHit{{Route: "dense", ParticipationCount: metrics.DenseParticipation, PrimaryCount: metrics.PrimaryDenseCount}},
 	}
-	if len(trace.ParentChild.Items) != 1 {
-		t.Fatalf("ParentChild.Items len = %d, want 1", len(trace.ParentChild.Items))
+	trace := retrievalapp.BuildDebugTraceResponse(buildDebugTraceLogInput(logEntry), metrics, nil, structured, buildDebugTraceThresholds())
+	raw := retrievalapp.EncodeDebugTraceResponse(trace)
+	decoded, err := retrievalapp.DecodeDebugTraceResponse(raw)
+	if err != nil || decoded == nil {
+		t.Fatalf("解码调试链路: %v", err)
 	}
-	if trace.ParentChild.Items[0].BeforeContent != "child content" {
-		t.Fatalf("BeforeContent = %q, want child content", trace.ParentChild.Items[0].BeforeContent)
+	if decoded.ParentChild.ParentFillCount != 1 || len(decoded.ParentChild.ChildHits) != 1 || decoded.ParentChild.ChildHits[0].OriginalChild != "child content" || decoded.ParentChild.ChildHits[0].Content != docs[0].Content {
+		t.Fatal(decoded.ParentChild)
+	}
+	if decoded.RewriteGainBucket != "gain_candidate" || len(decoded.RouteHits) != 1 || decoded.RouteHits[0].ParticipationCount != 1 || decoded.RouteHits[0].PrimaryCount != 1 {
+		t.Fatal(decoded)
+	}
+	if logEntry.DenseParticipation != 0 || logEntry.PrimaryDenseCount != 0 {
+		t.Fatal("视图组装污染了原始审计记录")
 	}
 
-	raw := encodeRetrieveDebugTrace(trace)
-	decoded, err := decodeRetrieveDebugTrace(raw)
-	if err != nil {
-		t.Fatalf("decodeRetrieveDebugTrace error = %v", err)
-	}
-	if decoded == nil || decoded.Rewrite.GainBucket != "gain_candidate" {
-		t.Fatalf("decoded rewrite gain bucket = %#v", decoded)
-	}
-	if decoded.Routes[0].Participation != 1 || decoded.Routes[0].PrimaryCount != 1 {
-		t.Fatalf("decoded dense route counters = %#v", decoded.Routes[0])
-	}
-	if decoded.DenseParticipation != 0 || decoded.PrimaryDenseCount != 0 {
-		t.Fatalf("log-backed counters should stay zero without log fallback, got trace=%#v", decoded)
-	}
 }
 
 func TestBuildRetrievalDebugTraceResponseUsesStructuredDebugTrace(t *testing.T) {
@@ -335,7 +330,7 @@ func TestBuildRetrievalDebugTraceResponseFallbackMarksContractGaps(t *testing.T)
 		RewriteApplied:        true,
 		EvidenceGateResult:    retrievalapp.EvidenceGateResultDisabled,
 		CitationSupported:     false,
-		CitationSupportScore: 0,
+		CitationSupportScore:  0,
 		SemanticCacheEnabled:  true,
 		SemanticCacheReason:   "miss",
 		DenseHits:             6,

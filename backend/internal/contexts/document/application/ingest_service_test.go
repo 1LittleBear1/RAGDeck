@@ -327,6 +327,7 @@ type snapshotStub struct {
 	refs            []domain.ChunkSnapshotRef
 	fail, supersede bool
 	plan            domain.ChunkDiffPlan
+	outline         []domain.OutlineNode
 }
 
 func (s *snapshotStub) WithVersion(ctx context.Context, cmd domain.IngestCommand, fn func(context.Context) error) error {
@@ -336,8 +337,9 @@ func (s *snapshotStub) LoadActive(context.Context, uint64) (uint32, []domain.Chu
 	return s.version, s.refs, nil
 }
 func (s *snapshotStub) MarkSuperseded(context.Context, domain.IngestCommand) error { return nil }
-func (s *snapshotStub) Commit(ctx context.Context, cmd domain.IngestCommand, base uint32, p domain.ChunkDiffPlan) (bool, error) {
+func (s *snapshotStub) Commit(ctx context.Context, cmd domain.IngestCommand, base uint32, p domain.ChunkDiffPlan, outline []domain.OutlineNode) (bool, error) {
 	s.plan = p
+	s.outline = outline
 	if s.fail {
 		return false, errors.New("事务回滚")
 	}
@@ -390,6 +392,9 @@ func TestVersionedIngest(t *testing.T) {
 			if name == "全部复用" {
 				if idx.calls != 0 || len(idx.deleted) != 0 || result.ReusedChunks != 2 || ss.version != 2 {
 					t.Fatal(result, idx)
+				}
+				if len(ss.outline) != 1 || ss.outline[0].ChunkCount != 2 {
+					t.Fatalf("目录须覆盖全部复用切片：%+v", ss.outline)
 				}
 				return
 			}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/cloudwego/eino-ext/components/indexer/milvus"
 	"github.com/milvus-io/milvus-sdk-go/v2/client"
+	"github.com/milvus-io/milvus-sdk-go/v2/entity"
 )
 
 type recordingDeleteClient struct {
@@ -67,5 +68,25 @@ func TestRecoveryBeforeCollectionCreation(t *testing.T) {
 	ids, err := s.DocumentVectorIDs(context.Background(), "new_kb", 9)
 	if err != nil || len(ids) != 0 {
 		t.Fatal(ids, err)
+	}
+}
+
+func TestSnapshotColumnsPreserveVarChar(t *testing.T) {
+	schema := entity.NewSchema().WithField(entity.NewField().WithName("id").WithIsPrimaryKey(true).WithDataType(entity.FieldTypeVarChar)).WithField(entity.NewField().WithName("content").WithDataType(entity.FieldTypeVarChar))
+	cols, err := snapshotColumns([]interface{}{&FloatVectorSchema{ID: "abc", Content: "原文"}}, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 2 {
+		t.Fatal(cols)
+	}
+	for _, c := range cols {
+		if c.Type() != entity.FieldTypeVarChar {
+			t.Fatal(c.Name(), c.Type())
+		}
+		v, err := c.GetAsString(0)
+		if err != nil || v == "" {
+			t.Fatal(v, err)
+		}
 	}
 }

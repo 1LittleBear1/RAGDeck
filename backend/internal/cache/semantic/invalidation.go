@@ -21,6 +21,9 @@ func kbVersionKey(tenant, kb uint64) string {
 
 // CollectionVersion 读取全局索引及各知识库的版本，在检索和异步回填之间保持快照。
 func (s *Store) CollectionVersion(ctx context.Context, tenant uint64, kbs []uint64, bindings any) (string, error) {
+	if s == nil || s.client == nil {
+		return "", fmt.Errorf("缓存存储未初始化")
+	}
 	keys := []string{indexVersionKey}
 	for _, kb := range kbs {
 		keys = append(keys, kbVersionKey(tenant, kb))

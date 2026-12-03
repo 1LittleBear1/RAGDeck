@@ -35,5 +35,10 @@ func (a *RerankerAdapter) Rerank(ctx context.Context, query string, candidates [
 	}
 
 	reranked, meta := RerankResultToDomain(result)
+	for idx, c := range reranked {
+		if _, ok := c.Metadata["rerank_score"]; ok {
+			reranked[idx].Score = readFloatMetadata(c.Metadata, "rerank_score")
+		}
+	}
 	return reranked, meta, nil
 }

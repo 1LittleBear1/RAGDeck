@@ -2,7 +2,11 @@ package infrastructure
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
@@ -15,6 +19,56 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestAnswerProductionStreamCancelDuringRecv(t *testing.T) {
+	disconnected := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(disconnected)
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if _, err := io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"一\"}}]}\n\n"); err != nil {
+			t.Error(err)
+			return
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	gen := answerOpenAIGenerator{config: config.LLMConfig{APIKey: "fixture", BaseURL: srv.URL, ModelName: "fixture"}}
+	reader, err := gen.Stream(ctx, answerapp.GenerationRequest{Query: "售后"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := reader.Next(); err != nil || v != "一" {
+		t.Fatal(v, err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, nextErr := reader.Next()
+		if nextErr == nil {
+			t.Error("取消后返回了新正文")
+		}
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(150 * time.Millisecond):
+		t.Fatal("模型流仍在读取")
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(time.Second):
+		t.Fatal("上游连接未关闭")
+	}
+}
 func TestAnswerKBAuthorizerEnforcesTenantOwnership(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:answer_infrastructure_authorizer?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {

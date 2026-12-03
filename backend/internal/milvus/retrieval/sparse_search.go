@@ -2,7 +2,13 @@ package retrieval
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"interview-agents/internal/config"
+	"interview-agents/internal/contexts/retrieval/domain"
+	"interview-agents/internal/milvus/native"
 	"strings"
 	"time"
 	"unicode"
@@ -11,8 +17,16 @@ import (
 	milvusClient "github.com/milvus-io/milvus-sdk-go/v2/client"
 )
 
-// SparseRetrieverConfig 稀疏检索器配置，控制关键词召回和 BM25 排序的参数。
+// NativeSparseExecutor 提供集合能力探测和全文检索。
+type NativeSparseExecutor interface {
+	Capability(context.Context, string) (native.CollectionCapability, error)
+	BM25(context.Context, string, string, string, int) ([]native.Hit, error)
+}
+
+// SparseRetrieverConfig 控制原生全文检索和兼容路由。
 type SparseRetrieverConfig struct {
+	Native        NativeSparseExecutor
+	BM25          config.BM25Config
 	DefaultTopK   int
 	MaxTerms      int
 	PerTermFactor int
@@ -36,10 +50,12 @@ type SparseRetriever struct {
 
 // SparseSearchStats 稀疏检索统计信息，记录检索过程中的术语、候选数和回退原因。
 type SparseSearchStats struct {
-	ProviderName         string
-	FallbackReason       string
-	TermSources          map[string]string
-	DroppedTerms         map[string]string
+	Engine, Analyzer      string
+	NativeBM25Used        bool
+	ProviderName          string
+	FallbackReason        string
+	TermSources           map[string]string
+	DroppedTerms          map[string]string
 	Terms                 []string
 	PerTermCandidateCount map[string]int
 	CandidateCountBefore  int
@@ -55,14 +71,14 @@ type SparseTerm struct {
 
 // SparseCandidateProviderStats 稀疏候选提供者统计信息，记录候选召回的详细指标。
 type SparseCandidateProviderStats struct {
-	ProviderName        string
-	ProviderVersion     string
-	TermCount           int
-	PerTermLimit        int
-	RawCandidateCount   int
-	DedupCandidateCount int
-	LatencyMS           int64
-	FallbackReason      string
+	ProviderName          string
+	ProviderVersion       string
+	TermCount             int
+	PerTermLimit          int
+	RawCandidateCount     int
+	DedupCandidateCount   int
+	LatencyMS             int64
+	FallbackReason        string
 	PerTermCandidateCount map[string]int
 }
 
@@ -73,7 +89,7 @@ type SparseCandidateProvider interface {
 
 // SparseRankStats 稀疏排序统计信息，记录排序前后的候选数量。
 type SparseRankStats struct {
-	RankerName          string
+	RankerName           string
 	CandidateCountBefore int
 	CandidateCountAfter  int
 }
@@ -118,6 +134,7 @@ func NewSparseRetriever(client milvusClient.Client, collection string, cfg *Spar
 		BM25MinScore:  0,
 	}
 	if cfg != nil {
+		out.Native, out.BM25 = cfg.Native, cfg.BM25
 		if cfg.DefaultTopK > 0 {
 			out.DefaultTopK = cfg.DefaultTopK
 		}
@@ -169,6 +186,12 @@ func (s *SparseRetriever) Search(ctx context.Context, req *HybridSearchRequest) 
 	if req == nil {
 		return nil, SparseSearchStats{}, fmt.Errorf("hybrid search request is nil")
 	}
+	copyReq := *req
+	copyReq.Expr = BuildFilterExpr(&RetrieveOptions{KBScope: req.KBScope, ActiveGlobalKBID: req.KBID, Language: req.Language, Category: req.Category, Expr: req.Expr, MetadataFilterExpr: req.MetadataFilterExpr})
+	return s.searchCompiled(ctx, &copyReq)
+}
+
+func (s *SparseRetriever) searchCompiled(ctx context.Context, req *HybridSearchRequest) ([]*schema.Document, SparseSearchStats, error) {
 	query := strings.TrimSpace(req.SparseQuery)
 	if query == "" {
 		query = strings.TrimSpace(req.FinalQuery)
@@ -184,6 +207,56 @@ func (s *SparseRetriever) Search(ctx context.Context, req *HybridSearchRequest) 
 	if topK <= 0 {
 		topK = s.config.DefaultTopK
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, SparseSearchStats{}, err
+	}
+	collection := firstNonEmptyString(req.Collection, s.collection)
+	if s.config.Native == nil {
+		return s.legacySearch(ctx, req, query, topK)
+	}
+	cfg := s.config.BM25
+	stats := SparseSearchStats{Engine: "disabled_fallback_dense", FallbackReason: "native_bm25_disabled"}
+	if cfg.Enabled {
+		capability, err := s.config.Native.Capability(ctx, collection)
+		if err != nil {
+			stats.FallbackReason = "collection_describe_error"
+			return nil, stats, err
+		}
+		if capability.HasNativeBM25 {
+			stats = SparseSearchStats{Engine: "milvus_native_bm25", Analyzer: capability.Analyzer}
+			hits, err := s.config.Native.BM25(ctx, collection, query, req.Expr, topK)
+			if err != nil {
+				stats.FallbackReason = "native_bm25_error"
+				if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
+					stats.FallbackReason = "native_bm25_timeout"
+				}
+				return nil, stats, err
+			}
+			stats.NativeBM25Used = true
+			stats.CandidateCountBefore, stats.CandidateCountAfter = len(hits), len(hits)
+			ranked := make([]SparseSearchHit, 0, len(hits))
+			for _, h := range hits {
+				ranked = append(ranked, SparseSearchHit{Document: &schema.Document{ID: h.ID, Content: h.Content, MetaData: h.Metadata}, Score: float64(h.Score)})
+			}
+			return sparseDocuments(req, collection, ranked), stats, nil
+		}
+		stats.FallbackReason = "collection_bm25_unsupported"
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, stats, err
+	}
+	if !cfg.FallbackToLegacyLike {
+		return nil, stats, nil
+	}
+	docs, legacy, err := s.legacySearch(ctx, req, query, topK)
+	legacy.Engine = "legacy_like_bm25"
+	if legacy.FallbackReason == "" {
+		legacy.FallbackReason = stats.FallbackReason
+	}
+	return docs, legacy, err
+}
+
+func (s *SparseRetriever) legacySearch(ctx context.Context, req *HybridSearchRequest, query string, topK int) ([]*schema.Document, SparseSearchStats, error) {
 	termLimit := s.config.MaxTerms
 	if strings.TrimSpace(req.SparseQuery) != "" && !strings.EqualFold(strings.TrimSpace(req.SparseQuery), strings.TrimSpace(req.OriginalQuery)) && termLimit < 10 {
 		termLimit = 10
@@ -210,8 +283,14 @@ func (s *SparseRetriever) Search(ctx context.Context, req *HybridSearchRequest) 
 	}
 	candidates, providerStats, err := s.candidateProvider.SearchCandidates(ctx, req, terms)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, stats, ctx.Err()
+		}
 		stats.ProviderName = providerStats.ProviderName
 		stats.FallbackReason = "provider_error"
+		if req.MetadataFilterExpr != "" {
+			return nil, stats, err
+		}
 		return []*schema.Document{}, stats, nil
 	}
 	stats.ProviderName = providerStats.ProviderName
@@ -225,6 +304,9 @@ func (s *SparseRetriever) Search(ctx context.Context, req *HybridSearchRequest) 
 
 	hits, rankStats, err := s.ranker.Rank(ctx, query, terms, candidates, topK)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, stats, ctx.Err()
+		}
 		stats.FallbackReason = "ranker_error"
 		return []*schema.Document{}, stats, nil
 	}
@@ -233,11 +315,11 @@ func (s *SparseRetriever) Search(ctx context.Context, req *HybridSearchRequest) 
 	}
 	stats.CandidateCountAfter = rankStats.CandidateCountAfter
 
+	return sparseDocuments(req, firstNonEmptyString(req.Collection, s.collection), hits), stats, nil
+}
+
+func sparseDocuments(req *HybridSearchRequest, collection string, hits []SparseSearchHit) []*schema.Document {
 	results := make([]*schema.Document, 0, len(hits))
-	collection := strings.TrimSpace(req.Collection)
-	if collection == "" {
-		collection = s.collection
-	}
 	for _, hit := range hits {
 		doc := hit.Document
 		if doc == nil {
@@ -265,14 +347,14 @@ func (s *SparseRetriever) Search(ctx context.Context, req *HybridSearchRequest) 
 		results = append(results, doc)
 	}
 
-	return results, stats, nil
+	return results
 }
 
 func (p *MilvusLikeCandidateProvider) SearchCandidates(ctx context.Context, req *HybridSearchRequest, terms []string) ([]*schema.Document, SparseCandidateProviderStats, error) {
 	stats := SparseCandidateProviderStats{
-		ProviderName:         "milvus_like",
-		ProviderVersion:      "v1",
-		TermCount:            len(terms),
+		ProviderName:          "milvus_like",
+		ProviderVersion:       "v1",
+		TermCount:             len(terms),
 		PerTermCandidateCount: make(map[string]int, len(terms)),
 	}
 	baseExpr := strings.TrimSpace(req.Expr)
@@ -295,10 +377,7 @@ func (p *MilvusLikeCandidateProvider) SearchCandidates(ctx context.Context, req 
 	merged := make(map[string]*schema.Document, perTermLimit)
 	for _, term := range terms {
 		likeExpr := fmt.Sprintf("content like \"%%%s%%\"", escapeLikeValue(term))
-		expr := likeExpr
-		if baseExpr != "" {
-			expr = fmt.Sprintf("(%s) && (%s)", baseExpr, likeExpr)
-		}
+		expr := domain.CombineAuthAndBusinessFilterExpr(baseExpr, likeExpr)
 		resultSet, err := p.client.Query(
 			ctx,
 			collection,

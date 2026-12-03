@@ -63,7 +63,7 @@ func GetRetrieveDiagnosis(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	identity, ok := authenticateDiagnosisRequest(ctx, c)
+	identity, ok := authenticatePublicRequest(ctx, c, diagnosisAuthService)
 	if !ok {
 		return
 	}
@@ -99,9 +99,9 @@ func GetRetrieveDiagnosis(ctx context.Context, c *app.RequestContext) {
 	)
 }
 
-// authenticateDiagnosisRequest 解析 Bearer API Key，失败时直接写出错误响应。
+// authenticatePublicRequest 解析 Bearer API Key 或短期 Agent 凭证，失败时直接写出错误响应。
 // 鉴权依赖不可用返回 503，不把数据库故障伪装成无效 API Key。
-func authenticateDiagnosisRequest(ctx context.Context, c *app.RequestContext) (*service.APIKeyIdentity, bool) {
+func authenticatePublicRequest(ctx context.Context, c *app.RequestContext, authenticator diagnosisAuthenticator) (*service.APIKeyIdentity, bool) {
 	authorization := strings.TrimSpace(string(c.GetHeader("Authorization")))
 	if strings.HasPrefix(authorization, "Bearer ") {
 		if agentIdentity, valid := internalAgentIdentity(strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))); valid {
@@ -111,7 +111,7 @@ func authenticateDiagnosisRequest(ctx context.Context, c *app.RequestContext) (*
 			}, true
 		}
 	}
-	identity, err := diagnosisAuthService.AuthenticateBearer(authorization)
+	identity, err := authenticator.AuthenticateBearer(authorization)
 	if err == nil {
 		return identity, true
 	}
@@ -124,7 +124,7 @@ func authenticateDiagnosisRequest(ctx context.Context, c *app.RequestContext) (*
 	case errors.Is(err, service.ErrAPIKeyInactive):
 		writeRAGError(ctx, c, 401, auth.ErrCodeAPIKeyInactive, "API key is inactive")
 	case errors.Is(err, service.ErrAPIKeyServiceUnavailable):
-		log.Printf("[RAG Diagnosis] API Key 鉴权依赖不可用: %v", err)
+		log.Print("API Key 鉴权依赖不可用")
 		writeRAGError(ctx, c, 503, errCodeServiceUnavailable, "API key service is unavailable")
 	default:
 		writeRAGError(ctx, c, 401, auth.ErrCodeInvalidAPIKey, "Invalid API key")

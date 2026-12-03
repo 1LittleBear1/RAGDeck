@@ -44,6 +44,10 @@ type KnowledgeBase struct {
 
 // Document 文档领域视图，字段覆盖现有 DTO 和状态机所需。
 type Document struct {
+	SourceType    string
+	SourceURL     string
+	SourceURLHash string
+
 	ActiveVersion, LatestVersion uint32
 	ID                           uint64
 	TenantID                     uint64

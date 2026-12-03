@@ -1,21 +1,15 @@
-// Package semantic 提供基于语义相似度的缓存能力。
-//
-// 主要能力：
-//   - 语义缓存存储：将检索结果按 scope（租户+知识库+策略版本+查询类型）隔离缓存
-//   - 候选查询：从缓存中召回最近的候选条目，供上层做相似度匹配
-//   - 热点续期：命中缓存时刷新 TTL 和命中计数
-//   - 按知识库清理：知识库变更时反向索引清理关联缓存
-//
-// 典型使用场景：RAG 检索前先查语义缓存，命中则跳过向量检索。
+// Package semantic 保存按授权范围隔离的 C0 精确检索快照。
 package semantic
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"interview-agents/internal/contexts/retrieval/domain"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -29,6 +23,9 @@ type Store struct {
 // NewStore 创建语义缓存存储实例。
 // client 为 Redis 客户端，内部使用 UTC 时间。
 func NewStore(client redis.Cmdable) *Store {
+	if client == nil {
+		return nil
+	}
 	return &Store{
 		client: client,
 		now: func() time.Time {
@@ -37,10 +34,10 @@ func NewStore(client redis.Cmdable) *Store {
 	}
 }
 
-// Put 写入一条语义缓存条目。
+// PutExact 写入一条规范化精确检索快照。
 // scope 决定缓存隔离边界，entry 为缓存内容，ttl 为过期时间，maxEntries 为该 scope 下最大条目数。
 // 超过上限时自动淘汰更旧的 entry。入参均需通过各自的 Validate 校验。
-func (s *Store) Put(ctx context.Context, scope Scope, entry *Entry, ttl time.Duration, maxEntries int) error {
+func (s *Store) PutExact(ctx context.Context, scope Scope, entry *Entry, ttl time.Duration, maxEntries int) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("semantic cache store is not initialized")
 	}
@@ -53,10 +50,10 @@ func (s *Store) Put(ctx context.Context, scope Scope, entry *Entry, ttl time.Dur
 	if err := scope.Validate(); err != nil {
 		return err
 	}
-	if err := entry.Validate(); err != nil {
-		return err
+	if entry == nil {
+		return fmt.Errorf("缓存条目为空")
 	}
-
+	entry.Query = domain.NormalizeExactCacheQuery(entry.Query)
 	normalizedScope := scope.Normalize()
 	entry.TenantID = normalizedScope.TenantID
 	entry.KBIDs = append([]uint64(nil), normalizedScope.KBIDs...)
@@ -69,7 +66,7 @@ func (s *Store) Put(ctx context.Context, scope Scope, entry *Entry, ttl time.Dur
 	entry.PermissionDigest = normalizedScope.PermissionDigest
 
 	now := s.now()
-	if entry.EntryID == "" {
+	{
 		entryID, err := BuildEntryID(normalizedScope, entry.Query, entry.TopK)
 		if err != nil {
 			return err
@@ -110,7 +107,10 @@ end
 `
 const putScript = `
 redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[2])
-redis.call('ZADD',KEYS[2],ARGV[3],ARGV[4])
+local recent=redis.call('ZREVRANGE',KEYS[2],0,0,'WITHSCORES')
+local score=tonumber(ARGV[3])
+if #recent>0 then score=math.max(score,tonumber(recent[2])+1) end
+redis.call('ZADD',KEYS[2],score,ARGV[4])
 for i=3,#KEYS do redis.call('SADD',KEYS[i],KEYS[2]) end
 local stale=redis.call('ZREVRANGE',KEYS[2],ARGV[5],-1)
 for _,id in ipairs(stale) do
@@ -131,74 +131,43 @@ func indexKeys(scope Scope, entryKey, scopeKey string) ([]string, error) {
 	return keys, nil
 }
 
-// GetCandidates 从指定 scope 召回最近的候选缓存条目。
-// maxCandidates 为最大召回数量，返回结果按创建时间倒序排列。
-func (s *Store) GetCandidates(ctx context.Context, scope Scope, maxCandidates int) (*LookupResult, error) {
+// GetExact 通过一个精确条目键读取，并复核载荷与请求的隔离维度。
+func (s *Store) GetExact(ctx context.Context, scope Scope, query string, topK int) (*Entry, error) {
 	if s == nil || s.client == nil {
-		return nil, fmt.Errorf("semantic cache store is not initialized")
+		return nil, fmt.Errorf("精确缓存未初始化")
 	}
-	if maxCandidates <= 0 {
-		return nil, fmt.Errorf("max_candidates must be > 0")
-	}
-	if err := scope.Validate(); err != nil {
-		return nil, err
-	}
-
-	normalizedScope := scope.Normalize()
-	scopeKey, err := ScopeKey(normalizedScope)
+	id, err := BuildEntryID(scope, query, topK)
 	if err != nil {
 		return nil, err
 	}
-
-	// 先从 scopeKey 里拿最近 N 个 entry_id，再逐个取 entry payload。
-	entryIDs, err := s.client.ZRevRange(ctx, scopeKey, 0, int64(maxCandidates-1)).Result()
+	key, err := EntryKey(id)
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]*Entry, 0, len(entryIDs))
-	for _, entryID := range entryIDs {
-		entryKey, keyErr := EntryKey(entryID)
-		if keyErr != nil {
-			return nil, keyErr
-		}
-		payload, getErr := s.client.Get(ctx, entryKey).Bytes()
-		if getErr != nil {
-			if getErr == redis.Nil {
-				// 仅当条目仍不存在时移除，避免误删并发回填的候选。
-				if err := s.client.Eval(ctx, `if redis.call('EXISTS',KEYS[1])==0 then return redis.call('ZREM',KEYS[2],ARGV[1]) end return 0`, []string{entryKey, scopeKey}, entryID).Err(); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			return nil, getErr
-		}
-		entry, decodeErr := DecodeEntry(payload)
-		if decodeErr != nil {
-			return nil, decodeErr
-		}
-		entryScopeKey, err := ScopeKey(entry.Scope())
-		if err != nil {
-			return nil, err
-		}
-		if entryScopeKey == scopeKey {
-			entries = append(entries, entry)
-		}
+	raw, err := s.client.Get(ctx, key).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
 	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].CreatedAt.After(entries[j].CreatedAt)
-	})
-
-	return &LookupResult{
-		Scope:          normalizedScope,
-		Candidates:     entries,
-		CandidateCount: len(entries),
-	}, nil
+	if err != nil {
+		return nil, err
+	}
+	e, err := DecodeEntry(raw)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := BuildEntryID(e.Scope(), e.Query, e.TopK)
+	if err != nil {
+		return nil, err
+	}
+	if actual != id || e.EntryID != id {
+		return nil, fmt.Errorf("精确缓存指纹不匹配")
+	}
+	return e, nil
 }
 
-// Touch 刷新缓存条目的 TTL 和命中计数（热点续期）。
-// 同步延长候选集及反向索引的寿命，保留候选排序。
-func (s *Store) Touch(ctx context.Context, entry *Entry, ttl time.Duration) error {
+// TouchExact 使用读取时的序列化值进行条件续期，不改写调用者持有的对象。
+// 同步延长共享索引寿命，保留插入顺序。
+func (s *Store) TouchExact(ctx context.Context, entry *Entry, ttl time.Duration) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("semantic cache store is not initialized")
 	}
@@ -234,14 +203,11 @@ func (s *Store) Touch(ctx context.Context, entry *Entry, ttl time.Duration) erro
 		return err
 	}
 	// 比较旧值后续期，避免复活已失效或被重新写入的条目。
-	updated, err := s.client.Eval(ctx, `
+	err = s.client.Eval(ctx, `
  if redis.call('GET',KEYS[1])~=ARGV[3] or not redis.call('ZSCORE',KEYS[2],ARGV[4]) then return 0 end
  redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[2])
  for i=3,#KEYS do redis.call('SADD',KEYS[i],KEYS[2]) end
- `+extendIndexes+`return 1`, keys, payload, ttl.Milliseconds(), old, entry.EntryID).Int()
-	if err == nil && updated == 1 {
-		*entry = next
-	}
+ `+extendIndexes+`return 1`, keys, payload, ttl.Milliseconds(), old, entry.EntryID).Err()
 	return err
 }
 
@@ -259,24 +225,23 @@ func (s *Store) DeleteScope(ctx context.Context, scope Scope) error {
 	if err != nil {
 		return err
 	}
-	entryIDs, err := s.client.ZRevRange(ctx, scopeKey, 0, -1).Result()
-	if err != nil {
-		return err
-	}
+	return s.deleteIndexedScope(ctx, normalizedScope.TenantID, normalizedScope.KBIDs, scopeKey)
+}
 
-	keys := make([]string, 0, len(entryIDs)+1)
-	keys = append(keys, scopeKey)
-	for _, entryID := range entryIDs {
-		entryKey, keyErr := EntryKey(entryID)
-		if keyErr != nil {
-			return keyErr
+// deleteIndexedScope 在一个原子操作内清除条目和全部反向引用，避免并发写入产生孤儿键。
+func (s *Store) deleteIndexedScope(ctx context.Context, tenant uint64, ids []uint64, scopeKey string) error {
+	keys := []string{scopeKey}
+	for _, id := range ids {
+		k, err := KnowledgeBaseScopeIndexKey(tenant, id)
+		if err != nil {
+			return err
 		}
-		keys = append(keys, entryKey)
+		keys = append(keys, k)
 	}
-	if err := s.client.Del(ctx, keys...).Err(); err != nil {
-		return err
-	}
-	return s.removeScopeKeyFromKBIndexes(ctx, normalizedScope.TenantID, normalizedScope.KBIDs, scopeKey)
+	return s.client.Eval(ctx, `for _,id in ipairs(redis.call('ZRANGE',KEYS[1],0,-1)) do redis.call('DEL',ARGV[1]..id) end
+ redis.call('DEL',KEYS[1])
+ for i=2,#KEYS do redis.call('SREM',KEYS[i],KEYS[1]) end
+ return 1`, keys, KeyPrefix+":entry:").Err()
 }
 
 // DeleteByKnowledgeBase 按知识库维度清理所有关联的语义缓存。
@@ -305,40 +270,8 @@ func (s *Store) DeleteByKnowledgeBase(ctx context.Context, tenantID uint64, kbID
 	// 2. 再从每个 scopeKey 找到所有 entry
 	// 3. 删除 scope 和 entry，并把反向索引也一起移除
 	for _, scopeKey := range scopeKeys {
-		entryIDs, rangeErr := s.client.ZRevRange(ctx, scopeKey, 0, -1).Result()
-		if rangeErr != nil && rangeErr != redis.Nil {
-			return rangeErr
-		}
-		keys := make([]string, 0, len(entryIDs)+1)
-		keys = append(keys, scopeKey)
-		for _, entryID := range entryIDs {
-			entryKey, keyErr := EntryKey(entryID)
-			if keyErr != nil {
-				return keyErr
-			}
-			keys = append(keys, entryKey)
-		}
-		if err := s.client.Del(ctx, keys...).Err(); err != nil {
-			return err
-		}
-		scopeTenantID, scopeKBIDs := extractScopeIndexFields(scopeKey)
-		if removeErr := s.removeScopeKeyFromKBIndexes(ctx, scopeTenantID, scopeKBIDs, scopeKey); removeErr != nil {
-			return removeErr
-		}
-	}
-	return s.client.SRem(ctx, indexKey, toInterfaceSlice(scopeKeys)...).Err()
-}
-
-func (s *Store) removeScopeKeyFromKBIndexes(ctx context.Context, tenantID uint64, kbIDs []uint64, scopeKey string) error {
-	if tenantID == 0 || len(kbIDs) == 0 || strings.TrimSpace(scopeKey) == "" {
-		return nil
-	}
-	for _, kbID := range kbIDs {
-		indexKey, err := KnowledgeBaseScopeIndexKey(tenantID, kbID)
-		if err != nil {
-			return err
-		}
-		if err := s.client.SRem(ctx, indexKey, scopeKey).Err(); err != nil {
+		tenant, ids := extractScopeIndexFields(scopeKey)
+		if err := s.deleteIndexedScope(ctx, tenant, ids, scopeKey); err != nil {
 			return err
 		}
 	}
@@ -369,15 +302,4 @@ func extractScopeIndexFields(scopeKey string) (uint64, []uint64) {
 		}
 	}
 	return tenantID, kbIDs
-}
-
-func toInterfaceSlice(values []string) []interface{} {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make([]interface{}, 0, len(values))
-	for _, value := range values {
-		out = append(out, value)
-	}
-	return out
 }

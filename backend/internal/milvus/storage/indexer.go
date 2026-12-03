@@ -9,6 +9,7 @@ import (
 
 	appconfig "interview-agents/internal/config"
 	"interview-agents/internal/milvus/chunkmeta"
+	"interview-agents/internal/milvus/native"
 
 	"github.com/cloudwego/eino-ext/components/indexer/milvus"
 	"github.com/cloudwego/eino/schema"
@@ -18,8 +19,15 @@ import (
 
 //参考文档 https://www.cloudwego.io/zh/docs/eino/ecosystem_integration/indexer/indexer_milvus/
 
-// IndexerService 封装 Milvus 索引器服务
+// NativeIndexer 定义建集合与写入的原生客户端接口。
+type NativeIndexer interface {
+	EnsureCollection(context.Context, string, int) error
+	Write(context.Context, string, []native.Row, bool) ([]string, error)
+}
+
+// IndexerService 封装 Milvus 索引器服务。
 type IndexerService struct {
+	native                       NativeIndexer
 	indexer                      *milvus.Indexer
 	config                       *milvus.IndexerConfig
 	saveEmbeddingContentForDebug bool
@@ -97,9 +105,27 @@ func NewIndexerServiceWithDimension(ctx context.Context, config *milvus.IndexerC
 	}, nil
 }
 
+// NewNativeIndexerService 复用现有嵌入与元数据转换，集合和写入由现代 SDK 管理。
+func NewNativeIndexerService(ctx context.Context, client NativeIndexer, cfg *milvus.IndexerConfig, dim int, splitter *appconfig.SplitterConfig) (*IndexerService, error) {
+	if client == nil || cfg == nil || cfg.Client == nil || cfg.Embedding == nil {
+		return nil, fmt.Errorf("索引器配置不完整")
+	}
+	if err := client.EnsureCollection(ctx, cfg.Collection, dim); err != nil {
+		return nil, err
+	}
+	opts := *cfg
+	opts.DocumentConverter = FloatVectorDocumentConverter
+	s := &IndexerService{config: &opts, native: client}
+	if splitter != nil {
+		s.saveEmbeddingContentForDebug = splitter.SaveEmbeddingContentForDebug
+		s.embeddingContentMaxLength = splitter.EmbeddingContentMaxLength
+	}
+	return s, nil
+}
+
 // Store 存储文档到 Milvus
 func (s *IndexerService) Store(ctx context.Context, docs []*schema.Document) ([]string, error) {
-	if s.indexer == nil || s.config == nil {
+	if (s.native == nil && s.indexer == nil) || s.config == nil {
 		return nil, fmt.Errorf("indexer is not initialized")
 	}
 
@@ -126,6 +152,29 @@ func (s *IndexerService) Store(ctx context.Context, docs []*schema.Document) ([]
 		return nil, fmt.Errorf("failed to convert documents: %w", err)
 	}
 
+	if s.native != nil {
+		ids := make([]string, 0, len(rows))
+		for start := 0; start < len(rows); {
+			upsert := docs[start].MetaData["snapshot_version"] != nil
+			end := start
+			var batch []native.Row
+			for end < len(rows) && (docs[end].MetaData["snapshot_version"] != nil) == upsert {
+				row, ok := rows[end].(*FloatVectorSchema)
+				if !ok {
+					return nil, fmt.Errorf("未知写入行类型 %T", rows[end])
+				}
+				batch = append(batch, native.Row{ID: row.ID, Content: row.Content, Vector: row.Vector, MetadataJSON: row.Metadata})
+				end++
+			}
+			keys, err := s.native.Write(ctx, s.config.Collection, batch, upsert)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, keys...)
+			start = end
+		}
+		return ids, nil
+	}
 	var results entity.Column
 	if len(docs) > 0 && docs[0].MetaData["snapshot_version"] != nil {
 		// 同一任务宕机后可能再次写入相同主键。
@@ -133,7 +182,7 @@ func (s *IndexerService) Store(ctx context.Context, docs []*schema.Document) ([]
 		if e != nil {
 			return nil, e
 		}
-		cols, e := entity.AnyToColumns(rows, coll.Schema)
+		cols, e := snapshotColumns(rows, coll.Schema)
 		if e != nil {
 			return nil, e
 		}
@@ -156,6 +205,24 @@ func (s *IndexerService) Store(ctx context.Context, docs []*schema.Document) ([]
 		}
 	}
 	return ids, nil
+}
+
+// snapshotColumns 修正 SDK v2.4.2 将 VarChar 转成 String、导致 Upsert 拒收的问题。
+func snapshotColumns(rows []interface{}, schema *entity.Schema) ([]entity.Column, error) {
+	columns, err := entity.AnyToColumns(rows, schema)
+	if err != nil {
+		return nil, err
+	}
+	varchar := map[string]bool{}
+	for _, f := range schema.Fields {
+		varchar[f.Name] = f.DataType == entity.FieldTypeVarChar
+	}
+	for i, c := range columns {
+		if str, ok := c.(*entity.ColumnString); ok && varchar[c.Name()] {
+			columns[i] = entity.NewColumnVarChar(c.Name(), str.Data())
+		}
+	}
+	return columns, nil
 }
 
 // GetIndexer 获取底层的 Indexer 实例

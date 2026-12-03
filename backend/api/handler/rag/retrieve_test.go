@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +141,42 @@ func seedRetrieveAPIKey(t *testing.T, db *gorm.DB, id uint64, status string, exp
 	return key
 }
 
+func TestPublicRetrieveModeContract(t *testing.T) {
+	db := setupRetrieveTestDB(t)
+	key := seedRetrieveAPIKey(t, db, 10, "active", nil, []string{"retrieve"}, []uint64{1})
+	old := consumeDailyAPICallQuota
+	consumeDailyAPICallQuota = func(uint64) error { return nil }
+	t.Cleanup(func() { consumeDailyAPICallQuota = old })
+	h := server.Default()
+	calls := 0
+	h.POST("/v1/retrieve", func(ctx context.Context, c *app.RequestContext) {
+		retrieveWith(ctx, c, func(ctx context.Context, c *app.RequestContext, scope retrievalapp.AuthorizedRetrieveScope) {
+			var input RAGRetrieveRequest
+			if err := c.BindAndValidate(&input); err != nil {
+				t.Fatal(err)
+			}
+			if input.RetrievalMode != "auto" || scope.TenantID != 1 {
+				t.Fatal(input, scope)
+			}
+			calls++
+			c.Status(200)
+		})
+	})
+	for _, mode := range []string{"auto", "bad"} {
+		body := []byte(fmt.Sprintf(`{"query":"条款","kb_ids":[1],"retrieval_mode":%q}`, mode))
+		res := ut.PerformRequest(h.Engine, http.MethodPost, "/v1/retrieve", &ut.Body{Body: bytes.NewReader(body), Len: len(body)}, ut.Header{Key: "Content-Type", Value: "application/json"}, ut.Header{Key: "Authorization", Value: "Bearer " + key}).Result()
+		if mode == "bad" {
+			if res.StatusCode() != 400 || retrieveErrorCode(t, res.Body()) != "invalid_request" {
+				t.Fatal(res.StatusCode(), string(res.Body()))
+			}
+		} else if res.StatusCode() != 200 {
+			t.Fatal(res.StatusCode(), string(res.Body()))
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}
 func performRetrieveRequest(t *testing.T, key string, kbID uint64) *protocol.Response {
 	t.Helper()
 	h := server.Default()
@@ -239,5 +277,20 @@ func TestKnowledgeBaseBindingAndStatusTriggerInvalidation(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("启停与绑定变更应各触发一次失效，实际 %d 次", calls)
+	}
+}
+
+func TestPublicRetrieveRejectsInvalidPolicyBeforeSearch(t *testing.T) {
+	h := server.Default()
+	h.POST("/v1/retrieve", Retrieve)
+	for _, tc := range []struct{ body, want string }{
+		{`{"query":"q","kb_id":7,"strategy_profile":"strict_polcy"}`, "standard, strict_policy, deep_study"},
+		{`{"query":"q","kb_id":7,"metadata_filter":{"tenant_id":3}}`, "forbidden metadata_filter"},
+		{`{"query":"q","kb_id":7,"metadata_filter":{"document_id":1.00000000000000001}}`, "positive uint64"},
+	} {
+		res := ut.PerformRequest(h.Engine, "POST", "/v1/retrieve", &ut.Body{Body: strings.NewReader(tc.body), Len: len(tc.body)}, ut.Header{Key: "Content-Type", Value: "application/json"}).Result()
+		if res.StatusCode() != 400 || !strings.Contains(string(res.Body()), tc.want) {
+			t.Fatalf("%d %s", res.StatusCode(), res.Body())
+		}
 	}
 }

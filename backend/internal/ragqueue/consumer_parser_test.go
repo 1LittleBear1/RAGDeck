@@ -3,12 +3,17 @@ package ragqueue
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"interview-agents/internal/model"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/documentparser"
@@ -249,5 +254,105 @@ func TestExtractNormalizedKnowledgeDocumentSavesErrorSidecarOnProviderFailure(t 
 	}
 	if sidecar.ErrorCode != "docling_http_error" || sidecar.Stage != "parse" {
 		t.Fatalf("sidecar = %+v, want ErrorCode=docling_http_error Stage=parse", sidecar)
+	}
+}
+
+func TestLiteParserDispatchAndRetry(t *testing.T) {
+	original := config.Global.RAG.DocumentParser
+	t.Cleanup(func() { config.Global.RAG.DocumentParser = original })
+	config.Global.RAG.DocumentParser = config.DocumentParserConfig{Provider: "local"}
+	for _, ext := range []string{"md", "markdown", "txt", "pdf"} {
+		path := filepath.Join(t.TempDir(), "例子."+ext)
+		if err := os.WriteFile(path, []byte("签收后请保留回执。"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		doc, _, err := extractNormalizedKnowledgeDocument(t.Context(), path, ext, filepath.Base(path))
+		if ext != "pdf" {
+			if err != nil || doc == nil || !strings.Contains(doc.ContentMarkdown, "回执") {
+				t.Fatal(ext, err)
+			}
+			continue
+		}
+		var pe *documentparser.ProviderError
+		if !errors.As(err, &pe) || pe.Code != "PARSER_NOT_CONFIGURED" || isKnowledgeIngestRetryable(knowledgeIngestErrorTypeParse, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "解析失败", err)) {
+			t.Fatal(err)
+		}
+		raw, readErr := os.ReadFile(path + ".normalized.error.json")
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		var side documentparser.ErrorSidecar
+		if err := json.Unmarshal(raw, &side); err != nil {
+			t.Fatal(err)
+		}
+		if side.ErrorCode != pe.Code || side.Message != pe.Message {
+			t.Fatal(side)
+		}
+	}
+}
+
+func TestLitePDFPersistsFailureWithoutRequeue(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err = db.AutoMigrate(&model.KBIngestJob{}, &model.KBDocument{}); err != nil {
+		t.Fatal(err)
+	}
+	model.SetDBGetter(func() *gorm.DB { return db })
+	t.Cleanup(func() { model.SetDBGetter(nil) })
+	flag := config.Global.RAG.FeatureFlags.EnableIngestRetry
+	config.Global.RAG.FeatureFlags.EnableIngestRetry = true
+	t.Cleanup(func() { config.Global.RAG.FeatureFlags.EnableIngestRetry = flag })
+	doc := model.KBDocument{ID: 11, KbID: 2, FileName: "说明.pdf", Status: model.KBDocumentStatusProcessing}
+	if err = db.Create(&doc).Error; err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Truncate(time.Millisecond)
+	job := model.KBIngestJob{ID: 21, KbID: 2, DocumentID: doc.ID, StartedAt: &start, Status: model.KBIngestJobStatusProcessing, SnapshotVersion: doc.LatestVersion}
+	if err = db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	if job.SnapshotVersion > 0 {
+		if err = db.AutoMigrate(&model.KBDocumentVersion{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, cause := documentparser.NewProvider(documentparser.ProviderConfig{Provider: "local"})
+	if cause == nil {
+		t.Fatal("缺少解析器应当失败")
+	}
+	err = handleKnowledgeIngestFailure(&job, KnowledgeIngestPayload{KBID: 2, DocumentID: doc.ID, JobID: job.ID}, start, buildKnowledgeIngestError(knowledgeIngestErrorTypeParse, "解析", cause), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.First(&job, job.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = db.First(&doc, doc.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if job.Status != model.KBIngestJobStatusFailed || job.RetryCount != 0 || job.NextRetryAt != nil || doc.Status != model.KBDocumentStatusFailed || !strings.Contains(doc.ErrorMsg, "--profile parser") {
+		t.Fatal(job.Status, job.RetryCount, doc.Status, doc.ErrorMsg)
+	}
+	calls := 0
+	msg := &Message{Payload: map[string]any{"user_id": 1, "job_id": int(job.ID), "kb_id": 2, "document_id": int(doc.ID), "file_path": "说明.pdf"}}
+	if err := handleKnowledgeIngest(t.Context(), msg, nil, func(context.Context, KnowledgeIngestPayload) (int, knowledgeIngestStats, error) {
+		calls++
+		return 0, knowledgeIngestStats{}, cause
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatal("终态任务被重新解析")
 	}
 }

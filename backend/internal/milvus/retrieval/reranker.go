@@ -31,6 +31,19 @@ type RerankResult struct {
 	PostRanks  map[string]int
 }
 
+// BenchmarkReranker 保留候选顺序，仅模拟一次可取消的上游调用。
+type BenchmarkReranker time.Duration
+
+func (delay BenchmarkReranker) Rerank(ctx context.Context, query string, docs []*schema.Document) (*RerankResult, error) {
+	start := time.Now()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Duration(delay)):
+	}
+	return &RerankResult{Documents: docs, Model: "bench_stub", Version: "v1", Latency: time.Since(start), CandidateN: len(docs)}, nil
+}
+
 // Reranker 是混合检索的可配置重排接口。
 type Reranker interface {
 	Rerank(ctx context.Context, query string, docs []*schema.Document) (*RerankResult, error)
@@ -98,6 +111,9 @@ func NewConfigurableReranker(modelName string, timeout time.Duration, primary, f
 
 // Rerank 先运行主重排器，必要时回退到备用重排器。
 func (r *ConfigurableReranker) Rerank(ctx context.Context, query string, docs []*schema.Document) (*RerankResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(docs) == 0 {
 		return &RerankResult{
 			Documents:  []*schema.Document{},
@@ -134,6 +150,9 @@ func (r *ConfigurableReranker) Rerank(ctx context.Context, query string, docs []
 		return result, nil
 	}
 
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if r.fallback == nil {
 		return nil, err
 	}

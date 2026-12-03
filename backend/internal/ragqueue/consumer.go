@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"interview-agents/internal/contexts/document/infrastructure/summary"
 	"log"
 	"math"
 	"math/rand"
@@ -141,6 +142,9 @@ func handleKnowledgeIngest(ctx context.Context, message *Message, invalidate fun
 			if e := model.KBIngestJobDao.FinishLease(job, started, model.KBIngestJobStatusCompleted, "", "", nil, v.ChunkCount); e != nil {
 				return e
 			}
+			if v.Status == "active" {
+				startOutlineSummary(job)
+			}
 			return notify()
 		}
 		payload.FilePath, payload.FileType = v.StoragePath, v.FileType
@@ -163,9 +167,16 @@ func handleKnowledgeIngest(ctx context.Context, message *Message, invalidate fun
 		return err
 	}
 
+	startOutlineSummary(job)
 	logKnowledgeIngest(payload, string(model.KBIngestJobStatusCompleted), "", totalChunks, ingestStats, time.Since(start))
 	metrics.ObserveIngest(time.Since(start), string(model.KBIngestJobStatusCompleted), "none")
 	return notify()
+}
+
+func startOutlineSummary(job *model.KBIngestJob) {
+	if job.SnapshotVersion > 0 && job.TenantID > 0 {
+		summary.Service().Start(domain.SummaryVersion{TenantID: job.TenantID, KBID: job.KbID, DocumentID: job.DocumentID, Version: job.SnapshotVersion}, domain.SummaryBuildOptions{})
+	}
 }
 
 func StartRetryCompensator(ctx context.Context) {
@@ -595,6 +606,10 @@ func classifyKnowledgeIngestError(err error) knowledgeIngestErrorType {
 }
 
 func isKnowledgeIngestRetryable(errorCode knowledgeIngestErrorType, err error) bool {
+	var providerErr *documentparser.ProviderError
+	if errors.As(err, &providerErr) {
+		return providerErr.Retryable
+	}
 	switch errorCode {
 	case knowledgeIngestErrorTypePayload, knowledgeIngestErrorTypeParse:
 		return false
@@ -711,8 +726,7 @@ func extractNormalizedKnowledgeDocument(ctx context.Context, filePath, fileType,
 			Timeout:  timeout,
 		})
 		if providerErr != nil {
-			_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(providerErr))
-			return nil, "", providerErr
+			return nil, "", saveParseFailure(ctx, filePath, providerErr)
 		}
 		options := map[string]interface{}{
 			"engine":      config.Global.RAG.DocumentParser.Engine,
@@ -736,13 +750,11 @@ func extractNormalizedKnowledgeDocument(ctx context.Context, filePath, fileType,
 		return nil, "", fmt.Errorf("unsupported file type: %s", normalizedType)
 	}
 	if err != nil {
-		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
-		return nil, "", err
+		return nil, "", saveParseFailure(ctx, filePath, err)
 	}
 	doc, err = canonical.Normalize(doc)
 	if err != nil {
-		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
-		return nil, "", err
+		return nil, "", saveParseFailure(ctx, filePath, err)
 	}
 
 	sidecarPath, err := documentparser.SaveNormalizedSidecar(ctx, filePath, doc)
@@ -750,6 +762,13 @@ func extractNormalizedKnowledgeDocument(ctx context.Context, filePath, fileType,
 		return nil, "", err
 	}
 	return doc, sidecarPath, nil
+}
+
+func saveParseFailure(ctx context.Context, path string, cause error) error {
+	if _, err := documentparser.SaveErrorSidecar(ctx, path, buildParseErrorSidecar(cause)); err != nil {
+		return errors.Join(cause, fmt.Errorf("保存解析错误记录: %w", err))
+	}
+	return cause
 }
 
 func buildParseErrorSidecar(err error) documentparser.ErrorSidecar {

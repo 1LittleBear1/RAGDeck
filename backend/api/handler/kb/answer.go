@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	retrievaldomain "interview-agents/internal/contexts/retrieval/domain"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"interview-agents/api/response"
@@ -22,9 +24,12 @@ const (
 )
 
 type answerRequest struct {
-	ConversationID string   `json:"conversation_id"`
-	Query          string   `json:"query"`
-	KBIDs          []uint64 `json:"kb_ids"`
+	RetrievalMode   string                              `json:"retrieval_mode"`
+	StrategyProfile string                              `json:"strategy_profile"`
+	MetadataFilter  retrievaldomain.MetadataFilterInput `json:"metadata_filter"`
+	ConversationID  string                              `json:"conversation_id"`
+	Query           string                              `json:"query"`
+	KBIDs           []uint64                            `json:"kb_ids"`
 }
 
 type answerUseCase interface {
@@ -32,15 +37,20 @@ type answerUseCase interface {
 }
 
 var (
-	answerUseCaseInstance answerUseCase
-	answerAllowDevBypass  bool
+	answerUseCaseInstance   answerUseCase
+	answerAllowDevBypass    bool
+	answerHeartbeatInterval time.Duration
 )
 
 // InitAnswerHandler 注入知识问答应用服务和入口身份策略。
 // 生产适配器由 cmd/rag-server 负责组装，Handler 不读取全局配置。
-func InitAnswerHandler(useCase answerUseCase, allowDevBypass bool) {
+func InitAnswerHandler(useCase answerUseCase, allowDevBypass bool, heartbeat ...time.Duration) {
 	answerUseCaseInstance = useCase
 	answerAllowDevBypass = allowDevBypass
+	answerHeartbeatInterval = 0
+	if len(heartbeat) > 0 {
+		answerHeartbeatInterval = heartbeat[0]
+	}
 }
 
 // AnswerStream 处理知识问答并按冻结契约输出 SSE。
@@ -65,6 +75,10 @@ func AnswerStream(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	if _, _, err := retrievaldomain.ResolveRetrievalMode(retrievaldomain.StrategyProfileSpec{}, req.RetrievalMode); err != nil {
+		writeAnswerHTTPError(ctx, c, answerapp.NewAnswerError(answerapp.ErrorCodeInvalidRequest, err.Error(), err))
+		return
+	}
 	useCase := answerUseCaseInstance
 	if useCase == nil {
 		writeAnswerHTTPError(ctx, c, answerapp.NewAnswerError(
@@ -75,15 +89,28 @@ func AnswerStream(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	// 管理端历史会话使用短名，应用层和前缀装配统一使用规范策略名。
+	switch req.StrategyProfile {
+	case "deep":
+		req.StrategyProfile = retrievaldomain.StrategyProfileDeepStudy
+	case "strict":
+		req.StrategyProfile = retrievaldomain.StrategyProfileStrictPolicy
+	}
 	answerCtx, cancel := context.WithTimeout(ctx, answerOverallTimeout)
 	defer cancel()
 
 	sink := newAnswerSSESink(c)
+	sink.cancel = cancel
+	sink.interval = answerHeartbeatInterval
 	err := useCase.Answer(answerCtx, answerapp.Request{
 		ConversationID: req.ConversationID,
-		Query:          req.Query,
-		KBIDs:          req.KBIDs,
+		RetrievalMode:  req.RetrievalMode, StrategyProfile: req.StrategyProfile, MetadataFilter: req.MetadataFilter,
+		Query: req.Query,
+		KBIDs: req.KBIDs,
 	}, sink)
+	if !sink.HasStarted() && errors.Is(answerCtx.Err(), context.Canceled) {
+		return
+	}
 	if !sink.HasStarted() {
 		if err == nil {
 			err = answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识问答未建立事件流", nil)
@@ -111,10 +138,16 @@ func isAnswerIdentityAllowed(identity *authpkg.Identity) bool {
 }
 
 type answerSSESink struct {
-	context *app.RequestContext
-	writer  *sse.Writer
-	started bool
-	headers bool
+	mu            sync.Mutex
+	seq           int64
+	interval      time.Duration
+	stopHeartbeat context.CancelFunc
+	heartbeatDone chan struct{}
+	cancel        context.CancelFunc
+	context       *app.RequestContext
+	writer        *sse.Writer
+	started       bool
+	closed        bool
 }
 
 func newAnswerSSESink(c *app.RequestContext) *answerSSESink {
@@ -122,10 +155,15 @@ func newAnswerSSESink(c *app.RequestContext) *answerSSESink {
 }
 
 func (s *answerSSESink) HasStarted() bool {
-	return s != nil && s.started
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.started
 }
 
-func (s *answerSSESink) Started(_ context.Context, event answerapp.StartedEvent) error {
+func (s *answerSSESink) Started(ctx context.Context, event answerapp.StartedEvent) error {
 	payload := map[string]any{
 		"request_id": event.RequestID,
 		"message_id": event.MessageID,
@@ -133,7 +171,11 @@ func (s *answerSSESink) Started(_ context.Context, event answerapp.StartedEvent)
 	if event.ConversationID != "" {
 		payload["conversation_id"] = event.ConversationID
 	}
-	return s.writeEvent("answer.started", event.MessageID, payload)
+	if err := s.writeEvent("answer.started", event.MessageID, payload); err != nil {
+		return err
+	}
+	s.startHeartbeat(ctx)
+	return nil
 }
 
 func (s *answerSSESink) Delta(_ context.Context, event answerapp.DeltaEvent) error {
@@ -153,11 +195,7 @@ func (s *answerSSESink) Citations(_ context.Context, event answerapp.CitationsEv
 }
 
 func (s *answerSSESink) Completed(_ context.Context, event answerapp.CompletedEvent) error {
-	return s.writeEvent("answer.completed", event.MessageID, map[string]any{
-		"request_id":    event.RequestID,
-		"message_id":    event.MessageID,
-		"answer_status": event.AnswerStatus,
-	})
+	return s.writeEvent("answer.completed", event.MessageID, event)
 }
 
 func (s *answerSSESink) Error(_ context.Context, event answerapp.ErrorEvent) error {
@@ -170,17 +208,97 @@ func (s *answerSSESink) Error(_ context.Context, event answerapp.ErrorEvent) err
 	})
 }
 
-func (s *answerSSESink) writeEvent(eventType string, eventID string, payload any) error {
+func (s *answerSSESink) Meta(ctx context.Context, e answerapp.MetaEvent) error {
+	return s.writeEvent("meta", e.MessageID, map[string]any{"request_id": e.RequestID, "message_id": e.MessageID, "strategy_profile": e.StrategyProfile, "retrieval_mode": e.RetrievalMode})
+}
+func (s *answerSSESink) publicEvent(name string, e answerapp.StepEvent) error {
+	v := answerapp.PublicStep(e.TrajectoryStep)
+	return s.writeEvent(name, e.MessageID, map[string]any{"request_id": e.RequestID, "message_id": e.MessageID, "phase": v.Phase, "action": v.Action, "summary": v.Summary, "added_candidates": v.Added, "latency_ms": v.LatencyMs})
+}
+func (s *answerSSESink) Step(ctx context.Context, e answerapp.StepEvent) error {
+	return s.publicEvent("step", e)
+}
+func (s *answerSSESink) ToolStart(ctx context.Context, e answerapp.ToolStartEvent) error {
+	return s.publicEvent("tool_start", e)
+}
+func (s *answerSSESink) ToolResult(ctx context.Context, e answerapp.ToolResultEvent) error {
+	return s.publicEvent("tool_result", e)
+}
+
+func (s *answerSSESink) startHeartbeat(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.interval <= 0 || s.writer == nil || s.stopHeartbeat != nil {
+		return
+	}
+	heartbeatCtx, stop := context.WithCancel(ctx)
+	s.stopHeartbeat = stop
+	done := make(chan struct{})
+	s.heartbeatDone = done
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(s.interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-heartbeatCtx.Done():
+				return
+			case <-ticker.C:
+				s.mu.Lock()
+				if heartbeatCtx.Err() != nil {
+					s.mu.Unlock()
+					return
+				}
+				w := s.context.Response.GetHijackWriter()
+				_, err := w.Write([]byte(": ping\n\n"))
+				if err == nil {
+					err = w.Flush()
+				}
+				s.mu.Unlock()
+				if err != nil {
+					if s.cancel != nil {
+						s.cancel()
+					}
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (s *answerSSESink) writeEvent(eventType string, eventID string, payload any) (err error) {
+	defer func() {
+		if err != nil && s.cancel != nil {
+			s.cancel()
+		}
+	}()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("事件流已关闭")
+	}
+	s.seq++
+	switch v := payload.(type) {
+	case map[string]any:
+		v["seq"] = s.seq
+	case answerapp.CompletedEvent:
+		payload = struct {
+			answerapp.CompletedEvent
+			Seq int64 `json:"seq"`
+		}{v, s.seq}
+	default:
+		return errors.New("未知事件格式")
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	if !s.headers {
+	if !s.started {
 		s.context.Response.Header.Set("Connection", "keep-alive")
 		s.context.Response.Header.Set("X-Accel-Buffering", "no")
 		s.context.Response.Header.Set("Cache-Control", "no-cache")
 		s.context.Response.Header.SetContentType("text/event-stream; charset=utf-8")
-		s.headers = true
+		s.started = true
 	}
 	// Hertz 的 ut.PerformRequest 没有网络 writer；测试路径直接追加标准 SSE 帧。
 	if s.context.GetWriter() == nil {
@@ -195,14 +313,27 @@ func (s *answerSSESink) writeEvent(eventType string, eventID string, payload any
 			return err
 		}
 	}
-	if eventType == "answer.started" {
-		s.started = true
+	if (eventType == "answer.completed" || eventType == "answer.error") && s.stopHeartbeat != nil {
+		s.stopHeartbeat()
 	}
 	return nil
 }
 
 func (s *answerSSESink) Close() error {
-	if s == nil || s.writer == nil {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.closed = true
+	stop, done := s.stopHeartbeat, s.heartbeatDone
+	s.mu.Unlock()
+	if stop != nil {
+		stop()
+		<-done
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writer == nil {
 		return nil
 	}
 	return s.writer.Close()

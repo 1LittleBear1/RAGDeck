@@ -1,7 +1,9 @@
 package infrastructure
 
 import (
+	"interview-agents/internal/contexts/document/infrastructure/summary"
 	"strings"
+	"sync"
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/kb/application"
@@ -24,10 +26,15 @@ type Factory struct {
 	publisher        domain.IngestPublisher
 	storage          domain.StoragePort
 
-	kbService       *application.KBService
-	docService      *application.DocumentCommandService
-	jobService      *application.JobService
+	kbService    *application.KBService
+	docService   *application.DocumentCommandService
+	urlImport    *application.URLImportService
+	documentRead *application.DocumentReadService
+	jobService   *application.JobService
 }
+
+// SharedFactory 使管理端和外部 API 共享网页抓取并发槽和租户限流器。
+var SharedFactory = sync.OnceValues(NewFactory)
 
 // NewFactory 创建 KB 上下文 infrastructure 工厂。
 // 从 config.Global 读取配置，初始化所有适配器和 application 服务。
@@ -74,6 +81,12 @@ func NewFactory() (*Factory, error) {
 		f.jobRepo, f.docRepo, f.kbRepo, f.collectionBinder,
 		f.publisher, f.opLogger,
 	)
+	f.urlImport = application.NewURLImportService(kbRepo, NewSafeURLFetcher(), NewURLImportLimiter(), f.docService)
+	var starter application.SummaryStarter
+	if svc := summary.Service(); svc != nil {
+		starter = svc
+	}
+	f.documentRead = application.NewDocumentReadService(documentReadAdapter{}, kbRepo, starter)
 
 	return f, nil
 }
@@ -83,6 +96,12 @@ func (f *Factory) KBService() *application.KBService { return f.kbService }
 
 // DocumentCommandService 返回文档命令应用服务。
 func (f *Factory) DocumentCommandService() *application.DocumentCommandService { return f.docService }
+
+// URLImportService 返回网页导入应用服务。
+func (f *Factory) URLImportService() *application.URLImportService { return f.urlImport }
+
+// DocumentReadService 返回按版本读取目录与原文的应用服务。
+func (f *Factory) DocumentReadService() *application.DocumentReadService { return f.documentRead }
 
 // JobService 返回任务应用服务。
 func (f *Factory) JobService() *application.JobService { return f.jobService }

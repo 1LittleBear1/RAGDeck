@@ -77,16 +77,21 @@ func (s *DocumentCommandService) Upload(ctx context.Context, cmd UploadDocumentC
 	}
 
 	// 文件去重检查
-	existingDoc, err := s.docRepo.GetByFileHash(ctx, cmd.KBID, cmd.Hash)
-	if err != nil {
-		return UploadDocumentResult{}, err
+	if cmd.SourceType == "" {
+		cmd.SourceType = domain.DocumentSourceTypeUpload
 	}
-	if existingDoc != nil && (existingDoc.Status == domain.DocumentStatusPending || existingDoc.Status == domain.DocumentStatusProcessing || existingDoc.Status == domain.DocumentStatusCompleted) {
-		r := UploadDocumentResult{DocumentID: existingDoc.ID, Status: string(existingDoc.Status), Reused: true, Version: existingDoc.ActiveVersion}
-		if existingDoc.LastIngestJobID != nil {
-			r.JobID = *existingDoc.LastIngestJobID
+	if cmd.SourceType == domain.DocumentSourceTypeUpload {
+		existingDoc, err := s.docRepo.GetByFileHash(ctx, cmd.KBID, cmd.Hash)
+		if err != nil {
+			return UploadDocumentResult{}, err
 		}
-		return r, nil
+		if existingDoc != nil && (existingDoc.Status == domain.DocumentStatusPending || existingDoc.Status == domain.DocumentStatusProcessing || existingDoc.Status == domain.DocumentStatusCompleted) {
+			r := UploadDocumentResult{DocumentID: existingDoc.ID, Status: string(existingDoc.Status), Reused: true, Version: existingDoc.ActiveVersion}
+			if existingDoc.LastIngestJobID != nil {
+				r.JobID = *existingDoc.LastIngestJobID
+			}
+			return r, nil
+		}
 	}
 	// 上传文件到存储
 	stored, err := s.storage.PutObject(ctx, buildObjectKey(cmd.KBID, cmd.FileName), cmd.Content, cmd.ContentType)
@@ -101,15 +106,18 @@ func (s *DocumentCommandService) Upload(ctx context.Context, cmd UploadDocumentC
 	}
 
 	doc := &domain.Document{
-		TenantID:    resourceTenantID,
-		KbID:        cmd.KBID,
-		UserID:      cmd.Scope.UserID,
-		FileName:    cmd.FileName,
-		FileType:    cmd.FileType,
-		FileSize:    int64(len(cmd.Content)),
-		FileHash:    cmd.Hash,
-		StoragePath: stored.StoragePath,
-		Status:      domain.DocumentStatusPending,
+		SourceType:    cmd.SourceType,
+		SourceURL:     cmd.SourceURL,
+		SourceURLHash: cmd.SourceURLHash,
+		TenantID:      resourceTenantID,
+		KbID:          cmd.KBID,
+		UserID:        cmd.Scope.UserID,
+		FileName:      cmd.FileName,
+		FileType:      cmd.FileType,
+		FileSize:      int64(len(cmd.Content)),
+		FileHash:      cmd.Hash,
+		StoragePath:   stored.StoragePath,
+		Status:        domain.DocumentStatusPending,
 	}
 	job := &domain.IngestJob{
 		TenantID:   resourceTenantID,

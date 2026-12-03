@@ -8,42 +8,42 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	obs "interview-agents/internal/contexts/governance/application/observability"
 	govdomain "interview-agents/internal/contexts/governance/domain"
 	governanceinfra "interview-agents/internal/contexts/governance/infrastructure"
 	govinterfaces "interview-agents/internal/contexts/governance/interfaces"
 	"interview-agents/internal/model"
-	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
 // governanceAlertResponse 治理告警响应体，描述单条告警的完整信息
 type governanceAlertResponse struct {
-	ID             string     `json:"id"` // 告警唯一标识
-	Title          string     `json:"title"` // 告警标题
-	Category       string     `json:"category"` // 告警类别（如 cost/audit/capacity）
-	Severity       string     `json:"severity"` // 严重级别（如 high/medium/low）
-	Status         string     `json:"status"` // 告警状态（如 open/acknowledged/resolved）
-	KBID           *uint64    `json:"kb_id,omitempty"` // 关联的知识库 ID，可为空
-	TargetType     string     `json:"target_type,omitempty"` // 告警目标类型（如 governance_gate）
-	TargetID       string     `json:"target_id,omitempty"` // 告警目标标识
-	Summary        string     `json:"summary,omitempty"` // 告警摘要说明
-	MetricKey      string     `json:"metric_key,omitempty"` // 触发告警的指标键名
-	MetricValue    *float64   `json:"metric_value,omitempty"` // 指标当前值
-	Threshold      *float64   `json:"threshold,omitempty"` // 指标阈值
-	RequestID      string     `json:"request_id,omitempty"` // 关联的请求 ID
-	TraceID        string     `json:"trace_id,omitempty"` // 关联的链路追踪 ID
-	CreatedAt      time.Time  `json:"created_at"` // 告警创建时间
+	ID             string     `json:"id"`                        // 告警唯一标识
+	Title          string     `json:"title"`                     // 告警标题
+	Category       string     `json:"category"`                  // 告警类别（如 cost/audit/capacity）
+	Severity       string     `json:"severity"`                  // 严重级别（如 high/medium/low）
+	Status         string     `json:"status"`                    // 告警状态（如 open/acknowledged/resolved）
+	KBID           *uint64    `json:"kb_id,omitempty"`           // 关联的知识库 ID，可为空
+	TargetType     string     `json:"target_type,omitempty"`     // 告警目标类型（如 governance_gate）
+	TargetID       string     `json:"target_id,omitempty"`       // 告警目标标识
+	Summary        string     `json:"summary,omitempty"`         // 告警摘要说明
+	MetricKey      string     `json:"metric_key,omitempty"`      // 触发告警的指标键名
+	MetricValue    *float64   `json:"metric_value,omitempty"`    // 指标当前值
+	Threshold      *float64   `json:"threshold,omitempty"`       // 指标阈值
+	RequestID      string     `json:"request_id,omitempty"`      // 关联的请求 ID
+	TraceID        string     `json:"trace_id,omitempty"`        // 关联的链路追踪 ID
+	CreatedAt      time.Time  `json:"created_at"`                // 告警创建时间
 	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"` // 告警确认时间
-	ResolvedAt     *time.Time `json:"resolved_at,omitempty"` // 告警解决时间
-	ContractGaps   []string   `json:"contract_gaps,omitempty"` // 契约缺失字段列表
+	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`     // 告警解决时间
+	ContractGaps   []string   `json:"contract_gaps,omitempty"`   // 契约缺失字段列表
 }
 
 // governanceAlertListResponse 治理告警列表响应体（含分页信息）
 type governanceAlertListResponse struct {
-	Items    []governanceAlertResponse `json:"items"` // 告警列表
-	Total    int                       `json:"total"` // 总记录数
-	Page     int                       `json:"page"` // 当前页码
+	Items    []governanceAlertResponse `json:"items"`     // 告警列表
+	Total    int                       `json:"total"`     // 总记录数
+	Page     int                       `json:"page"`      // 当前页码
 	PageSize int                       `json:"page_size"` // 每页条数
 }
 
@@ -60,7 +60,7 @@ type alertStateRecord struct {
 }
 
 var (
-	alertStateMu sync.Mutex                    // 告警状态读写互斥锁，保护 alertStates 并发访问
+	alertStateMu sync.Mutex                      // 告警状态读写互斥锁，保护 alertStates 并发访问
 	alertStates  = map[string]alertStateRecord{} // 告警状态映射表，key 为告警 ID
 )
 
@@ -230,7 +230,7 @@ func deriveGovernanceAlerts(ctx context.Context) ([]governanceAlertResponse, err
 
 // safeToComputeGovernanceGate 判断当前是否可安全计算治理门禁（依赖数据库已初始化）
 func safeToComputeGovernanceGate() bool {
-	return repository.GetDB() != nil
+	return obs.Available()
 }
 
 // newDerivedAlert 构造一条派生告警响应体。

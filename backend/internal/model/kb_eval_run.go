@@ -18,6 +18,10 @@ import (
 // StrategyProfile 描述一次评估运行中检索策略的完整配置，
 // 与 evaluation.StrategyProfile / domain.StrategyProfile 保持序列化兼容。
 type StrategyProfile struct {
+	RetrievalMode               string  `json:"retrieval_mode,omitempty"`
+	EnableTreeNavigation        *bool   `json:"enable_tree_navigation,omitempty"`
+	DomainProfile               string  `json:"strategy_profile,omitempty"`
+	SkipRerank                  bool    `json:"skip_rerank,omitempty"`
 	Name                        string  `json:"name"`
 	Label                       string  `json:"label,omitempty"`
 	Family                      string  `json:"family,omitempty"`
@@ -115,6 +119,7 @@ var KBEvalRunDao _KBEvalRun
 
 // EvalStrategyProfileList 评估运行的策略配置列表，自定义 GORM 序列化类型。
 type EvalStrategyProfileList []StrategyProfile
+
 // EvalGateThresholds 评估运行的质量门阈值，自定义 GORM 序列化类型。
 type EvalGateThresholds GateThresholds
 

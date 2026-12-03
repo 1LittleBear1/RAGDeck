@@ -42,9 +42,13 @@ func resolveKnowledgeCollection(
 		return "", 0, fmt.Errorf("milvus collection name is empty")
 	}
 
-	actualDim, err := probeEmbeddingDimension(ctx, embeddingService)
-	if err != nil {
-		return "", 0, err
+	actualDim := cfg.Embedding.Dimensions
+	if !cfg.Benchmark.StubMode {
+		var err error
+		actualDim, err = probeEmbeddingDimension(ctx, embeddingService)
+		if err != nil {
+			return "", 0, err
+		}
 	}
 	if cfg.Embedding.Dimensions != actualDim {
 		log.Printf("[Milvus] embedding dimension updated from config value %d to runtime value %d for model %s",

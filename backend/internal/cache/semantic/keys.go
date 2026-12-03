@@ -1,11 +1,10 @@
 package semantic
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"interview-agents/internal/contexts/retrieval/domain"
 )
 
 // ScopeKey 生成 scope 对应的 Redis key，用于 ZSET 维护该 scope 下的 entry 列表。
@@ -49,25 +48,18 @@ func BuildEntryID(scope Scope, query string, topK int) (string, error) {
 	if err := normalized.Validate(); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(query) == "" {
+	query = domain.NormalizeExactCacheQuery(query)
+	if query == "" {
 		return "", fmt.Errorf("query must not be empty")
 	}
 	if topK <= 0 {
 		return "", fmt.Errorf("top_k must be > 0")
 	}
-	return Digest([]any{normalized, strings.TrimSpace(query), topK})
+	return Digest([]any{"exact_v2", normalized, strings.TrimSpace(query), topK})
 }
 
-// Digest 对结构化数据计算稳定指纹，JSON 序列化会按键排序。
-func Digest(value any) (string, error) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
-}
-
+// Digest 使用与检索指纹相同的结构化编码。
+func Digest(value any) (string, error) { return domain.CacheDigest(value) }
 func joinUint64s(values []uint64) string {
 	if len(values) == 0 {
 		return ""

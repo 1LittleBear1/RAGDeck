@@ -3,6 +3,7 @@ package retrieval
 import (
 	"context"
 	"fmt"
+	"interview-agents/internal/contexts/retrieval/domain"
 	"log"
 	"sort"
 	"strings"
@@ -45,6 +46,7 @@ type ParentChildFillStats struct {
 type parentChildQueryExecutor func(ctx context.Context, collection string, expr string, limit int) ([]*schema.Document, error)
 
 type parentChildPostProcessor struct {
+	scopeExpr         string
 	defaultCollection string
 	config            ParentChildConfig
 	query             parentChildQueryExecutor
@@ -272,7 +274,7 @@ func (p *parentChildPostProcessor) fetchCandidates(ctx context.Context, doc *sch
 		if strings.TrimSpace(expr) == "" {
 			continue
 		}
-		docs, err := p.query(ctx, collection, expr, p.resolveQueryLimit())
+		docs, err := p.query(ctx, collection, domain.CombineAuthAndBusinessFilterExpr(p.scopeExpr, expr), p.resolveQueryLimit())
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err

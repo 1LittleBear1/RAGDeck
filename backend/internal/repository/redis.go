@@ -20,9 +20,11 @@ func InitRedis(redisCfg config.RedisConfig) error {
 	// 这里做的是“建立一个全局可复用的 Redis client”。
 	// 业务层不会每次请求都重新拨号，而是都复用这个 client。
 	RedisClient = redis.NewClient(&redis.Options{
-		Addr:     redisCfg.Addr,
-		Password: redisCfg.Password,
-		DB:       redisCfg.DB,
+		// 让短超时的缓存查询与回填预算也约束套接字读写。
+		ContextTimeoutEnabled: true,
+		Addr:                  redisCfg.Addr,
+		Password:              redisCfg.Password,
+		DB:                    redisCfg.DB,
 	})
 
 	// 启动时先 Ping 一次，尽早发现配置错误或 Redis 未启动，

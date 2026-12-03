@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
+	retrievaldomain "interview-agents/internal/contexts/retrieval/domain"
 	"log"
 	"strings"
 	"time"
@@ -19,17 +20,20 @@ import (
 
 // RAGRetrieveRequest is the v1 public API request contract.
 type RAGRetrieveRequest struct {
-	AppID           string                 `json:"app_id"`
-	KBID            uint64                 `json:"kb_id"`
-	KBIDs           []uint64               `json:"kb_ids"`
-	Query           string                 `json:"query" binding:"required"`
-	TopK            int                    `json:"top_k"`
-	StrategyProfile string                 `json:"strategy_profile"`
-	MetadataFilter  map[string]interface{} `json:"metadata_filter"`
+	RetrievalMode        string                              `json:"retrieval_mode"`
+	AppID                string                              `json:"app_id"`
+	KBID                 uint64                              `json:"kb_id"`
+	KBIDs                []uint64                            `json:"kb_ids"`
+	Query                string                              `json:"query" binding:"required"`
+	TopK                 int                                 `json:"top_k"`
+	EnableTreeNavigation *bool                               `json:"enable_tree_navigation"`
+	StrategyProfile      string                              `json:"strategy_profile"`
+	MetadataFilter       retrievaldomain.MetadataFilterInput `json:"metadata_filter"`
 }
 
 // RAGRetrieveResponse is the v1 public API response contract.
 type RAGRetrieveResponse struct {
+	StrategyProfile string            `json:"strategy_profile,omitempty"`
 	RequestID       string            `json:"request_id"`
 	Items           []RAGRetrieveItem `json:"items"`
 	StrategyVersion string            `json:"strategy_version"`
@@ -182,6 +186,10 @@ func resolveRequestedKBIDs(req RAGRetrieveRequest) []uint64 {
 // Retrieve is the v1 public API handler for RAG retrieval.
 // 已认证身份来自上下文，独立调用方可提交签名凭证或 API Key。
 func Retrieve(ctx context.Context, c *app.RequestContext) {
+	retrieveWith(ctx, c, kb.RetrieveAuthorized)
+}
+func retrieveWith(ctx context.Context, c *app.RequestContext, next func(context.Context, *app.RequestContext, retrievalapp.AuthorizedRetrieveScope)) {
+	authStarted := time.Now()
 	var req RAGRetrieveRequest
 	if err := c.BindAndValidate(&req); err != nil {
 		response.BadRequest(ctx, c, "Invalid request: "+err.Error())
@@ -194,6 +202,14 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	if _, _, err := retrievaldomain.ResolveRetrievalMode(retrievaldomain.StrategyProfileSpec{}, req.RetrievalMode); err != nil {
+		writeRAGError(ctx, c, 400, "invalid_request", err.Error())
+		return
+	}
+	if _, _, err := retrievaldomain.ResolveSearchPolicy(req.StrategyProfile, req.MetadataFilter); err != nil {
+		response.BadRequest(ctx, c, err.Error())
+		return
+	}
 	identity, authenticated := auth.GetIdentityOk(ctx)
 	if !authenticated {
 		authHeader := string(c.GetHeader("Authorization"))
@@ -284,7 +300,10 @@ func Retrieve(ctx context.Context, c *app.RequestContext) {
 		req.TopK,
 	)
 
-	kb.RetrieveAuthorized(ctx, c, scope)
+	if string(c.GetHeader("X-RAG-Timing")) == "1" {
+		c.Set("retrieve_auth_ms", time.Since(authStarted).Milliseconds())
+	}
+	next(ctx, c, scope)
 }
 
 func authorizeRequested(ctx context.Context, c *app.RequestContext, ids []uint64) (retrievalapp.AuthorizedRetrieveScope, bool) {

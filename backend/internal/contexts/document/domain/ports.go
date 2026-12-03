@@ -188,7 +188,7 @@ type VersionSnapshotPort interface {
 	WriteLegacy(ctx context.Context, cmd IngestCommand, count int, write func(context.Context) error) error
 	WithVersion(ctx context.Context, cmd IngestCommand, fn func(context.Context) error) error
 	LoadActive(ctx context.Context, docID uint64) (uint32, []ChunkSnapshotRef, error)
-	Commit(ctx context.Context, cmd IngestCommand, base uint32, plan ChunkDiffPlan) (activated bool, err error)
+	Commit(ctx context.Context, cmd IngestCommand, base uint32, plan ChunkDiffPlan, outline []OutlineNode) (activated bool, err error)
 	MarkSuperseded(ctx context.Context, cmd IngestCommand) error
 	MarkFailed(ctx context.Context, cmd IngestCommand, detail string) error
 }

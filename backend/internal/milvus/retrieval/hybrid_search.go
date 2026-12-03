@@ -3,10 +3,11 @@ package retrieval
 import (
 	"context"
 	"fmt"
+	"interview-agents/internal/config"
+	"interview-agents/internal/contexts/retrieval/domain"
 	"log"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
@@ -23,6 +24,19 @@ const (
 
 // HybridSearchRequest 混合检索请求，包含查询文本、改写信息、检索参数和实验配置。
 type HybridSearchRequest struct {
+	TreeBatch             func() (domain.TreeNavigateResult, domain.TreeNavMetrics)
+	TreeRequest           domain.TreeNavigateRequest
+	EnableTreeNavigation  *bool
+	treeMetrics           domain.TreeNavMetrics
+	StrategyProfile       string
+	StrategyProfileSource string
+	MetadataFilterExpr    string
+	MetadataFilterDigest  string
+	MetadataFilterFields  []string
+	DenseWeightOverride   float64
+	SparseWeightOverride  float64
+	DynamicTopKOverride   *DynamicTopKConfig
+	EvidenceGateOverride  *EvidenceGateConfig
 	Query                 string
 	OriginalQuery         string
 	RewriteQuery          string
@@ -69,6 +83,9 @@ type HybridRetriever struct {
 
 // HybridRetrieverConfig 混合检索器配置，包含候选 TopK、融合策略、重排序器、父子填充等参数。
 type HybridRetrieverConfig struct {
+	PageIndex       config.PageIndexConfig
+	TreeNavigator   domain.TreeNavigatorPort
+	SkipRerank      bool
 	CandidateTopK   int
 	FusionStrategy  string
 	RRFK            int
@@ -93,6 +110,8 @@ type HybridRetrieverConfig struct {
 // 入参 retriever 为已初始化的 RetrieverService（必填），config 为可选配置。
 // 自动初始化稀疏检索器、重排序器（默认 Jaccard）、父子填充器和引用检查器。
 // 返回初始化完成的 HybridRetriever 或创建过程中的错误。
+// ConfiguredReranker 复用当前引擎已初始化的重排器。
+func (h *HybridRetriever) ConfiguredReranker() Reranker { return h.reranker }
 func NewHybridRetriever(retriever *RetrieverService, config *HybridRetrieverConfig) (*HybridRetriever, error) {
 	if retriever == nil {
 		return nil, fmt.Errorf("retriever service is nil")
@@ -137,7 +156,7 @@ func NewHybridRetriever(retriever *RetrieverService, config *HybridRetrieverConf
 	}
 	if config.RerankerImpl != nil {
 		hr.reranker = config.RerankerImpl
-	} else {
+	} else if !config.SkipRerank {
 		hr.reranker = NewJaccardReranker(nil)
 	}
 	return hr, nil
@@ -235,10 +254,20 @@ func (h *HybridRetriever) SearchWithMetrics(ctx context.Context, query string, o
 		CandidateTopK:        candidateTopK,
 	}
 	if opts != nil {
-		req.Expr = strings.TrimSpace(BuildFilterExpr(opts))
-		if req.Expr == "" {
-			req.Expr = strings.TrimSpace(opts.Expr)
-		}
+		// 基础范围与业务条件在两路分发前统一合并。
+		req.Expr = BuildFilterExpr(&RetrieveOptions{TenantID: opts.TenantID, AllowedKBIDs: opts.AllowedKBIDs, Expr: opts.Expr})
+		req.TreeBatch = opts.TreeBatch
+		req.EnableTreeNavigation = opts.EnableTreeNavigation
+		req.TreeRequest = domain.TreeNavigateRequest{TenantID: opts.TenantID, AllowedKBIDs: opts.AllowedKBIDs, MetadataFilter: opts.TreeFilter}
+		req.StrategyProfile = opts.StrategyProfile
+		req.StrategyProfileSource = opts.StrategyProfileSource
+		req.MetadataFilterExpr = opts.MetadataFilterExpr
+		req.MetadataFilterDigest = opts.MetadataFilterDigest
+		req.MetadataFilterFields = opts.MetadataFilterFields
+		req.DenseWeightOverride = opts.DenseWeightOverride
+		req.SparseWeightOverride = opts.SparseWeightOverride
+		req.DynamicTopKOverride = opts.DynamicTopKOverride
+		req.EvidenceGateOverride = opts.EvidenceGateOverride
 		req.KBScope = strings.TrimSpace(opts.KBScope)
 		req.KBID = opts.ActiveGlobalKBID
 		req.Language = opts.Language
@@ -289,6 +318,70 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	if req == nil {
 		return nil, fmt.Errorf("hybrid search request is nil")
 	}
+	// 仅复制请求值与配置，底层客户端由所有请求共享。
+	localReq := *req
+	localReq.RouteRewriteStrategy = cloneStringMap(req.RouteRewriteStrategy)
+	localReq.Expr = BuildFilterExpr(&RetrieveOptions{
+		KBScope: req.KBScope, ActiveGlobalKBID: req.KBID, Language: req.Language, Category: req.Category,
+		Expr: req.Expr, MetadataFilterExpr: req.MetadataFilterExpr,
+	})
+	cfg := *h.config
+	if profile, err := domain.ResolveStrategyProfile(req.StrategyProfile); err == nil && profile.TreeWeight > 0 {
+		cfg.PageIndex.TreeRRFWeight = profile.TreeWeight
+	}
+	if req.DenseWeightOverride > 0 {
+		cfg.DenseWeight, cfg.RRFDenseWeight = req.DenseWeightOverride, req.DenseWeightOverride
+	}
+	if req.SparseWeightOverride > 0 {
+		cfg.SparseWeight, cfg.RRFSparseWeight = req.SparseWeightOverride, req.SparseWeightOverride
+	}
+	if req.DynamicTopKOverride != nil {
+		cfg.DynamicTopK = *req.DynamicTopKOverride
+	}
+	if req.EvidenceGateOverride != nil {
+		cfg.EvidenceGate = *req.EvidenceGateOverride
+	}
+	local := *h
+	local.config = &cfg
+	if h.parentChild != nil && localReq.Expr != "" {
+		parent := *h.parentChild
+		parent.scopeExpr = localReq.Expr
+		local.parentChild = &parent
+	}
+	result, err := local.searchWithEffectiveConfig(ctx, &localReq)
+	if result != nil {
+		m := &result.Metrics
+		m.TreeNavMetrics = localReq.treeMetrics
+		if m.TreeNavHits > 0 {
+			m.FusionStrategy = "rrf_v1"
+			if result.Debug != nil {
+				for _, route := range result.Debug.RouteHits {
+					if route.Route == "tree_nav" {
+						m.HitCount += route.HitsCount
+					}
+				}
+			}
+		}
+		m.StrategyProfile, m.StrategyProfileSource = req.StrategyProfile, req.StrategyProfileSource
+		m.EffectiveDenseWeight, m.EffectiveSparseWeight = cfg.DenseWeight, cfg.SparseWeight
+		if strings.EqualFold(strings.TrimSpace(cfg.FusionStrategy), "rrf_v1") {
+			m.EffectiveDenseWeight, m.EffectiveSparseWeight = cfg.RRFDenseWeight, cfg.RRFSparseWeight
+		}
+		m.MetadataFilterApplied = strings.TrimSpace(req.MetadataFilterExpr) != ""
+		m.MetadataFilterFields, m.MetadataFilterDigest = req.MetadataFilterFields, req.MetadataFilterDigest
+	}
+	return result, err
+}
+
+// DynamicTopKBaseline 返回配置的值副本，供请求覆盖档位控制的参数。
+func (h *HybridRetriever) DynamicTopKBaseline() DynamicTopKConfig {
+	if h == nil || h.config == nil {
+		return DynamicTopKConfig{}
+	}
+	return h.config.DynamicTopK
+}
+
+func (h *HybridRetriever) searchWithEffectiveConfig(ctx context.Context, req *HybridSearchRequest) (*SearchResult, error) {
 	if strings.TrimSpace(req.Query) == "" {
 		return nil, fmt.Errorf("query is empty")
 	}
@@ -317,7 +410,15 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		req.Collection = h.retriever.config.Collection
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	waitTree, cancelTree := h.config.startTree(ctx, req)
+	defer cancelTree()
 	req.applyControlledRewrite(ctx, h.queryRewriter)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	topKDecision := DecideDynamicTopK(req.FinalQuery, req.CandidateTopK, req.TopK, h.config.DynamicTopK)
 
 	start := time.Now()
@@ -335,11 +436,13 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	defer sparseCancel()
 
 	resultCh := make(chan routeResult, 2)
-	var wg sync.WaitGroup
-	wg.Add(2)
+	// 两个缓冲槽接收迟到的路由结果，调用方取消时可以立即退出。
 
 	go func() {
-		defer wg.Done()
+		if err := denseCtx.Err(); err != nil {
+			resultCh <- routeResult{route: routeDense, err: err}
+			return
+		}
 		routeStart := time.Now()
 		denseResult, err := h.searchDenseWithMetrics(denseCtx, req)
 		routeRes := routeResult{route: routeDense, err: err, duration: time.Since(routeStart)}
@@ -351,15 +454,19 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	}()
 
 	go func() {
-		defer wg.Done()
+		if err := sparseCtx.Err(); err != nil {
+			resultCh <- routeResult{route: routeSparse, err: err}
+			return
+		}
 		routeStart := time.Now()
-		docs, sparseStats, err := h.sparseRetriever.Search(sparseCtx, req)
+		docs, sparseStats, err := h.sparseRetriever.searchCompiled(sparseCtx, req)
 		resultCh <- routeResult{
 			route:    routeSparse,
 			docs:     docs,
 			err:      err,
 			duration: time.Since(routeStart),
 			metrics: SearchMetrics{
+				SparseEngine: sparseStats.Engine, SparseNativeBM25Used: sparseStats.NativeBM25Used, SparseAnalyzer: sparseStats.Analyzer,
 				SparseHits:            len(docs),
 				SparseTerms:           append([]string(nil), sparseStats.Terms...),
 				SparseFallbackReason:  sparseStats.FallbackReason,
@@ -371,9 +478,6 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		}
 	}()
 
-	wg.Wait()
-	close(resultCh)
-
 	var (
 		denseDocs    []*schema.Document
 		sparseDocs   []*schema.Document
@@ -384,7 +488,13 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		denseMetric  SearchMetrics
 		sparseMetric SearchMetrics
 	)
-	for routeRes := range resultCh {
+	for range 2 {
+		var routeRes routeResult
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case routeRes = <-resultCh:
+		}
 		switch routeRes.route {
 		case routeDense:
 			denseDocs = routeRes.docs
@@ -400,7 +510,35 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		h.observeRouteMetric(routeRes.route, routeRes.duration, routeRes.err, len(routeRes.docs))
 	}
 
+	tree, treeMetrics := waitTree()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req.treeMetrics = treeMetrics
+	treeDocs := make([]*schema.Document, 0, len(tree.Candidates))
+	for i, c := range tree.Candidates {
+		doc := &schema.Document{ID: c.ID, Content: c.Content, MetaData: cloneMetadataMap(c.Metadata)}
+		if doc.MetaData == nil {
+			doc.MetaData = map[string]any{}
+		}
+		doc.MetaData["score"] = float64(len(tree.Candidates) - i)
+		doc.MetaData["collection"] = req.Collection
+		treeDocs = append(treeDocs, doc)
+	}
+	// 现有 Trace 会透传命中元数据，包括单路降级时保留的证据。
+	if sparseMetric.SparseEngine != "" {
+		for _, docs := range [][]*schema.Document{denseDocs, sparseDocs, treeDocs} {
+			for _, doc := range docs {
+				doc.MetaData["sparse_engine"] = sparseMetric.SparseEngine
+				doc.MetaData["sparse_native_bm25_used"] = sparseMetric.SparseNativeBM25Used
+				if sparseMetric.SparseAnalyzer != "" {
+					doc.MetaData["sparse_analyzer"] = sparseMetric.SparseAnalyzer
+				}
+			}
+		}
+	}
 	debugTrace := &DebugTrace{
+		TreeNavMetrics: treeMetrics,
 		RouteHits: []RouteDebugHit{
 			{
 				Route:     routeDense,
@@ -439,7 +577,10 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		}
 	}
 
-	if denseErr != nil && sparseErr != nil {
+	if treeMetrics.TreeNavEnabled {
+		debugTrace.RouteHits = append(debugTrace.RouteHits, RouteDebugHit{Route: "tree_nav", Query: req.OriginalQuery, Hits: SnapshotDocuments(treeDocs), HitsCount: len(treeDocs), LatencyMs: treeMetrics.TreeNavLatencyMs, FallbackReason: treeMetrics.TreeNavDegradeReason})
+	}
+	if denseErr != nil && sparseErr != nil && len(treeDocs) == 0 {
 		totalMS := time.Since(start).Milliseconds()
 		log.Printf(
 			"[RAG:L1] request_id=%s query=%q rewrite=%q final_query=%q rewrite_strategy=%q rewrite_applied=%t expr=%q candidate_topk=%d final_topk=%d token_budget=%d truncate_reason=%q topk_policy_version=%q score_distribution=%q rerank_gap=%.4f evidence_density=%.4f topk_decision_reason=%q routes=%s route_hits={dense:0,sparse:0} final_count=0 empty_reason=empty-after-retrieve duration_ms=%d dense_error=%q sparse_error=%q",
@@ -448,7 +589,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		return nil, fmt.Errorf("hybrid retrieval failed: dense=%v sparse=%v", denseErr, sparseErr)
 	}
 
-	rawCandidateCount := len(denseDocs) + len(sparseDocs)
+	rawCandidateCount := len(denseDocs) + len(sparseDocs) + len(treeDocs)
 	if rawCandidateCount == 0 {
 		evidenceOutcome := h.evaluateEvidenceGate(req.FinalQuery, nil, topKDecision, CitationConsistencyOutcome{})
 		debugTrace.Fusion = FusionDebugInfo{
@@ -463,6 +604,8 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		return &SearchResult{
 			Documents: []*schema.Document{},
 			Metrics: SearchMetrics{
+				SparseEngine: sparseMetric.SparseEngine, SparseNativeBM25Used: sparseMetric.SparseNativeBM25Used, SparseAnalyzer: sparseMetric.SparseAnalyzer,
+				SparseMs:               sparseMS,
 				EmbeddingMs:            denseMetric.EmbeddingMs,
 				EmbeddingCacheEnabled:  denseMetric.EmbeddingCacheEnabled,
 				EmbeddingCacheHit:      denseMetric.EmbeddingCacheHit,
@@ -516,7 +659,8 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	}
 
 	fusionBefore := append(append([]*schema.Document(nil), denseDocs...), sparseDocs...)
-	fused := FuseRouteCandidates(denseDocs, sparseDocs, FusionConfig{
+	fusionBefore = append(fusionBefore, treeDocs...)
+	fused := fuseWithTree(denseDocs, sparseDocs, treeDocs, h.config.PageIndex.TreeRRFWeight, FusionConfig{
 		FusionStrategy:  h.config.FusionStrategy,
 		RRFK:            h.config.RRFK,
 		DenseWeight:     h.config.DenseWeight,
@@ -560,8 +704,11 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	rerankFallback := false
 	rerankReason := ""
 	var rerankMS int64
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if h.reranker != nil {
-		reranked, err := h.reranker.Rerank(ctx, req.OriginalQuery, merged)
+		reranked, err := h.reranker.Rerank(WithRerankRequestID(ctx, req.RequestID), req.OriginalQuery, merged)
 		if err != nil {
 			log.Printf("[RAG:L5] request_id=%s rerank_failed=true rerank_error=%q", req.RequestID, err.Error())
 		} else if reranked != nil {
@@ -582,6 +729,9 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 		RerankVersion: rerankVersion,
 		Fallback:      rerankFallback,
 		Reason:        rerankReason,
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	topKDecision = DecideStrategicTopK(req.FinalQuery, req.CandidateTopK, req.TopK, merged, h.config.DynamicTopK)
 	beforeScoreCliff := append([]*schema.Document(nil), merged...)
@@ -622,7 +772,7 @@ func (h *HybridRetriever) SearchWithRequestAndMetrics(ctx context.Context, req *
 	}
 
 	citationCandidateCount := len(merged)
-	citationOutcome := h.evaluateCitationConsistency(req.FinalQuery, merged)
+	citationOutcome := h.CheckCitations(req.FinalQuery, merged)
 	merged, citationOutcome = h.tryRefineUnsupportedCitations(req.FinalQuery, merged, citationOutcome)
 	truncatedCount += citationCandidateCount - len(merged)
 	debugTrace.Filter = FilterDebugInfo{
@@ -773,6 +923,8 @@ func (h *HybridRetriever) buildHybridResultMetrics(
 	return &SearchResult{
 		Documents: docs,
 		Metrics: SearchMetrics{
+			SparseEngine: sparseMetric.SparseEngine, SparseNativeBM25Used: sparseMetric.SparseNativeBM25Used, SparseAnalyzer: sparseMetric.SparseAnalyzer,
+			SparseMs:               sparseMS,
 			EmbeddingMs:            denseMetric.EmbeddingMs,
 			EmbeddingCacheEnabled:  denseMetric.EmbeddingCacheEnabled,
 			EmbeddingCacheHit:      denseMetric.EmbeddingCacheHit,
@@ -808,6 +960,7 @@ func (h *HybridRetriever) buildHybridResultMetrics(
 			EmptyReason:            emptyReason,
 			DenseHits:              denseHits,
 			SparseHits:             sparseHits,
+			SparseFallbackReason:   sparseMetric.SparseFallbackReason,
 			DenseParticipation:     routeSummary.DenseParticipation,
 			SparseParticipation:    routeSummary.SparseParticipation,
 			PrimaryDenseCount:      routeSummary.PrimaryDenseCount,
@@ -881,6 +1034,8 @@ func summarizeFinalRouteStats(docs []*schema.Document) finalRouteStats {
 		switch strings.TrimSpace(strings.ToLower(getStringMetadata(doc.MetaData, "route"))) {
 		case routeSparse:
 			stats.PrimarySparseCount++
+		case "tree_nav":
+			continue
 		default:
 			stats.PrimaryDenseCount++
 		}
@@ -992,17 +1147,15 @@ func maxInt64(a, b int64) int64 {
 
 func (h *HybridRetriever) searchDenseWithMetrics(ctx context.Context, req *HybridSearchRequest) (*SearchResult, error) {
 	opts := &RetrieveOptions{
-		Expr:             req.Expr,
-		TopK:             req.CandidateTopK,
-		Collection:       req.Collection,
-		KBScope:          req.KBScope,
-		ActiveGlobalKBID: req.KBID,
-		RequestID:        req.RequestID,
-		OriginalQuery:    req.OriginalQuery,
-		RewriteQuery:     req.RewriteQuery,
-		FinalQuery:       req.FinalQuery,
-		RewriteStrategy:  req.RewriteStrategy,
-		RewriteApplied:   req.RewriteApplied,
+		Expr:            req.Expr,
+		TopK:            req.CandidateTopK,
+		Collection:      req.Collection,
+		RequestID:       req.RequestID,
+		OriginalQuery:   req.OriginalQuery,
+		RewriteQuery:    req.RewriteQuery,
+		FinalQuery:      req.FinalQuery,
+		RewriteStrategy: req.RewriteStrategy,
+		RewriteApplied:  req.RewriteApplied,
 	}
 	denseQuery := firstNonEmptyQuery(req.DenseQuery, req.FinalQuery, req.OriginalQuery)
 	result, err := h.retriever.RetrieveWithOptionsAndMetrics(ctx, denseQuery, opts)
@@ -1060,7 +1213,8 @@ func (h *HybridRetriever) evaluateEvidenceGate(query string, docs []*schema.Docu
 	}, h.config.EvidenceGate)
 }
 
-func (h *HybridRetriever) evaluateCitationConsistency(query string, docs []*schema.Document) CitationConsistencyOutcome {
+// CheckCitations 根据当前引用配置核对最终保留的片段。
+func (h *HybridRetriever) CheckCitations(query string, docs []*schema.Document) CitationConsistencyOutcome {
 	if h == nil || h.citationChecker == nil {
 		return CitationConsistencyOutcome{}
 	}

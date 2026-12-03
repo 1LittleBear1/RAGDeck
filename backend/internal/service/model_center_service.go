@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -297,6 +298,13 @@ func (s *ModelCenterService) ListBindings(tenantID, userID uint64) ([]model.RAGM
 
 func (s *ModelCenterService) GetAgentRuntimeConfig(tenantID, userID uint64) (*AgentRuntimeConfig, error) {
 	return s.GetRuntimeConfig(tenantID, userID, "pi_agent_diagnosis")
+}
+
+// GetRuntimeConfigContext 将本次场景绑定和凭据查询关联到调用方的取消信号。
+func (s *ModelCenterService) GetRuntimeConfigContext(ctx context.Context, tenantID, userID uint64, scene string) (*AgentRuntimeConfig, error) {
+	scoped := *s
+	scoped.db = s.db.WithContext(ctx)
+	return scoped.GetRuntimeConfig(tenantID, userID, scene)
 }
 
 // GetRuntimeConfig 按业务场景读取当前绑定，调用方每次请求读取即可即时生效。

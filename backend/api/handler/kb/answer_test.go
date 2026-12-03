@@ -23,6 +23,30 @@ func (f answerUseCaseFunc) Answer(ctx context.Context, req answerapp.Request, si
 	return f(ctx, req, sink)
 }
 
+func TestAnswerStreamModeContract(t *testing.T) {
+	calls := 0
+	installAnswerUseCase(t, answerUseCaseFunc(func(ctx context.Context, r answerapp.Request, s answerapp.Sink) error {
+		calls++
+		if r.RetrievalMode != "agentic" {
+			t.Fatal(r.RetrievalMode)
+		}
+		return s.Started(ctx, answerapp.StartedEvent{MessageID: "m"})
+	}))
+	for _, mode := range []string{"agentic", "bad"} {
+		res := performAnswerRequest(t, newAnswerTestServer(), map[string]any{"query": "问题", "kb_ids": []uint64{1}, "retrieval_mode": mode})
+		if mode == "bad" {
+			if res.StatusCode() != 400 {
+				t.Fatal(res.StatusCode())
+			}
+			assertAnswerJSONError(t, res.Body(), "invalid_request", "")
+		} else if res.StatusCode() != 200 {
+			t.Fatal(res.StatusCode())
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}
 func TestAnswerStreamGroundedContract(t *testing.T) {
 	installAnswerUseCase(t, answerUseCaseFunc(func(ctx context.Context, req answerapp.Request, sink answerapp.Sink) error {
 		if req.Query != "什么是 GMP？" || len(req.KBIDs) != 1 || req.KBIDs[0] != 7 {
@@ -224,5 +248,33 @@ func assertAnswerJSONError(t *testing.T, body []byte, errorCode string, requestI
 	}
 	if payload.Data.ErrorCode != errorCode || payload.Data.RequestID != requestID {
 		t.Fatalf("error payload = %+v, want code=%s request_id=%s", payload.Data, errorCode, requestID)
+	}
+}
+
+func TestAnswerRejectsInvalidSearchPolicyBeforeSSE(t *testing.T) {
+	installAnswerUseCase(t, answerapp.NewAnswerService(nil, nil, nil, nil))
+	h := newAnswerTestServer()
+	for _, payload := range []map[string]any{
+		{"query": "q", "kb_ids": []int{7}, "strategy_profile": "fast"},
+		{"query": "q", "kb_ids": []int{7}, "metadata_filter": map[string]any{"tenant_id": 3}},
+	} {
+		resp := performAnswerRequest(t, h, payload)
+		if resp.StatusCode() != 400 || strings.Contains(string(resp.Header.ContentType()), "event-stream") || strings.Contains(string(resp.Body()), "answer.started") {
+			t.Fatalf("status=%d body=%s", resp.StatusCode(), resp.Body())
+		}
+		assertAnswerJSONError(t, resp.Body(), "invalid_request", "")
+	}
+}
+
+func TestKBRetrieveRejectsInvalidPolicy(t *testing.T) {
+	h := newAnswerTestServer()
+	for _, path := range []string{"/api/kb/retrieve", "/api/admin/kb/retrieve"} {
+		h.POST(path, Retrieve)
+		for _, body := range []string{`{"query":"q","strategy_profile":"fast"}`, `{"query":"q","metadata_filter":{"kb_scope":"global"}}`} {
+			resp := ut.PerformRequest(h.Engine, "POST", path, &ut.Body{Body: strings.NewReader(body), Len: len(body)}, ut.Header{Key: "Content-Type", Value: "application/json"}).Result()
+			if resp.StatusCode() != 400 || !(strings.Contains(string(resp.Body()), "strict_policy") || strings.Contains(string(resp.Body()), "kb_scope")) {
+				t.Fatal(path, resp.StatusCode(), string(resp.Body()))
+			}
+		}
 	}
 }

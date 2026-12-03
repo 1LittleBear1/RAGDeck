@@ -186,7 +186,8 @@ func (s *IngestDocumentService) ingestVersion(ctx context.Context, cmd domain.In
 				return NewIngestError(domain.ErrorTypeMilvus, "写入新增向量失败", err)
 			}
 		}
-		active, err := s.snapshots.Commit(txCtx, cmd, base, plan)
+		outline := domain.BuildDocumentOutline(plan.Ordered)
+		active, err := s.snapshots.Commit(txCtx, cmd, base, plan, outline)
 		if err != nil {
 			return err
 		}

@@ -1,6 +1,10 @@
 package domain
 
 import (
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -8,9 +12,7 @@ import (
 // TestDomainNoForbiddenImports 验证 domain 层不依赖禁止的基础设施包。
 // domain 层必须保持纯净：不依赖 GORM、Hertz、Milvus SDK、Redis、gRPC、config.Global。
 func TestDomainNoForbiddenImports(t *testing.T) {
-	// 列出 domain 包的所有导入路径
-	// 使用运行时检查：如果 domain 包编译成功且不包含禁止的导入，则测试通过
-	// 这里通过检查包级变量和类型来间接验证
+	// 解析生产代码导入，防止领域端口间接暴露基础设施类型。
 
 	forbiddenPatterns := []string{
 		"gorm.io",
@@ -24,10 +26,31 @@ func TestDomainNoForbiddenImports(t *testing.T) {
 		"interview-agents/internal/repository",
 	}
 
-	// 通过检查 domain 包中的类型签名来验证没有引入禁止的类型
-	// 如果 domain 包导入了禁止的包，编译就会失败
-	// 这里用一个简单的字符串检查来补充验证
-	_ = forbiddenPatterns
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, imp := range parsed.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, blocked := range forbiddenPatterns {
+				if strings.HasPrefix(path, blocked) {
+					t.Errorf("%s 引入禁止依赖 %s", file, path)
+				}
+			}
+		}
+	}
+	var _ TreeNavigatorPort
 
 	// 验证核心 domain 类型存在且可用
 	var _ CandidateDoc

@@ -16,15 +16,21 @@ import (
 	"syscall"
 	"time"
 
+	authhandler "interview-agents/api/handler/auth"
 	kbhandler "interview-agents/api/handler/kb"
 	"interview-agents/api/ragrouter"
 	"interview-agents/internal/alert"
 	"interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	answerapp "interview-agents/internal/contexts/answer/application"
 	answerinfra "interview-agents/internal/contexts/answer/infrastructure"
 	evalapp "interview-agents/internal/contexts/evaluation/application"
 	evalinfra "interview-agents/internal/contexts/evaluation/infrastructure"
 	evalpersistence "interview-agents/internal/contexts/evaluation/infrastructure/persistence"
+	kbapp "interview-agents/internal/contexts/kb/application"
+	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
+	gw "interview-agents/internal/contexts/modelgateway/application"
+	gi "interview-agents/internal/contexts/modelgateway/infrastructure"
 	appMiddleware "interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/retrieval"
@@ -90,6 +96,13 @@ func main() {
 		RefreshTTL: cfg.RAG.Auth.GetRefreshTokenTTL(),
 	})
 
+	diagnostics, err := startPprof(cfg.Observability)
+	if err != nil {
+		log.Fatalf("诊断服务启动失败: %v", err)
+	}
+	if cfg.Benchmark.StubMode {
+		log.Printf("已启用查询压测桩 embed_ms=%d rerank_ms=%d", cfg.Benchmark.EmbedMS, cfg.Benchmark.RerankMS)
+	}
 	log.Println("[RAG-Server] Initializing database...")
 	if err := repository.InitDatabaseOnly(cfg.Database); err != nil {
 		log.Fatalf("[RAG-Server] Failed to init database: %v", err)
@@ -114,11 +127,27 @@ func main() {
 	var consumerCtx context.Context
 	var cancelConsumer context.CancelFunc
 
+	modelCipher, err := service.NewModelCredentialCipher([]byte(os.Getenv("MODEL_CREDENTIAL_ENCRYPTION_KEY")))
+	if err != nil {
+		log.Fatalf("[RAG-Server] Failed to initialize model credential cipher: %v", err)
+	}
+	modelCenter := service.NewModelCenterService(repository.GetDB(), modelCipher)
+	usageRepo := gi.UsageRepository{DB: repository.GetDB()}
+	gateway := gi.NewProductionGateway(cfg, modelCenter.GetRuntimeConfigContext, usageRepo)
+	authhandler.InitModelUsageHandler(&gw.UsageQueryService{Repo: usageRepo})
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := gateway.Close(flushCtx); err != nil {
+			log.Printf("网关用量刷盘未完成: %v", err)
+		}
+	}()
+
 	var milvusManager *milvus.MilvusManager
 	if cfg.RAG.Enabled {
 		log.Println("[RAG-Server] Initializing Milvus Manager...")
 		milvusCtx := context.Background()
-		milvusManager, err = milvus.InitMilvusManager(milvusCtx, cfg)
+		milvusManager, err = milvus.InitMilvusManagerWithGateway(milvusCtx, cfg, gateway)
 		if err != nil {
 			log.Fatalf("[RAG-Server] Failed to init Milvus Manager: %v", err)
 		}
@@ -156,13 +185,13 @@ func main() {
 	ragrouter.SetJWTManager(jwtMgr)
 	// 检索诊断接口的 Repository、审计适配器和应用服务只在组合根创建。
 	ragrouter.InitRetrievalDiagnosisHandler(repository.GetDB())
+	ragrouter.InitMCPPublicAPIHandler(repository.GetDB(), messageQueue != nil)
 	// 生产适配器只在组合根创建，Handler 仅持有应用服务接口。
-	modelCipher, err := service.NewModelCredentialCipher([]byte(os.Getenv("MODEL_CREDENTIAL_ENCRYPTION_KEY")))
-	if err != nil {
-		log.Fatalf("[RAG-Server] Failed to initialize model credential cipher: %v", err)
-	}
-	modelCenter := service.NewModelCenterService(repository.GetDB(), modelCipher)
-	kbhandler.InitAnswerHandler(answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{
+	trajectoryRepo := answerinfra.NewTrajectoryRepository(repository.GetDB())
+	kbhandler.InitTrajectoryHandler(trajectoryRepo)
+	sessions := answerapp.NewChatSessionService(answerinfra.NewSessionRepository(repository.GetDB()))
+	kbhandler.InitChatSessionHandler(sessions)
+	answers := answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{AnswerStream: cfg.RAG.AnswerStream, Trajectories: trajectoryRepo,
 		RAGEnabled:                  cfg.RAG.Enabled,
 		AllowDevBypass:              cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled,
 		UserQPSLimit:                cfg.RAG.Thresholds.UserQPSLimit,
@@ -174,23 +203,9 @@ func main() {
 		KnowledgeCollection:         cfg.Milvus.GetCollection("knowledge"),
 		DefaultCollection:           cfg.Milvus.CollectionName,
 		LLM:                         cfg.LLM,
-		ResolveLLM: func(ctx context.Context, tenantID, userID uint64) (config.LLMConfig, error) {
-			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfig(tenantID, userID, "knowledge_answer")
-			if errors.Is(resolveErr, service.ErrModelCenterNotFound) {
-				return cfg.LLM, nil
-			}
-			if resolveErr != nil {
-				return config.LLMConfig{}, resolveErr
-			}
-			return config.LLMConfig{
-				APIKey:       runtimeConfig.Primary.APIKey,
-				BaseURL:      runtimeConfig.Primary.BaseURL,
-				ModelName:    runtimeConfig.Primary.ModelID,
-				ProviderName: "openai-compatible",
-			}, nil
-		},
+		Gateway:                     gateway,
 		ResolveReranker: func(ctx context.Context, tenantID, userID uint64) (retrieval.Reranker, error) {
-			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfig(tenantID, userID, "knowledge_rerank")
+			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfigContext(ctx, tenantID, userID, "knowledge_rerank")
 			if errors.Is(resolveErr, service.ErrModelCenterNotFound) {
 				return nil, nil
 			}
@@ -201,16 +216,16 @@ func main() {
 			if configured, ok := runtimeConfig.Primary.Parameters["top_n"].(float64); ok && configured > 0 {
 				topN = int(configured)
 			}
-			return retrieval.NewOnlineReranker(
-				strings.TrimRight(runtimeConfig.Primary.BaseURL, "/")+"/rerank",
-				runtimeConfig.Primary.APIKey,
-				runtimeConfig.Primary.ModelID,
-				topN,
-				time.Duration(cfg.RAG.Phase2.RerankTimeoutMS)*time.Millisecond,
-			)
+			return retrieval.NewGatewayReranker(gateway, topN), nil
 		},
 		MilvusManager: milvusManager,
-	}), cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled)
+	}).WithSessionStore(sessions, cfg.RAG.Share.SessionCitationPreviewMaxRunes)
+	kbhandler.InitAnswerHandler(answers, cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled, time.Duration(cfg.RAG.AnswerStream.HeartbeatIntervalMS)*time.Millisecond)
+	proxies, err := cfg.RAG.Share.TrustedProxies()
+	if err != nil {
+		log.Fatal(err)
+	}
+	kbhandler.InitKBShareHandler(kbapp.NewKBShareService(kbinfra.NewShareRepository(repository.GetDB()), kbinfra.NewShareLimiter(redisClient), answerinfra.ShareAnswerAdapter{Service: answers}, cfg.RAG.Share), proxies...)
 
 	var cancelEvalScheduler context.CancelFunc
 	if cfg.RAG.FeatureFlags.EnableScheduledEvaluation {
@@ -233,6 +248,7 @@ func main() {
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	h := server.Default(
 		server.WithHostPorts(addr),
+		server.WithSenseClientDisconnection(true),
 		server.WithReadTimeout(ragServerReadTimeout),
 		server.WithWriteTimeout(ragServerWriteTimeout),
 	)
@@ -354,6 +370,14 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if diagnostics != nil {
+		if err := diagnostics.Shutdown(shutdownCtx); err != nil {
+			log.Printf("诊断服务关闭失败: %v", err)
+			if closeErr := diagnostics.Close(); closeErr != nil {
+				log.Printf("关闭诊断连接失败: %v", closeErr)
+			}
+		}
+	}
 	if err := h.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("[RAG-Server] Server forced to shutdown: %v", err)
 	}

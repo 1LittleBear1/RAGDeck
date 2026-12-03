@@ -51,9 +51,9 @@ type DebugTraceLogInput struct {
 
 // DebugTraceThresholds 调试追踪中展示的阈值配置。
 type DebugTraceThresholds struct {
-	MinRerankScore             float64
-	MinDensity                 float64
-	MinCitationCoverage        float64
+	MinRerankScore                   float64
+	MinDensity                       float64
+	MinCitationCoverage              float64
 	SemanticCacheSimilarityThreshold float64
 }
 
@@ -62,50 +62,60 @@ type DebugTraceThresholds struct {
 
 // DebugTraceResponse 完整调试追踪响应。
 type DebugTraceResponse struct {
-	RequestID         string                          `json:"request_id"`
-	DebugAvailable    bool                            `json:"debug_available"`
-	FusionStrategy    string                          `json:"fusion_strategy,omitempty"`
-	RRFK              int                             `json:"rrf_k,omitempty"`
-	KBIDs             []uint64                        `json:"kb_ids,omitempty"`
-	OriginalQuery     string                          `json:"original_query,omitempty"`
-	RewrittenQuery    string                          `json:"rewritten_query,omitempty"`
-	RewriteStrategy   string                          `json:"rewrite_strategy,omitempty"`
-	RewriteGainBucket string                          `json:"rewrite_gain_bucket,omitempty"`
-	TermHits          []string                        `json:"term_hits,omitempty"`
-	RouteFinalQueries map[string]string               `json:"route_final_queries,omitempty"`
-	RouteHits         []DebugTraceRouteHitResponse    `json:"route_hits,omitempty"`
-	FusionResults     DebugTraceFusionResponse        `json:"fusion_results,omitempty"`
-	DedupeResults     DebugTraceDedupeResponse        `json:"dedupe_results,omitempty"`
-	RerankResults     DebugTraceRerankResponse        `json:"rerank_results,omitempty"`
-	FilterResults     DebugTraceFilterResponse        `json:"filter_results,omitempty"`
-	ParentChild       DebugTraceParentChildResponse   `json:"parent_child"`
-	TopKDecision      DebugTraceTopKDecisionResponse  `json:"topk_decision"`
-	SemanticCache     DebugTraceSemanticCacheResponse `json:"semantic_cache"`
-	EmbeddingCache    DebugTraceEmbeddingCacheResponse `json:"embedding_cache"`
-	EvidenceGate      DebugTraceEvidenceGateResponse  `json:"evidence_gate"`
-	CitationCheck     DebugTraceCitationCheckResponse `json:"citation_check"`
-	FinalResults      interface{}                     `json:"final_results,omitempty"`
-	StageDurations    map[string]int64                `json:"stage_durations,omitempty"`
-	Degradation       DebugTraceDegradationResponse   `json:"degradation"`
-	ContractGaps      []string                        `json:"contract_gaps,omitempty"`
-	CreatedAt         time.Time                       `json:"created_at"`
+	domain.AgenticMetrics
+	RetrievalMode string `json:"retrieval_mode,omitempty"`
+	domain.TreeNavMetrics
+	StrategyProfile       string                           `json:"strategy_profile"`
+	StrategyProfileSource string                           `json:"strategy_profile_source"`
+	MetadataFilterDigest  string                           `json:"metadata_filter_digest"`
+	MetadataFilterFields  []string                         `json:"metadata_filter_fields"`
+	EffectiveDenseWeight  float64                          `json:"effective_dense_weight"`
+	EffectiveSparseWeight float64                          `json:"effective_sparse_weight"`
+	MetadataFilterApplied bool                             `json:"metadata_filter_applied"`
+	RequestID             string                           `json:"request_id"`
+	DebugAvailable        bool                             `json:"debug_available"`
+	FusionStrategy        string                           `json:"fusion_strategy,omitempty"`
+	RRFK                  int                              `json:"rrf_k,omitempty"`
+	KBIDs                 []uint64                         `json:"kb_ids,omitempty"`
+	OriginalQuery         string                           `json:"original_query,omitempty"`
+	RewrittenQuery        string                           `json:"rewritten_query,omitempty"`
+	RewriteStrategy       string                           `json:"rewrite_strategy,omitempty"`
+	RewriteGainBucket     string                           `json:"rewrite_gain_bucket,omitempty"`
+	TermHits              []string                         `json:"term_hits,omitempty"`
+	RouteFinalQueries     map[string]string                `json:"route_final_queries,omitempty"`
+	RouteHits             []DebugTraceRouteHitResponse     `json:"route_hits,omitempty"`
+	FusionResults         DebugTraceFusionResponse         `json:"fusion_results,omitempty"`
+	DedupeResults         DebugTraceDedupeResponse         `json:"dedupe_results,omitempty"`
+	RerankResults         DebugTraceRerankResponse         `json:"rerank_results,omitempty"`
+	FilterResults         DebugTraceFilterResponse         `json:"filter_results,omitempty"`
+	ParentChild           DebugTraceParentChildResponse    `json:"parent_child"`
+	TopKDecision          DebugTraceTopKDecisionResponse   `json:"topk_decision"`
+	SemanticCache         DebugTraceSemanticCacheResponse  `json:"semantic_cache"`
+	EmbeddingCache        DebugTraceEmbeddingCacheResponse `json:"embedding_cache"`
+	EvidenceGate          DebugTraceEvidenceGateResponse   `json:"evidence_gate"`
+	CitationCheck         DebugTraceCitationCheckResponse  `json:"citation_check"`
+	FinalResults          interface{}                      `json:"final_results,omitempty"`
+	StageDurations        map[string]int64                 `json:"stage_durations,omitempty"`
+	Degradation           DebugTraceDegradationResponse    `json:"degradation"`
+	ContractGaps          []string                         `json:"contract_gaps,omitempty"`
+	CreatedAt             time.Time                        `json:"created_at"`
 }
 
 // DebugTraceRouteHitResponse 路由调试命中信息。
 type DebugTraceRouteHitResponse struct {
-	Route                  string            `json:"route"`
-	Query                  string            `json:"query,omitempty"`
-	Hits                   []DebugDocument   `json:"hits,omitempty"`
-	HitsCount              int               `json:"hits_count,omitempty"`
-	ParticipationCount     int               `json:"participation_count,omitempty"`
-	PrimaryCount           int               `json:"primary_count,omitempty"`
-	Contribution           int               `json:"contribution"`
-	SparseTerms            []string          `json:"sparse_terms,omitempty"`
-	PerTermCandidateCounts map[string]int    `json:"per_term_candidate_counts,omitempty"`
-	CandidateCountBefore   int               `json:"candidate_count_before_bm25,omitempty"`
-	CandidateCountAfter    int               `json:"candidate_count_after_bm25,omitempty"`
-	LatencyMs              int64             `json:"latency_ms,omitempty"`
-	Error                  string            `json:"error,omitempty"`
+	Route                  string          `json:"route"`
+	Query                  string          `json:"query,omitempty"`
+	Hits                   []DebugDocument `json:"hits,omitempty"`
+	HitsCount              int             `json:"hits_count,omitempty"`
+	ParticipationCount     int             `json:"participation_count,omitempty"`
+	PrimaryCount           int             `json:"primary_count,omitempty"`
+	Contribution           int             `json:"contribution"`
+	SparseTerms            []string        `json:"sparse_terms,omitempty"`
+	PerTermCandidateCounts map[string]int  `json:"per_term_candidate_counts,omitempty"`
+	CandidateCountBefore   int             `json:"candidate_count_before_bm25,omitempty"`
+	CandidateCountAfter    int             `json:"candidate_count_after_bm25,omitempty"`
+	LatencyMs              int64           `json:"latency_ms,omitempty"`
+	Error                  string          `json:"error,omitempty"`
 }
 
 // DebugTraceFusionResponse 融合调试信息。
@@ -173,6 +183,7 @@ type DebugTraceTopKDecisionResponse struct {
 
 // DebugTraceSemanticCacheResponse 语义缓存调试信息。
 type DebugTraceSemanticCacheResponse struct {
+	Mode              string  `json:"mode,omitempty"`
 	Enabled           bool    `json:"enabled"`
 	Hit               bool    `json:"hit"`
 	Reason            string  `json:"reason,omitempty"`
@@ -194,11 +205,11 @@ type DebugTraceEmbeddingCacheResponse struct {
 
 // DebugTraceEvidenceGateResponse 证据门控调试信息。
 type DebugTraceEvidenceGateResponse struct {
-	EvidenceGateResult     string                          `json:"evidence_gate_result,omitempty"`
-	RefusalReason          string                          `json:"refusal_reason,omitempty"`
-	Thresholds             DebugTraceEvidenceThresholds    `json:"thresholds"`
-	EvidenceGateError      string                          `json:"evidence_gate_error,omitempty"`
-	RefusalTemplateVersion string                          `json:"refusal_template_version,omitempty"`
+	EvidenceGateResult     string                       `json:"evidence_gate_result,omitempty"`
+	RefusalReason          string                       `json:"refusal_reason,omitempty"`
+	Thresholds             DebugTraceEvidenceThresholds `json:"thresholds"`
+	EvidenceGateError      string                       `json:"evidence_gate_error,omitempty"`
+	RefusalTemplateVersion string                       `json:"refusal_template_version,omitempty"`
 }
 
 // DebugTraceEvidenceThresholds 证据门控阈值。
@@ -236,9 +247,18 @@ func BuildDebugTraceResponse(
 	thresholds DebugTraceThresholds,
 ) DebugTraceResponse {
 	response := DebugTraceResponse{
-		RequestID:      logInput.RequestID,
-		DebugAvailable: debugTrace != nil,
-		FusionStrategy: firstNonEmptyString(searchMetrics.FusionStrategy, strings.TrimSpace(logInput.FusionStrategy)),
+		AgenticMetrics: searchMetrics.AgenticMetrics, RetrievalMode: searchMetrics.RetrievalMode,
+		TreeNavMetrics:        searchMetrics.TreeNavMetrics,
+		StrategyProfile:       searchMetrics.StrategyProfile,
+		StrategyProfileSource: searchMetrics.StrategyProfileSource,
+		MetadataFilterDigest:  searchMetrics.MetadataFilterDigest,
+		MetadataFilterFields:  searchMetrics.MetadataFilterFields,
+		EffectiveDenseWeight:  searchMetrics.EffectiveDenseWeight,
+		EffectiveSparseWeight: searchMetrics.EffectiveSparseWeight,
+		MetadataFilterApplied: searchMetrics.MetadataFilterApplied,
+		RequestID:             logInput.RequestID,
+		DebugAvailable:        debugTrace != nil,
+		FusionStrategy:        firstNonEmptyString(searchMetrics.FusionStrategy, strings.TrimSpace(logInput.FusionStrategy)),
 		RRFK: func() int {
 			if searchMetrics.RRFK > 0 {
 				return searchMetrics.RRFK
@@ -270,6 +290,12 @@ func BuildDebugTraceResponse(
 			TopKDecisionReason:   firstNonEmptyString(searchMetrics.TopKDecisionReason, logInput.TopKDecisionReason),
 		},
 		SemanticCache: DebugTraceSemanticCacheResponse{
+			Mode: func() string {
+				if searchMetrics.SemanticCacheReason == "hit_exact" || logInput.SemanticCacheReason == "hit_exact" {
+					return "exact_v2"
+				}
+				return ""
+			}(),
 			Enabled:           boolValue(searchMetrics.SemanticCacheEnabled, logInput.SemanticCacheEnabled),
 			Hit:               boolValue(searchMetrics.SemanticCacheHit, logInput.SemanticCacheHit),
 			Reason:            firstNonEmptyString(searchMetrics.SemanticCacheReason, strings.TrimSpace(logInput.SemanticCacheReason)),
@@ -431,9 +457,9 @@ func BuildSemanticCacheDebugTrace(input SemanticCacheTraceInput) *DebugTrace {
 			PrimaryCount:       len(items),
 			Contribution:       len(items),
 		}},
-		Fusion: FusionDebugInfo{After: items},
-		Dedupe: DedupeDebugInfo{BeforeCount: len(items), AfterCount: len(items)},
-		Filter: FilterDebugInfo{BeforeCount: len(items), AfterCount: len(items)},
+		Fusion:       FusionDebugInfo{After: items},
+		Dedupe:       DedupeDebugInfo{BeforeCount: len(items), AfterCount: len(items)},
+		Filter:       FilterDebugInfo{BeforeCount: len(items), AfterCount: len(items)},
 		FinalResults: items,
 		StageDurations: map[string]int64{
 			"embedding_ms":             input.EmbeddingMs,

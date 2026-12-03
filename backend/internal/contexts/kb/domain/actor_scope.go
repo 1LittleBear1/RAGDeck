@@ -3,6 +3,8 @@ package domain
 // ActorScope 操作者作用域，封装当前请求的 tenant 和 user 标识。
 // 用于 tenant 隔离判断和 isolation scope 应用。
 type ActorScope struct {
+	// APIKey 标记外部作用域，要求明确租户归属且知识库可用。
+	APIKey   bool
 	TenantID uint64
 	UserID   uint
 }
@@ -17,6 +19,9 @@ func IsKnowledgeBaseAccessibleToActor(kb *KnowledgeBase, scope ActorScope) bool 
 	if kb == nil || scope.UserID == 0 {
 		return false
 	}
+	if scope.APIKey {
+		return scope.TenantID != 0 && kb.TenantID == scope.TenantID && kb.Status == KnowledgeBaseStatusActive
+	}
 	if scope.TenantID > 0 && kb.TenantID > 0 {
 		return kb.TenantID == scope.TenantID
 	}
@@ -27,8 +32,8 @@ func IsKnowledgeBaseAccessibleToActor(kb *KnowledgeBase, scope ActorScope) bool 
 // 当 tenantID > 0 时，匹配 tenant_id = ? OR (tenant_id = 0 AND user_id = ?)。
 // 当 tenantID == 0 且 userID > 0 时，仅匹配 user_id = ?。
 type LegacyTenantFallback struct {
-	TenantID    uint64
-	UserID      uint
+	TenantID     uint64
+	UserID       uint
 	TenantColumn string
 	UserColumn   string
 }
@@ -37,8 +42,8 @@ type LegacyTenantFallback struct {
 // tenantColumn 和 userColumn 对应数据库列名，由 infrastructure 适配器使用。
 func NewLegacyTenantFallback(scope ActorScope, tenantColumn, userColumn string) LegacyTenantFallback {
 	return LegacyTenantFallback{
-		TenantID:    scope.TenantID,
-		UserID:      scope.UserID,
+		TenantID:     scope.TenantID,
+		UserID:       scope.UserID,
 		TenantColumn: tenantColumn,
 		UserColumn:   userColumn,
 	}

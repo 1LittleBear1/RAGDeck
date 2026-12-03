@@ -29,23 +29,25 @@ type KnowledgeBaseListResponse struct {
 
 // DocumentDTO 文档响应 DTO，与 model.KBDocument 的 JSON 结构一致。
 type DocumentDTO struct {
-	ID               uint64  `json:"id"`
-	TenantID         uint64  `json:"tenant_id"`
-	KbID             uint64  `json:"kb_id"`
-	UserID           uint    `json:"user_id"`
-	FileName         string  `json:"file_name"`
-	FileType         string  `json:"file_type"`
-	FileSize         int64   `json:"file_size"`
-	FileHash         string  `json:"file_hash"`
-	StoragePath      string  `json:"storage_path"`
-	Status           string  `json:"status"`
-	ChunkCount       int     `json:"chunk_count"`
-	ErrorMsg         string  `json:"error_msg"`
-	Deleted          int     `json:"deleted"`
+	SourceType       string    `json:"source_type"`
+	SourceURL        string    `json:"source_url"`
+	ID               uint64    `json:"id"`
+	TenantID         uint64    `json:"tenant_id"`
+	KbID             uint64    `json:"kb_id"`
+	UserID           uint      `json:"user_id"`
+	FileName         string    `json:"file_name"`
+	FileType         string    `json:"file_type"`
+	FileSize         int64     `json:"file_size"`
+	FileHash         string    `json:"file_hash"`
+	StoragePath      string    `json:"storage_path"`
+	Status           string    `json:"status"`
+	ChunkCount       int       `json:"chunk_count"`
+	ErrorMsg         string    `json:"error_msg"`
+	Deleted          int       `json:"deleted"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
-	LastIngestJobID  *uint64 `json:"last_ingest_job_id,omitempty"`
-	IngestDurationMs *int64  `json:"ingest_duration_ms,omitempty"`
+	LastIngestJobID  *uint64   `json:"last_ingest_job_id,omitempty"`
+	IngestDurationMs *int64    `json:"ingest_duration_ms,omitempty"`
 }
 
 // DocumentListResponse 文档列表响应。

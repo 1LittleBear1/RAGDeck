@@ -116,6 +116,23 @@ func TestAPIKeyScopeServiceValidateRequiresRetrieveAlongsideDiagnosisRead(t *tes
 	}
 }
 
+func TestIngestPermissionIsExplicit(t *testing.T) {
+	for _, tc := range []struct {
+		permissions []string
+		valid       bool
+	}{
+		{[]string{"retrieve", "ingest"}, true}, {[]string{"retrieve"}, true}, {[]string{"ingest"}, false}, {[]string{"retrieve", "unknown"}, false},
+	} {
+		got, err := normalizeAPIKeyPermissions(tc.permissions)
+		if tc.valid && (err != nil || !reflect.DeepEqual(got, tc.permissions)) {
+			t.Fatalf("权限 %v 得到 %v, %v", tc.permissions, got, err)
+		}
+		if !tc.valid && !errors.Is(err, ErrAPIKeyScopeInvalid) {
+			t.Fatalf("应拒绝 %v，得到 %v", tc.permissions, err)
+		}
+	}
+}
+
 func TestAPIKeyScopeServiceValidateMapsTenantMissToNotFound(t *testing.T) {
 	svc := NewAPIKeyScopeService(&apiKeyScopeKBRepoStub{items: map[uint64]map[uint64]*model.KBKnowledgeBase{
 		2: {7: {ID: 7, TenantID: 2}},

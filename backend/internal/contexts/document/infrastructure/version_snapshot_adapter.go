@@ -69,7 +69,7 @@ func (a versionSnapshotAdapter) MarkSuperseded(ctx context.Context, cmd domain.I
 	lock := ctx.Value(versionLockKey{}).(versionLock)
 	return lock.db.Model(&lock.version).Update("status", "superseded").Error
 }
-func (a versionSnapshotAdapter) Commit(ctx context.Context, cmd domain.IngestCommand, base uint32, plan domain.ChunkDiffPlan) (bool, error) {
+func (a versionSnapshotAdapter) Commit(ctx context.Context, cmd domain.IngestCommand, base uint32, plan domain.ChunkDiffPlan, outline []domain.OutlineNode) (bool, error) {
 	lock := ctx.Value(versionLockKey{}).(versionLock)
 	tx, v := lock.db, lock.version
 	if !cmd.ClaimStartedAt.IsZero() {
@@ -118,6 +118,18 @@ func (a versionSnapshotAdapter) Commit(ctx context.Context, cmd domain.IngestCom
 	}
 	if err := tx.CreateInBatches(rows, 128).Error; err != nil {
 		return false, err
+	}
+	nodes := make([]model.KBDocumentOutlineNode, 0, len(outline))
+	for _, n := range outline {
+		nodes = append(nodes, model.KBDocumentOutlineNode{
+			TenantID: v.TenantID, KbID: v.KbID, DocumentID: v.DocumentID, Version: v.Version,
+			NodeKey: n.NodeKey, ParentNodeKey: n.ParentNodeKey, SortOrder: uint32(n.SortOrder),
+			Level: uint8(n.Level), Title: n.Title, SectionPath: n.SectionPath, OutlineMode: n.OutlineMode,
+			PageStart: n.PageStart, PageEnd: n.PageEnd, ChunkStart: n.ChunkStart, ChunkEnd: n.ChunkEnd, ChunkCount: n.ChunkCount,
+		})
+	}
+	if err := tx.CreateInBatches(nodes, 128).Error; err != nil {
+		return false, fmt.Errorf("写入文档目录失败: %w", err)
 	}
 	if base > 0 {
 		if err := tx.Model(&model.KBDocumentVersion{}).Where("document_id = ? AND version = ?", v.DocumentID, base).Update("status", "superseded").Error; err != nil {

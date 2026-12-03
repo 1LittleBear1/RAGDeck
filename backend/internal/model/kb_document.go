@@ -30,8 +30,11 @@ type (
 		ActiveVersion uint32           `gorm:"not null;default:0" json:"active_version"`
 		LatestVersion uint32           `gorm:"not null;default:0" json:"latest_version"`
 		TenantID      uint64           `json:"tenant_id" gorm:"index"`
-		KbID          uint64           `json:"kb_id" gorm:"index:idx_kb_document_kb_filename,priority:1;index;not null"`
+		KbID          uint64           `json:"kb_id" gorm:"index:idx_kb_document_kb_source_hash,priority:1;index:idx_kb_document_kb_filename,priority:1;index;not null"`
 		UserID        uint             `json:"user_id" gorm:"index;not null"`
+		SourceType    string           `json:"source_type" gorm:"size:32;not null;default:upload"`
+		SourceURL     string           `json:"source_url" gorm:"size:2048;not null;default:''"`
+		SourceURLHash string           `json:"-" gorm:"type:char(64);not null;default:'';index:idx_kb_document_kb_source_hash,priority:2"`
 		FileName      string           `json:"file_name" gorm:"index:idx_kb_document_kb_filename,priority:2;size:255;not null"`
 		FileType      string           `json:"file_type" gorm:"size:50;not null"`
 		FileSize      int64            `json:"file_size" gorm:"not null"`
@@ -40,7 +43,7 @@ type (
 		Status        KBDocumentStatus `json:"status" gorm:"size:20;not null;default:'pending';index"`
 		ChunkCount    int              `json:"chunk_count" gorm:"default:0"`
 		ErrorMsg      string           `json:"error_msg" gorm:"size:500"`
-		Deleted       int              `json:"deleted" gorm:"index:idx_kb_document_kb_filename,priority:3;default:0;index"`
+		Deleted       int              `json:"deleted" gorm:"index:idx_kb_document_kb_source_hash,priority:3;index:idx_kb_document_kb_filename,priority:3;default:0;index"`
 		CreatedAt     time.Time        `json:"created_at" gorm:"autoCreateTime:milli"`
 		UpdatedAt     time.Time        `json:"updated_at" gorm:"autoUpdateTime:milli"`
 		// 以下字段由关联查询填充，不存储在 kb_document 表中
@@ -243,6 +246,15 @@ func enrichDocumentsWithIngestInfo(docs []*KBDocument) error {
 		}
 	}
 	return nil
+}
+
+// GetBySourceURLHash 在给定事务中定位同知识库内未删除的来源文档。
+func (d *_KBDocument) GetBySourceURLHash(tx *gorm.DB, kbID uint64, sourceURLHash string) (*KBDocument, error) {
+	var doc KBDocument
+	if err := tx.Where("kb_id = ? AND source_url_hash = ? AND deleted = 0", kbID, sourceURLHash).First(&doc).Error; err != nil {
+		return nil, err
+	}
+	return &doc, nil
 }
 
 func (d *_KBDocument) GetByFileName(tx *gorm.DB, kbID uint64, name string) (*KBDocument, error) {

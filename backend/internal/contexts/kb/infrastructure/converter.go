@@ -33,6 +33,9 @@ func ToDomainDocument(doc *model.KBDocument) *domain.Document {
 		return nil
 	}
 	return &domain.Document{
+		SourceType:    doc.SourceType,
+		SourceURL:     doc.SourceURL,
+		SourceURLHash: doc.SourceURLHash,
 		ActiveVersion: doc.ActiveVersion, LatestVersion: doc.LatestVersion,
 		ID:               doc.ID,
 		TenantID:         doc.TenantID,
@@ -111,6 +114,9 @@ func FromDomainDocument(doc *domain.Document) *model.KBDocument {
 		return nil
 	}
 	return &model.KBDocument{
+		SourceType:    doc.SourceType,
+		SourceURL:     doc.SourceURL,
+		SourceURLHash: doc.SourceURLHash,
 		ActiveVersion: doc.ActiveVersion, LatestVersion: doc.LatestVersion,
 		ID:          doc.ID,
 		TenantID:    doc.TenantID,

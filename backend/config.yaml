@@ -25,6 +25,15 @@ security:
   jwt_secret: ""
   jwt_expiration: "24h"
 
+# 模型请求的超时、熔断与异步计量参数。
+model_gateway:
+  chat: {ttft: 8s, idle: 15s, total: 90s, retries: 1}
+  embedding: {total: 4s, retries: 1}
+  rerank: {total: 2s, retries: 0}
+  retry_backoff: 250ms
+  breaker: {window: 60s, buckets: 6, min_samples: 10, failure_rate: 0.5, consecutive_failures: 5, cooldown: 30s, half_open_probes: 1}
+  usage: {enabled: true, queue_size: 1024, batch_size: 20, flush_interval: 1s, write_timeout: 3s}
+
 # 知识问答只在服务端读取该配置，浏览器不会接触第三方 LLM Key。
 llm:
   api_key: "${LLM_API_KEY}"
@@ -33,6 +42,48 @@ llm:
   provider_name: "${LLM_PROVIDER_NAME}"
 
 rag:
+  share:
+    # 仅填写会清洗并追加 X-Forwarded-For 的受控代理网段，多个网段用逗号分隔。
+    trusted_proxy_cidrs: ""
+    default_daily_limit: 50
+    max_daily_limit: 500
+    ip_per_minute_limit: 8
+    password_max_failures: 5
+    password_lock_minutes: 15
+    answer_timeout_ms: 30000
+    session_citation_preview_max_runes: 1000
+  answer_stream:
+    heartbeat_interval_ms: 15000
+    trajectory_enabled: true
+    trajectory_persist_timeout_ms: 500
+    trajectory_max_bytes: 49152
+    prefix_cache_kb_summary_max_runes: 600
+  agentic:
+    enabled: true
+    max_hops: 2
+    max_sub_queries: 3
+    fast_timeout_ms: 2000
+    agentic_timeout_ms: 4500
+    min_remaining_ms_for_hop: 800
+    planner_timeout_ms: 1200
+    sufficiency_min_top_score: 0.6
+    sufficiency_min_hits: 2
+    window_expand_before: 1
+    window_expand_after: 1
+    max_merged_candidates: 24
+  pageindex:
+    enabled: true
+    min_chunks_for_summary: 12
+    max_summary_chars: 120
+    summary_concurrency: 2
+    summary_timeout_ms: 8000
+    nav_timeout_ms: 1500
+    max_candidate_docs: 3
+    max_tree_nodes_in_prompt: 100
+    max_selected_nodes: 3
+    max_chunks_per_node: 4
+    max_tree_chunks: 10
+    tree_rrf_weight: 0.9
   enabled: true
   environment: dev
   document_parser:
@@ -82,6 +133,7 @@ rag:
     enable_audit_center: false
     enable_vector_ops: false
     enable_governance_alerts: false
+    # C0 规范化精确缓存。相似度与候选数仅为兼容旧配置保留。
     enable_semantic_cache: false
     enable_cleaning: true
     cleaner_shadow_mode: false
@@ -163,6 +215,17 @@ Embedding:
   CacheMaxEntries: 2000
 
 Milvus:
+  bm25:
+    enabled: true
+    fallback_to_legacy_like: true
+    analyzer_type: "jieba_lowercase"
+    k1: 1.2
+    b: 0.75
+    drop_ratio_build: 0.0
+    drop_ratio_search: 0.0
+    capability_cache_ttl_sec: 300
+    content_max_length: 65535
+    flush_after_write: true
   Address: "${MILVUS_ADDRESS}"
   Username: "${MILVUS_USERNAME}"
   Password: "${MILVUS_PASSWORD}"

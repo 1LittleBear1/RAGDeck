@@ -2,8 +2,14 @@ package ragrouter
 
 import (
 	"context"
+	kbhandler "interview-agents/api/handler/kb"
+	"interview-agents/internal/auth"
+	"interview-agents/internal/config"
+	answerapp "interview-agents/internal/contexts/answer/application"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -82,5 +88,33 @@ func TestBuildAuthRateLimiter_DefaultThreshold(t *testing.T) {
 	resp := ut.PerformRequest(h.Engine, http.MethodPost, "/v1/auth/login", nil).Result()
 	if resp.StatusCode() != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 after exceeding default rate limit, got %d", resp.StatusCode())
+	}
+}
+
+func TestAnswerStreamRegisteredWithJWTAndPreStreamValidation(t *testing.T) {
+	oldManager, enabled := jwtManager, config.Global.RAG.Enabled
+	t.Cleanup(func() {
+		jwtManager = oldManager
+		config.Global.RAG.Enabled = enabled
+		kbhandler.InitAnswerHandler(nil, false)
+	})
+	jwtManager = auth.NewJWTManager(auth.JWTConfig{Secret: t.Name(), AccessTTL: time.Minute})
+	config.Global.RAG.Enabled = true
+	kbhandler.InitAnswerHandler(answerapp.NewAnswerService(nil, nil, nil, nil), false)
+	h := server.Default()
+	Register(h, h.Group("/api/admin"))
+	const path = "/api/v1/answer/stream"
+	if resp := ut.PerformRequest(h.Engine, "POST", path, nil).Result(); resp.StatusCode() != 401 {
+		t.Fatal(resp.StatusCode())
+	}
+	token, err := jwtManager.GenerateAccessToken(7, 3, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"query":"q","kb_ids":[7],"strategy_profile":"fast"}`, `{"query":"q","kb_ids":[7],"metadata_filter":{"tenant_id":3}}`} {
+		resp := ut.PerformRequest(h.Engine, "POST", path, &ut.Body{Body: strings.NewReader(body), Len: len(body)}, ut.Header{Key: "Content-Type", Value: "application/json"}, ut.Header{Key: "Authorization", Value: "Bearer " + token}).Result()
+		if resp.StatusCode() != 400 || !strings.Contains(string(resp.Body()), "invalid_request") || strings.Contains(string(resp.Header.ContentType()), "event-stream") {
+			t.Fatal(resp.StatusCode(), string(resp.Body()))
+		}
 	}
 }

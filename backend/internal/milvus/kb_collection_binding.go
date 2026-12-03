@@ -39,5 +39,8 @@ func (m *MilvusManager) NewIndexerServiceForCollection(ctx context.Context, coll
 		Collection: strings.TrimSpace(collection),
 		Embedding:  m.EmbeddingService.GetEmbedder(),
 	}
+	if m.Native != nil {
+		return storage.NewNativeIndexerService(ctx, m.Native, indexerConfig, m.Config.Embedding.Dimensions, &m.Config.DocumentSplitter)
+	}
 	return storage.NewIndexerServiceWithDimension(ctx, indexerConfig, m.Config.Embedding.Dimensions, &m.Config.DocumentSplitter)
 }

@@ -29,9 +29,11 @@ func NewProvider(cfg ProviderConfig) (Provider, error) {
 	}
 
 	switch name {
+	case "local", "none", "disabled":
+		return nil, parserNotConfigured()
 	case "http", "http-parser", "docling-http":
 		if isUnsetEndpoint(cfg.Endpoint) {
-			return nil, fmt.Errorf("parser provider endpoint is empty")
+			return nil, parserNotConfigured()
 		}
 		return NewHTTPProvider(HTTPProviderConfig{
 			Endpoint: strings.TrimSpace(cfg.Endpoint),
@@ -41,6 +43,10 @@ func NewProvider(cfg ProviderConfig) (Provider, error) {
 	default:
 		return nil, fmt.Errorf("unsupported parser provider: %s", cfg.Provider)
 	}
+}
+
+func parserNotConfigured() *ProviderError {
+	return &ProviderError{Code: "PARSER_NOT_CONFIGURED", Stage: "config", Message: "当前为 Lite 本地解析模式，直接支持 .md/.txt 文档；解析 .pdf/.docx/.html 请配置 DOCUMENT_PARSER_ENDPOINT 或启动 --profile parser（Docling 解析扩展）", Retryable: false}
 }
 
 func isUnsetEndpoint(endpoint string) bool {

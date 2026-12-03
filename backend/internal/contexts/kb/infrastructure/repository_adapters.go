@@ -396,7 +396,7 @@ func applyActorIsolationScope(query *gorm.DB, tenantID uint64, userID uint, tena
 // 同时检查在线文件和正在处理的版本；返回命中版本自己的任务编号。
 func reusableUpload(tx *gorm.DB, kbID uint64, hash string) (*domain.Document, error) {
 	var doc model.KBDocument
-	err := tx.Where("kb_id = ? AND file_hash = ? AND deleted = 0 AND (status = 'completed' OR latest_version = 0) AND status IN ?", kbID, hash, []string{"completed", "pending", "processing"}).First(&doc).Error
+	err := tx.Where("source_type = ?", domain.DocumentSourceTypeUpload).Where("kb_id = ? AND file_hash = ? AND deleted = 0 AND (status = 'completed' OR latest_version = 0) AND status IN ?", kbID, hash, []string{"completed", "pending", "processing"}).First(&doc).Error
 	if err == nil {
 		version := doc.ActiveVersion
 		var j model.KBIngestJob
@@ -412,7 +412,7 @@ func reusableUpload(tx *gorm.DB, kbID uint64, hash string) (*domain.Document, er
 		return nil, err
 	}
 	var v model.KBDocumentVersion
-	err = tx.Joins("JOIN kb_document d ON d.id=kb_document_version.document_id AND d.deleted=0").Joins("JOIN kb_ingest_job j ON j.id=kb_document_version.job_id").Where("kb_document_version.kb_id=? AND kb_document_version.file_hash=? AND kb_document_version.status=? AND j.status IN ?", kbID, hash, "staging", []string{"pending", "processing", "retrying"}).Order("kb_document_version.id DESC").First(&v).Error
+	err = tx.Where("d.source_type = ?", domain.DocumentSourceTypeUpload).Joins("JOIN kb_document d ON d.id=kb_document_version.document_id AND d.deleted=0").Joins("JOIN kb_ingest_job j ON j.id=kb_document_version.job_id").Where("kb_document_version.kb_id=? AND kb_document_version.file_hash=? AND kb_document_version.status=? AND j.status IN ?", kbID, hash, "staging", []string{"pending", "processing", "retrying"}).Order("kb_document_version.id DESC").First(&v).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -421,6 +421,28 @@ func reusableUpload(tx *gorm.DB, kbID uint64, hash string) (*domain.Document, er
 	}
 	return &domain.Document{ID: v.DocumentID, ActiveVersion: v.Version, LastIngestJobID: &v.JobID, Status: domain.DocumentStatusPending}, nil
 }
+
+// 只复用最新提交版本；网页内容回退时不能误命中更早的在线版本。
+func latestURLReservation(tx *gorm.DB, doc *model.KBDocument, hash string) (domain.UploadReservation, error) {
+	var result domain.UploadReservation
+	var row struct {
+		JobID  uint64
+		Status string
+	}
+	err := tx.Table("kb_document_version AS v").Select("j.id AS job_id, j.status").
+		Joins("JOIN kb_ingest_job AS j ON j.id=v.job_id").
+		Where("v.document_id=? AND v.version=? AND v.file_hash=?", doc.ID, doc.LatestVersion, hash).
+		Where("(v.status='staging' AND j.status IN ?) OR (v.version=? AND v.status='active')", []string{"pending", "processing", "retrying"}, doc.ActiveVersion).
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	return domain.UploadReservation{DocumentID: doc.ID, JobID: row.JobID, Version: doc.LatestVersion, Status: row.Status, Reused: true}, nil
+}
+
 func (a *DocumentRepositoryAdapter) StageUpload(ctx context.Context, targetID uint64, doc *domain.Document, job *domain.IngestJob) (domain.UploadReservation, error) {
 	var result domain.UploadReservation
 	tx := dbFromContext(ctx).WithContext(ctx)
@@ -430,26 +452,45 @@ func (a *DocumentRepositoryAdapter) StageUpload(ctx context.Context, targetID ui
 	if err := tx.Clauses(lock).Select("id").First(&kb, doc.KbID).Error; err != nil {
 		return result, err
 	}
-	match, err := reusableUpload(tx, doc.KbID, doc.FileHash)
-	if err != nil {
-		return result, err
-	}
-	if match != nil {
-		result = domain.UploadReservation{DocumentID: match.ID, Version: match.ActiveVersion, Status: string(match.Status), Reused: true}
-		if match.LastIngestJobID != nil {
-			result.JobID = *match.LastIngestJobID
-		}
-		return result, nil
-	}
 	var existing *model.KBDocument
-	if targetID > 0 {
-		existing = &model.KBDocument{}
-		err = tx.Clauses(lock).Where("id=? AND kb_id=? AND deleted=0", targetID, doc.KbID).First(existing).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return result, domain.ErrDocumentNotFound
+	var err error
+	isURL := targetID == 0 && doc.SourceType == domain.DocumentSourceTypeURL
+	if isURL {
+		if doc.SourceURLHash == "" {
+			return result, domain.ErrInvalidImportURL
+		}
+		existing, err = model.KBDocumentDao.GetBySourceURLHash(tx.Clauses(lock), doc.KbID, doc.SourceURLHash)
+		if err == nil {
+			match, e := latestURLReservation(tx, existing, doc.FileHash)
+			if e != nil {
+				return result, e
+			}
+			if match.Reused {
+				return match, nil
+			}
 		}
 	} else {
-		existing, err = model.KBDocumentDao.GetByFileName(tx.Clauses(lock), doc.KbID, doc.FileName)
+		var match *domain.Document
+		match, err = reusableUpload(tx, doc.KbID, doc.FileHash)
+		if err != nil {
+			return result, err
+		}
+		if match != nil {
+			result = domain.UploadReservation{DocumentID: match.ID, Version: match.ActiveVersion, Status: string(match.Status), Reused: true}
+			if match.LastIngestJobID != nil {
+				result.JobID = *match.LastIngestJobID
+			}
+			return result, nil
+		}
+		if targetID > 0 {
+			existing = &model.KBDocument{}
+			err = tx.Clauses(lock).Where("id=? AND kb_id=? AND deleted=0", targetID, doc.KbID).First(existing).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return result, domain.ErrDocumentNotFound
+			}
+		} else {
+			existing, err = model.KBDocumentDao.GetByFileName(tx.Clauses(lock).Where("source_type = ?", domain.DocumentSourceTypeUpload), doc.KbID, doc.FileName)
+		}
 	}
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -465,7 +506,11 @@ func (a *DocumentRepositoryAdapter) StageUpload(ctx context.Context, targetID ui
 		if doc.LatestVersion == 0 {
 			return result, fmt.Errorf("文档版本已达上限")
 		}
-		if err := tx.Model(existing).Update("latest_version", gorm.Expr("latest_version + 1")).Error; err != nil {
+		updates := map[string]any{"latest_version": doc.LatestVersion}
+		if isURL {
+			updates["source_url"] = doc.SourceURL
+		}
+		if err := tx.Model(existing).Updates(updates).Error; err != nil {
 			return result, err
 		}
 		result.Updated = true

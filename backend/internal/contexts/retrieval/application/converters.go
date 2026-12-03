@@ -10,7 +10,15 @@ import (
 
 // SearchMetricsToApp 将 retrieval.SearchMetrics 转换为 application.SearchMetrics。
 func SearchMetricsToApp(m retrieval.SearchMetrics) SearchMetrics {
-	return SearchMetrics{
+	return SearchMetrics{AgenticMetrics: m.AgenticMetrics, RetrievalMode: m.RetrievalMode,
+		TreeNavMetrics:                 m.TreeNavMetrics,
+		StrategyProfile:                m.StrategyProfile,
+		StrategyProfileSource:          m.StrategyProfileSource,
+		MetadataFilterDigest:           m.MetadataFilterDigest,
+		MetadataFilterFields:           m.MetadataFilterFields,
+		EffectiveDenseWeight:           m.EffectiveDenseWeight,
+		EffectiveSparseWeight:          m.EffectiveSparseWeight,
+		MetadataFilterApplied:          m.MetadataFilterApplied,
 		ExperimentID:                   m.ExperimentID,
 		StrategyVersion:                m.StrategyVersion,
 		FusionStrategy:                 m.FusionStrategy,
@@ -21,6 +29,7 @@ func SearchMetricsToApp(m retrieval.SearchMetrics) SearchMetrics {
 		AuditTraceID:                   m.AuditTraceID,
 		ReleaseID:                      m.ReleaseID,
 		EmbeddingMs:                    m.EmbeddingMs,
+		SparseMs:                       m.SparseMs,
 		SearchMs:                       m.SearchMs,
 		PostprocessMs:                  m.PostprocessMs,
 		HitCount:                       m.HitCount,
@@ -113,7 +122,15 @@ func SearchMetricsToApp(m retrieval.SearchMetrics) SearchMetrics {
 
 // SearchMetricsFromApp 将 application.SearchMetrics 转换为 retrieval.SearchMetrics。
 func SearchMetricsFromApp(m SearchMetrics) retrieval.SearchMetrics {
-	return retrieval.SearchMetrics{
+	return retrieval.SearchMetrics{AgenticMetrics: m.AgenticMetrics, RetrievalMode: m.RetrievalMode,
+		TreeNavMetrics:                 m.TreeNavMetrics,
+		StrategyProfile:                m.StrategyProfile,
+		StrategyProfileSource:          m.StrategyProfileSource,
+		MetadataFilterDigest:           m.MetadataFilterDigest,
+		MetadataFilterFields:           m.MetadataFilterFields,
+		EffectiveDenseWeight:           m.EffectiveDenseWeight,
+		EffectiveSparseWeight:          m.EffectiveSparseWeight,
+		MetadataFilterApplied:          m.MetadataFilterApplied,
 		ExperimentID:                   m.ExperimentID,
 		StrategyVersion:                m.StrategyVersion,
 		FusionStrategy:                 m.FusionStrategy,
@@ -124,6 +141,7 @@ func SearchMetricsFromApp(m SearchMetrics) retrieval.SearchMetrics {
 		AuditTraceID:                   m.AuditTraceID,
 		ReleaseID:                      m.ReleaseID,
 		EmbeddingMs:                    m.EmbeddingMs,
+		SparseMs:                       m.SparseMs,
 		SearchMs:                       m.SearchMs,
 		PostprocessMs:                  m.PostprocessMs,
 		HitCount:                       m.HitCount,
@@ -236,6 +254,7 @@ func DebugTraceToApp(d *retrieval.DebugTrace) *DebugTrace {
 		return nil
 	}
 	return &DebugTrace{
+		AgenticMetrics: d.AgenticMetrics, RetrievalMode: d.RetrievalMode, TreeNavMetrics: d.TreeNavMetrics,
 		RouteHits:      routeDebugHitsToApp(d.RouteHits),
 		Fusion:         fusionDebugInfoToApp(d.Fusion),
 		Dedupe:         dedupeDebugInfoToApp(d.Dedupe),
@@ -374,28 +393,38 @@ func RetrieveOptionsFromApp(opts *RetrieveOptions) *retrieval.RetrieveOptions {
 		return nil
 	}
 	return &retrieval.RetrieveOptions{
-		Language:         retrieval.DocumentLanguage(opts.Language),
-		Category:         retrieval.DocumentCategory(opts.Category),
-		Expr:             opts.Expr,
-		TenantID:         opts.TenantID,
-		AllowedKBIDs:     opts.AllowedKBIDs,
-		TopK:             opts.TopK,
-		CandidateTopK:    opts.CandidateTopK,
-		Database:         opts.Database,
-		Collection:       opts.Collection,
-		RequestID:        opts.RequestID,
-		KBScope:          opts.KBScope,
-		ActiveGlobalKBID: opts.ActiveGlobalKBID,
-		OriginalQuery:    opts.OriginalQuery,
-		RewriteQuery:     opts.RewriteQuery,
-		FinalQuery:       opts.FinalQuery,
-		RewriteStrategy:  opts.RewriteStrategy,
-		RewriteApplied:   opts.RewriteApplied,
-		QueryType:        opts.QueryType,
-		ForceRewriteOff:  opts.ForceRewriteOff,
-		ExperimentID:     opts.ExperimentID,
-		StrategyVersion:  opts.StrategyVersion,
-		ReleaseID:        opts.ReleaseID,
+		EnableTreeNavigation: opts.EnableTreeNavigation, TreeFilter: opts.TreeFilter,
+		StrategyProfile:       opts.StrategyProfile,
+		StrategyProfileSource: opts.StrategyProfileSource,
+		MetadataFilterExpr:    opts.MetadataFilterExpr,
+		MetadataFilterDigest:  opts.MetadataFilterDigest,
+		MetadataFilterFields:  opts.MetadataFilterFields,
+		DenseWeightOverride:   opts.DenseWeightOverride,
+		SparseWeightOverride:  opts.SparseWeightOverride,
+		DynamicTopKOverride:   (*retrieval.DynamicTopKConfig)(opts.DynamicTopKOverride),
+		EvidenceGateOverride:  (*retrieval.EvidenceGateConfig)(opts.EvidenceGateOverride),
+		Language:              retrieval.DocumentLanguage(opts.Language),
+		Category:              retrieval.DocumentCategory(opts.Category),
+		Expr:                  opts.Expr,
+		TenantID:              opts.TenantID,
+		AllowedKBIDs:          opts.AllowedKBIDs,
+		TopK:                  opts.TopK,
+		CandidateTopK:         opts.CandidateTopK,
+		Database:              opts.Database,
+		Collection:            opts.Collection,
+		RequestID:             opts.RequestID,
+		KBScope:               opts.KBScope,
+		ActiveGlobalKBID:      opts.ActiveGlobalKBID,
+		OriginalQuery:         opts.OriginalQuery,
+		RewriteQuery:          opts.RewriteQuery,
+		FinalQuery:            opts.FinalQuery,
+		RewriteStrategy:       opts.RewriteStrategy,
+		RewriteApplied:        opts.RewriteApplied,
+		QueryType:             opts.QueryType,
+		ForceRewriteOff:       opts.ForceRewriteOff,
+		ExperimentID:          opts.ExperimentID,
+		StrategyVersion:       opts.StrategyVersion,
+		ReleaseID:             opts.ReleaseID,
 	}
 }
 

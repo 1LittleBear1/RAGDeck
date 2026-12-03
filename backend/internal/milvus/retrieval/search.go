@@ -3,6 +3,7 @@ package retrieval
 import (
 	"context"
 	"fmt"
+	"interview-agents/internal/contexts/retrieval/domain"
 	"time"
 
 	milvusRetriever "github.com/cloudwego/eino-ext/components/retriever/milvus"
@@ -17,6 +18,17 @@ const DenseRetrieverVersion = "phase1-dense-v1"
 
 // SearchMetrics carries retrieve-stage observability fields used across L4-L8.
 type SearchMetrics struct {
+	domain.AgenticMetrics
+	RetrievalMode string `json:"retrieval_mode,omitempty"`
+	domain.TreeNavMetrics
+	SparseMs                       int64
+	StrategyProfile                string
+	StrategyProfileSource          string
+	MetadataFilterDigest           string
+	MetadataFilterFields           []string
+	EffectiveDenseWeight           float64
+	EffectiveSparseWeight          float64
+	MetadataFilterApplied          bool
 	ExperimentID                   string
 	StrategyVersion                string
 	FusionStrategy                 string
@@ -57,6 +69,9 @@ type SearchMetrics struct {
 	DenseContribution              int
 	SparseContribution             int
 	SparseTerms                    []string
+	SparseEngine                   string `json:"sparse_engine,omitempty"`
+	SparseNativeBM25Used           bool   `json:"sparse_native_bm25_used"`
+	SparseAnalyzer                 string `json:"sparse_analyzer,omitempty"`
 	SparseFallbackReason           string
 	TermSources                    map[string]string
 	DroppedTerms                   map[string]string
@@ -146,6 +161,13 @@ func SearchWithExprAndMetrics(
 	expr string,
 	opts *RetrieveOptions,
 ) (*SearchResult, error) {
+	return searchWithExecutor(ctx, nil, client, config, query, expr, opts)
+}
+
+func searchWithExecutor(ctx context.Context, executor DenseExecutor, client milvusClient.Client, config *milvusRetriever.RetrieverConfig, query, expr string, opts *RetrieveOptions) (*SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	embedder := config.Embedding
 	if embedder == nil {
 		return nil, fmt.Errorf("embedding is nil")
@@ -200,14 +222,86 @@ func SearchWithExprAndMetrics(
 		collectionName = opts.Collection
 	}
 
+	var documents []*schema.Document
+	var searchMs int64
+	var rawHitCount int
+	if executor != nil {
+		start := time.Now()
+		hits, e := executor.Dense(ctx, collectionName, queryVector, expr, topK)
+		searchMs = time.Since(start).Milliseconds()
+		if e != nil {
+			return nil, e
+		}
+		rawHitCount = len(hits)
+		for _, h := range hits {
+			d := &schema.Document{ID: h.ID, Content: h.Content, MetaData: h.Metadata}
+			if d.MetaData == nil {
+				d.MetaData = map[string]any{}
+			}
+			d.MetaData["score"] = h.Score
+			documents = append(documents, d)
+		}
+	} else {
+		documents, rawHitCount, searchMs, err = legacyDenseSearch(ctx, client, config, collectionName, queryVector, expr, topK)
+		if err != nil {
+			return nil, err
+		}
+	}
+	postprocessStart := time.Now()
+	for _, doc := range documents {
+		doc.MetaData["retriever_version"] = DenseRetrieverVersion
+		if collectionName != "" {
+			doc.MetaData["collection"] = collectionName
+		}
+		source := ensureSourceMetadata(doc)
+		source["route"] = routeDense
+		source["retriever_version"] = DenseRetrieverVersion
+		if collectionName != "" {
+			source["collection"] = collectionName
+		}
+		doc.MetaData["source"] = source
+		annotateParentChildSource(doc)
+	}
+	documents = applyTitleMatchBoost(query, documents)
+	postprocessMs := time.Since(postprocessStart).Milliseconds()
+
+	return &SearchResult{
+		Documents: documents,
+		Metrics: SearchMetrics{
+			EmbeddingMs:            embeddingMs,
+			SearchMs:               searchMs,
+			PostprocessMs:          postprocessMs,
+			HitCount:               rawHitCount,
+			TruncatedCount:         rawHitCount - len(documents),
+			CandidateTopK:          topK,
+			FinalTopK:              len(documents),
+			Strategy:               "phase1",
+			RetrieverVersion:       DenseRetrieverVersion,
+			DenseHits:              len(documents),
+			DenseParticipation:     len(documents),
+			PrimaryDenseCount:      len(documents),
+			DenseContribution:      len(documents),
+			EmbeddingCacheEnabled:  embeddingCacheTrace.Enabled,
+			EmbeddingCacheHit:      embeddingCacheTrace.Hit,
+			EmbeddingCacheLookupMs: embeddingCacheTrace.LookupMs,
+			EmbeddingCacheReason:   embeddingCacheTrace.Reason,
+		},
+	}, nil
+}
+
+func legacyDenseSearch(ctx context.Context, client milvusClient.Client, config *milvusRetriever.RetrieverConfig, collectionName string, queryVector []float32, expr string, topK int) ([]*schema.Document, int, int64, error) {
+	var err error
 	searchParam := config.Sp
 	if searchParam == nil {
 		searchParam, err = entity.NewIndexAUTOINDEXSearchParam(1)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create search param: %w", err)
+			return nil, 0, 0, fmt.Errorf("failed to create search param: %w", err)
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, 0, 0, err
+	}
 	searchStart := time.Now()
 	searchResults, err := client.Search(
 		ctx,
@@ -223,12 +317,12 @@ func SearchWithExprAndMetrics(
 	)
 	searchMs := time.Since(searchStart).Milliseconds()
 	if err != nil {
-		return nil, fmt.Errorf("failed to search: %w", err)
+		return nil, 0, 0, fmt.Errorf("failed to search: %w", err)
 	}
 
-	postprocessStart := time.Now()
 	documents := make([]*schema.Document, 0)
-	rawHitCount := 0
+
+	var rawHitCount int
 	if len(searchResults) > 0 {
 		result := searchResults[0]
 		contentField := result.Fields.GetColumn("content")
@@ -260,45 +354,8 @@ func SearchWithExprAndMetrics(
 			if i < len(result.Scores) {
 				doc.MetaData["score"] = result.Scores[i]
 			}
-			doc.MetaData["retriever_version"] = DenseRetrieverVersion
-			if collectionName != "" {
-				doc.MetaData["collection"] = collectionName
-			}
-			source := ensureSourceMetadata(doc)
-			source["route"] = routeDense
-			source["retriever_version"] = DenseRetrieverVersion
-			if collectionName != "" {
-				source["collection"] = collectionName
-			}
-			doc.MetaData["source"] = source
-			annotateParentChildSource(doc)
-
 			documents = append(documents, doc)
 		}
 	}
-	documents = applyTitleMatchBoost(query, documents)
-	postprocessMs := time.Since(postprocessStart).Milliseconds()
-
-	return &SearchResult{
-		Documents: documents,
-		Metrics: SearchMetrics{
-			EmbeddingMs:            embeddingMs,
-			SearchMs:               searchMs,
-			PostprocessMs:          postprocessMs,
-			HitCount:               rawHitCount,
-			TruncatedCount:         rawHitCount - len(documents),
-			CandidateTopK:          topK,
-			FinalTopK:              len(documents),
-			Strategy:               "phase1",
-			RetrieverVersion:       DenseRetrieverVersion,
-			DenseHits:              len(documents),
-			DenseParticipation:     len(documents),
-			PrimaryDenseCount:      len(documents),
-			DenseContribution:      len(documents),
-			EmbeddingCacheEnabled:  embeddingCacheTrace.Enabled,
-			EmbeddingCacheHit:      embeddingCacheTrace.Hit,
-			EmbeddingCacheLookupMs: embeddingCacheTrace.LookupMs,
-			EmbeddingCacheReason:   embeddingCacheTrace.Reason,
-		},
-	}, nil
+	return documents, rawHitCount, searchMs, nil
 }

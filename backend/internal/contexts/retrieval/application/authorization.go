@@ -26,7 +26,10 @@ func ProductionRetrieveAuthorizer() RetrieveAuthorizer {
 }
 
 // AuthorizedRetrieveScope 仅包含本次身份和租户均已授权的知识库。
-type AuthorizedRetrieveScope struct{ kbIDs []uint64 }
+type AuthorizedRetrieveScope struct {
+	TenantID uint64
+	kbIDs    []uint64
+}
 
 func (s AuthorizedRetrieveScope) KBIDs() []uint64 { return slices.Clone(s.kbIDs) }
 
@@ -71,7 +74,7 @@ func (a RetrieveAuthorizer) Authorize(ctx context.Context, requested []uint64) (
 		return empty, fmt.Errorf("读取知识库权限: %w", err)
 	}
 	allowed := make(map[uint64]bool, len(ids))
-	scope := AuthorizedRetrieveScope{}
+	scope := AuthorizedRetrieveScope{TenantID: id.TenantID}
 	for _, kb := range ids {
 		if (len(requestedSet) == 0 || requestedSet[kb]) && (capabilities == nil || slices.Contains(capabilities, kb)) && !allowed[kb] {
 			allowed[kb] = true
