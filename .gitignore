@@ -63,6 +63,19 @@ backend/rag-mcp-server
 # Go 编译产物
 backend/*.exe
 backend/cmd/*/
+# 将评测与压测命令的新源码纳入版本管理，继续忽略命令目录内的运行产物。
+!/backend/cmd/eval-dataset-check/
+!/backend/cmd/retrieve-loadtest/
+!/backend/cmd/rag-server/
+!/backend/cmd/retrieval-eval/
+/backend/cmd/eval-dataset-check/*
+/backend/cmd/retrieve-loadtest/*
+/backend/cmd/rag-server/*
+/backend/cmd/retrieval-eval/*
+!/backend/cmd/eval-dataset-check/*.go
+!/backend/cmd/retrieve-loadtest/*.go
+!/backend/cmd/rag-server/pprof*.go
+!/backend/cmd/retrieval-eval/s24_test.go
 # 后端运行时目�?backend/runtime/
 
 # 本地工具和测试脚�?tools/
@@ -75,3 +88,11 @@ debug*.json
 test-repo/
 .worktrees/
 testFile/
+
+/backend/scripts/evaluation/s24_real_corpus/raw/
+
+/.env.lite
+/.env.lite.tmp.*
+/tmp/s44-acceptance/
+/backend/runtime/s44/
+!/backend/cmd/retrieval-eval/s44_test.go

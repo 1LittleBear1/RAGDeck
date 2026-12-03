@@ -1,0 +1,128 @@
+name: ragdeck-lite
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: ragdeck
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-}
+    ports: ["127.0.0.1:${LITE_MYSQL_PORT:-3308}:3306"]
+    # 空卷首启时执行已有建表脚本，补齐未纳入 GORM 自动迁移的独立业务表。
+    volumes:
+      - lite-mysql-data:/var/lib/mysql
+      - ./backend/migrations/014_create_answer_trajectory.up.sql:/docker-entrypoint-initdb.d/014.sql:ro
+      - ./backend/migrations/015_create_chat_session_and_kb_share.up.sql:/docker-entrypoint-initdb.d/015.sql:ro
+      - ./backend/migrations/016_create_model_usage_logs.up.sql:/docker-entrypoint-initdb.d/016.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    command: ["sh", "-ec", 'exec redis-server --appendonly yes --requirepass "$${REDISCLI_AUTH:?请先初始化密钥}"']
+    ports: ["127.0.0.1:${LITE_REDIS_PORT:-6380}:6379"]
+    volumes: [lite-redis-data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  milvus:
+    restart: unless-stopped
+    image: milvusdb/milvus:v2.6.26
+    command: ["milvus", "run", "standalone"]
+    environment:
+      DEPLOY_MODE: STANDALONE
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      COMMON_STORAGETYPE: local
+    ports:
+      - "127.0.0.1:${LITE_MILVUS_PORT:-19531}:19530"
+      - "127.0.0.1:${LITE_MILVUS_HEALTH_PORT:-9092}:9091"
+    # 2.6.26 的全文倒排文件写在工作目录，重建容器时也必须保留。
+    volumes:
+      - lite-milvus-data:/var/lib/milvus
+      - lite-milvus-text:/milvus/text_log
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9091/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+  attu:
+    image: zilliz/attu:v2.6.5
+    environment:
+      MILVUS_URL: milvus:19530
+    ports: ["127.0.0.1:${LITE_ATTU_PORT:-8001}:3000"]
+    depends_on:
+      milvus: {condition: service_healthy}
+  rag-server:
+    build: {context: ./backend, dockerfile: Dockerfile.rag}
+    # 未提供模型凭证时仅开放基础体检，保留登录与 MCP 协议发现。
+    command: ["sh", "-ec", 'if [ -z "$${EMBEDDING_API_KEY:-}" ]; then export RAG_ENABLED=false; fi; exec ./rag-server']
+    env_file:
+      - path: .env.lite
+        required: false
+    environment:
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ragdeck
+      DB_USER: root
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      MILVUS_ADDRESS: milvus:19530
+      DOCUMENT_PARSER_PROVIDER: ${DOCUMENT_PARSER_PROVIDER:-local}
+      DOCUMENT_PARSER_ENDPOINT: ${DOCUMENT_PARSER_ENDPOINT:-}
+      RAG_ENABLE_HYBRID_RETRIEVAL: "true"
+      RAG_DEV_ADMIN_BYPASS_ENABLED: "false"
+      MCP_ENABLED: "true"
+    ports: ["127.0.0.1:${LITE_RAG_PORT:-8899}:8899"]
+    volumes: [lite-uploads:/app/uploads]
+    depends_on:
+      mysql: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      milvus: {condition: service_healthy}
+  rag-mcp-server:
+    build: {context: ./backend, dockerfile: Dockerfile.mcp}
+    environment:
+      MCP_TRANSPORT: http
+      MCP_ENABLED: "true"
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8898
+      MCP_ENDPOINT: /mcp
+      RAG_BASE_URL: http://rag-server:8899
+    ports: ["127.0.0.1:${LITE_MCP_PORT:-8898}:8898"]
+    depends_on:
+      rag-server: {condition: service_healthy}
+  rag-admin:
+    build:
+      context: ./admin
+      args: &admin
+        NEXT_PUBLIC_API_BASE_URL: /api
+        NEXT_PUBLIC_RAG_PUBLIC_BASE_URL: http://localhost:${LITE_RAG_PORT:-8899}
+        NEXT_PUBLIC_MCP_PUBLIC_URL: http://localhost:${LITE_MCP_PORT:-8898}/mcp
+        API_PROXY_TARGET: http://rag-server:8899
+    environment: *admin
+    ports: ["127.0.0.1:${LITE_ADMIN_PORT:-3003}:3001"]
+    depends_on:
+      rag-server: {condition: service_healthy}
+  docling-serve:
+    profiles: [parser]
+    image: ${DOCLING_SERVE_IMAGE:-quay.io/docling-project/docling-serve-cpu:latest}
+  parser-provider:
+    profiles: [parser]
+    build: {context: ./backend, dockerfile: Dockerfile.parser-provider}
+    environment:
+      PARSER_PROVIDER_HOST: 0.0.0.0
+      PARSER_PROVIDER_PORT: 9000
+      DOCLING_BASE_URL: http://docling-serve:5001
+      DOCLING_CONVERT_PATH: /v1/convert/file
+    depends_on: [docling-serve]
+volumes:
+  lite-mysql-data:
+  lite-redis-data:
+  lite-milvus-data:
+  lite-uploads:
+  lite-milvus-text:
