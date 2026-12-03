@@ -47,9 +47,9 @@ flowchart LR
 | | **S0.4** | 语义缓存止血降级与文档变更失效接入（`CACHE-01/02`） | 缓存一致性理论 + 止血设计 | 中 | `[x]` |
 | **Stage 1<br/>文档治理** | **S1.1** | 多格式文档解析与切分业务体检（MD/代码/表格/PDF/OCR） | **核心业务课** + 切分优化 | 中 | `[x]` |
 | | **S1.2** | 文档版本快照 + Chunk 内容哈希 Diff 增量更新 | 分布式队列 + 增量防脏读 | 中 | `[x]` |
-| | **S1.3** | 文档层级目录树（TOC Outline）落库 & 原文窗口扩读 API | 上下文完整性理论 + API 实现 | 中 | `[ ]` |
-| | **S1.4** | 网页 URL 安全抓取入库（防 SSRF + 正文提取） | 服务端安全攻防 + 异步入库 | 小 | `[ ]` |
-| **Stage 2<br/>MCP与评测** | **S2.1** | 贯通 `strategy_profile`（3 套 Domain Profile）& `metadata_filter` 下推 | 行业策略解耦 + Pre-Filter 原理 | 中 | `[ ]` |
+| | **S1.3** | 文档层级目录树（TOC Outline）落库 & 原文窗口扩读 API | 上下文完整性理论 + API 实现 | 中 | `[x]` |
+| | **S1.4** | 网页 URL 安全抓取入库（防 SSRF + 正文提取） | 服务端安全攻防 + 异步入库 | 小 | `[x]` |
+| **Stage 2<br/>MCP与评测** | **S2.1** | 贯通 `strategy_profile`（3 套 Domain Profile）& `metadata_filter` 下推 | 行业策略解耦 + Pre-Filter 原理 | 中 | `[x]` |
 | | **S2.2** | `rag-mcp-server` 升级为渐进式披露 5 正交工具 | MCP 协议设计 + 工具边界 | 中 | `[ ]` |
 | | **S2.3** | 对齐 2026 MCP 规范（Stateless HTTP + Resources + Async Tasks） | 前沿协议落地 + 外部客户端联调 | 中 | `[ ]` |
 | | **S2.4** | 第一轮真实分桶消融评测（150 题）+ `k6`/`pprof` 并发压测 | **面试核心背书** + 性能剖析 | 中高 | `[ ]` |
