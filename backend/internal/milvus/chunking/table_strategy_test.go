@@ -241,3 +241,67 @@ type shortChunkStrategy struct{}
 func (s *shortChunkStrategy) Split(_ context.Context, _ Request) ([]*schema.Document, error) {
 	return []*schema.Document{{Content: "delegate", MetaData: map[string]interface{}{}}}, nil
 }
+
+func TestTableContinuationsRepeatHeadersAndFillMergedCells(t *testing.T) {
+	source := "| 区域 | 类别 | 服务 |\n| --- | --- | --- |\n| 华东 | 家电 | 初检 |\n|  |  | 复核 |\n| 华南 |  | 上门 |"
+	doc, err := documentparser.NormalizeLocal(t.Context(), documentparser.LocalRequest{FileType: "md", FileName: "service.md", Content: []byte(source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Tables[0].MergedCells = true
+	doc.Tables[0].Page = 3
+	chunks, err := NewTableAwareStrategy(&shortChunkStrategy{}).Split(t.Context(), Request{Document: doc, MaxChunkRunes: 90})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contents []string
+	for _, c := range chunks {
+		if c.MetaData["chunking_unit"] != "table" {
+			continue
+		}
+		if !strings.HasPrefix(c.Content, "Table table-001") || !strings.Contains(c.Content, "| 区域 | 类别 | 服务 |\n| --- | --- | --- |\n") || c.MetaData["page_number"] != 3 || c.MetaData["content_type"] != "table" {
+			t.Fatalf("%q %+v", c.Content, c.MetaData)
+		}
+		contents = append(contents, c.Content)
+	}
+	if len(contents) < 2 {
+		t.Fatal("expected table continuations")
+	}
+	all := strings.Join(contents, "\n")
+	for _, row := range []string{"区域: 华东 | 类别: 家电 | 服务: 复核", "区域: 华南 | 类别: 家电 | 服务: 上门"} {
+		if !strings.Contains(all, row) {
+			t.Fatalf("missing %q in %q", row, all)
+		}
+	}
+}
+
+func TestWideTableCellStaysInItsColumn(t *testing.T) {
+	cell := strings.Repeat("中", 1800)
+	source := "产品 | 细则\n--- | ---\n样品 | " + cell
+	doc, err := documentparser.NormalizeLocal(t.Context(), documentparser.LocalRequest{FileName: "wide.md", FileType: "md", Content: []byte(source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, err := NewTableAwareStrategy(NewLocalMarkdownStrategy()).Split(t.Context(), Request{Document: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	for _, c := range chunks {
+		if c.MetaData["chunking_unit"] != "table" {
+			continue
+		}
+		if len(c.Content) > 4096 || utf8.RuneCountInString(c.Content) > 800 || !strings.Contains(c.Content, "| 产品 | 细则 |\n| --- | --- |") {
+			t.Fatal(c.Content)
+		}
+		lines := strings.Split(c.Content, "\n")
+		cells := documentparser.PipeCells(lines[len(lines)-1])
+		if len(cells) != 2 {
+			t.Fatalf("%+v", cells)
+		}
+		got.WriteString(cells[1])
+	}
+	if got.String() != cell {
+		t.Fatal("wide cell lost content")
+	}
+}

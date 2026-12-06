@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"fmt"
+	"interview-agents/internal/contexts/retrieval/domain"
 	"strings"
 )
 
@@ -32,15 +33,8 @@ func BuildFilterExpr(opts *RetrieveOptions) string {
 	}
 
 	baseExpr := strings.Join(conditions, " && ")
-	customExpr := strings.TrimSpace(opts.Expr)
-	switch {
-	case baseExpr == "":
-		return customExpr
-	case customExpr == "":
-		return baseExpr
-	default:
-		return fmt.Sprintf("(%s) && (%s)", baseExpr, customExpr)
-	}
+	baseExpr = domain.CombineAuthAndBusinessFilterExpr(baseExpr, opts.Expr)
+	return domain.CombineAuthAndBusinessFilterExpr(baseExpr, opts.MetadataFilterExpr)
 }
 
 func buildAllowedKBIDsExpr(ids []uint64) string {

@@ -1,53 +1,38 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import {
-  CopyOutlined,
-  PlusOutlined,
-  SaveOutlined,
-  SearchOutlined,
-  WarningOutlined,
-} from '@ant-design/icons';
+import { CopyOutlined, PlusOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
 import {
   Alert,
   Button,
   Card,
-  Collapse,
-  Empty,
   Form,
   Input,
   InputNumber,
   Modal,
   Select,
   Space,
-  Table,
   Tag,
   Typography,
   message,
 } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
 import { KB_ADMIN_API } from '@/config/api';
 import apiClient from '@/services/api/client';
+import type { StrategyProfile } from '@/types/chat';
 import type { EvalDataset, ListResponse, RetrieveItem, RetrieveResponse } from '@/types/kb';
 import { useKnowledgeBaseContext } from './knowledge-base-provider';
 import { ActionEmpty } from './ui/action-empty';
 import { PageHeader } from './ui/page-header';
 
-const { Title, Paragraph, Text } = Typography;
-
-interface ContractGapEntry {
-  field: string;
-  interface: string;
-  affectedPage: string;
-  blocksAcceptance: boolean;
-}
+const { Text } = Typography;
 
 type RetrieveFormValues = {
   kb_id: number;
   query: string;
   top_k: number;
+  strategy_profile?: StrategyProfile;
 };
 
 type SaveCaseFormValues = {
@@ -62,72 +47,6 @@ type SaveCaseFormValues = {
   collection?: string;
 };
 
-const FIELD_META: Record<string, Omit<ContractGapEntry, 'field'>> = {
-  score: {
-    interface: 'POST /admin/kb/retrieve -> items[].score',
-    affectedPage: '检索调优',
-    blocksAcceptance: true,
-  },
-  citation: {
-    interface: 'POST /admin/kb/retrieve -> items[].citation',
-    affectedPage: '检索调优',
-    blocksAcceptance: true,
-  },
-  'citation.file_name': {
-    interface: 'POST /admin/kb/retrieve -> items[].citation.file_name',
-    affectedPage: '检索调优',
-    blocksAcceptance: false,
-  },
-  'citation.chunk_index': {
-    interface: 'POST /admin/kb/retrieve -> items[].citation.chunk_index',
-    affectedPage: '检索调优',
-    blocksAcceptance: false,
-  },
-  'citation.chunk_id': {
-    interface: 'POST /admin/kb/retrieve -> items[].citation.chunk_id',
-    affectedPage: '检索调优',
-    blocksAcceptance: false,
-  },
-  source: {
-    interface: 'POST /admin/kb/retrieve -> items[].source',
-    affectedPage: '检索调优',
-    blocksAcceptance: false,
-  },
-  'source.route': {
-    interface: 'POST /admin/kb/retrieve -> items[].source.route',
-    affectedPage: '检索调优',
-    blocksAcceptance: false,
-  },
-  'source.collection': {
-    interface: 'POST /admin/kb/retrieve -> items[].source.collection',
-    affectedPage: '检索调优',
-    blocksAcceptance: false,
-  },
-  'source.retriever_version': {
-    interface: 'POST /admin/kb/retrieve -> items[].source.retriever_version',
-    affectedPage: '检索调优',
-    blocksAcceptance: false,
-  },
-};
-
-const gapColumns: ColumnsType<ContractGapEntry> = [
-  {
-    title: '缺失字段',
-    dataIndex: 'field',
-    key: 'field',
-    render: (value: string) => <Text code>{value}</Text>,
-  },
-  { title: '所属接口', dataIndex: 'interface', key: 'interface' },
-  { title: '影响页面', dataIndex: 'affectedPage', key: 'affectedPage' },
-  {
-    title: '阻塞验收',
-    dataIndex: 'blocksAcceptance',
-    key: 'blocksAcceptance',
-    render: (value: boolean) =>
-      value ? <Tag color="error">是</Tag> : <Tag color="default">否</Tag>,
-  },
-];
-
 function normalizeError(error: unknown, fallback: string): string {
   if (
     error &&
@@ -139,43 +58,6 @@ function normalizeError(error: unknown, fallback: string): string {
   }
 
   return fallback;
-}
-
-function findContractGaps(item: RetrieveItem): string[] {
-  const gaps: string[] = [];
-
-  if (item.score === undefined || item.score === null) {
-    gaps.push('score');
-  }
-  if (!item.citation) {
-    gaps.push('citation');
-  } else {
-    if (!item.citation.file_name) {
-      gaps.push('citation.file_name');
-    }
-    if (item.citation.chunk_index === undefined || item.citation.chunk_index === null) {
-      gaps.push('citation.chunk_index');
-    }
-    if (!item.citation.chunk_id) {
-      gaps.push('citation.chunk_id');
-    }
-  }
-
-  if (!item.source) {
-    gaps.push('source');
-  } else {
-    if (!item.source.route) {
-      gaps.push('source.route');
-    }
-    if (!item.source.collection) {
-      gaps.push('source.collection');
-    }
-    if (!item.source.retriever_version) {
-      gaps.push('source.retriever_version');
-    }
-  }
-
-  return gaps;
 }
 
 function parseStringList(raw?: string): string[] {
@@ -206,10 +88,17 @@ function buildRelevantIdDraft(items: RetrieveItem[]): string {
 }
 
 function buildDefaultCaseKey() {
-  const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:TZ.]/g, '')
+    .slice(0, 14);
   return `retrieval-lab-${stamp}`;
 }
 
+/**
+ * 专业控制台 · 检索实验室：
+ * 聚焦真实召回验证、策略对比、链路排障与评测样本沉淀（已移除内部验收告警表）。
+ */
 export function RetrievalLabPage() {
   const router = useRouter();
   const { selectedBase, setSelectedBaseId, bases } = useKnowledgeBaseContext();
@@ -234,30 +123,6 @@ export function RetrievalLabPage() {
       retrieveForm.setFieldsValue({ kb_id: selectedBase.id });
     }
   }, [retrieveForm, selectedBase?.id]);
-
-  const gapLog = useMemo<ContractGapEntry[]>(() => {
-    if (!result) {
-      return [];
-    }
-
-    const seen = new Set<string>();
-    const entries: ContractGapEntry[] = [];
-
-    for (const item of result.items) {
-      for (const field of findContractGaps(item)) {
-        if (seen.has(field)) {
-          continue;
-        }
-        seen.add(field);
-        const meta = FIELD_META[field];
-        if (meta) {
-          entries.push({ field, ...meta });
-        }
-      }
-    }
-
-    return entries;
-  }, [result]);
 
   const loadDatasets = useCallback(async () => {
     try {
@@ -286,7 +151,15 @@ export function RetrievalLabPage() {
       setError(null);
       setSelectedBaseId(values.kb_id);
 
-      const response = (await apiClient.post(KB_ADMIN_API.RETRIEVE, values)) as RetrieveResponse;
+      const payload = {
+        kb_id: values.kb_id,
+        query: values.query,
+        top_k: values.top_k,
+        ...(values.strategy_profile && values.strategy_profile !== 'standard'
+          ? { strategy_profile: values.strategy_profile }
+          : {}),
+      };
+      const response = (await apiClient.post(KB_ADMIN_API.RETRIEVE, payload)) as RetrieveResponse;
       setResult(response);
       setLastRetrieveValues(values);
     } catch (err) {
@@ -338,9 +211,9 @@ export function RetrievalLabPage() {
 
       setSaveOpen(false);
       saveCaseForm.resetFields();
-      messageApi.success('样本已保存，请前往评测集页面补齐标准答案并执行校验。');
-    } catch (error) {
-      messageApi.error(normalizeError(error, '保存评测样本失败'));
+      messageApi.success('样本已保存，可前往质量评测中心继续校验。');
+    } catch (submitError) {
+      messageApi.error(normalizeError(submitError, '保存评测样本失败'));
     } finally {
       setSaveSubmitting(false);
     }
@@ -351,42 +224,53 @@ export function RetrievalLabPage() {
       {contextHolder}
 
       <PageHeader
-        title="检索调优"
-        subtitle="输入问题，查看相关结果、引用来源和本次检索链路编号，并把结果沉淀为评测样本。"
+        title="检索实验室"
+        subtitle="输入真实问题对比不同策略的召回结果与相关度分数，一键下钻链路分析或沉淀为评测样本。"
       />
 
       <Card className="admin-section-card">
         <Form
           form={retrieveForm}
           layout="vertical"
-          initialValues={{ kb_id: selectedBase?.id, top_k: 5 }}
+          initialValues={{ kb_id: selectedBase?.id, top_k: 5, strategy_profile: 'standard' }}
           onFinish={(values) => void handleRetrieve(values)}
         >
+          <div className="grid grid-cols-1 gap-x-4 md:grid-cols-3">
+            <Form.Item
+              label="目标资料库"
+              name="kb_id"
+              rules={[{ required: true, message: '请选择资料库' }]}
+            >
+              <Select
+                options={bases.map((base) => ({ label: base.name, value: base.id }))}
+                placeholder="选择资料库"
+              />
+            </Form.Item>
+            <Form.Item label="召回数量（Top K）" name="top_k">
+              <Select
+                options={[
+                  { label: 'Top 3', value: 3 },
+                  { label: 'Top 5', value: 5 },
+                  { label: 'Top 10', value: 10 },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item label="检索策略档位" name="strategy_profile">
+              <Select
+                options={[
+                  { label: '标准混合', value: 'standard' },
+                  { label: '严谨条款', value: 'strict' },
+                  { label: '深度研读', value: 'deep' },
+                ]}
+              />
+            </Form.Item>
+          </div>
           <Form.Item
-            label="知识库"
-            name="kb_id"
-            rules={[{ required: true, message: '请选择知识库' }]}
-          >
-            <Select
-              options={bases.map((base) => ({ label: base.name, value: base.id }))}
-              placeholder="选择知识库"
-            />
-          </Form.Item>
-          <Form.Item
-            label="查询"
+            label="查询问题"
             name="query"
             rules={[{ required: true, message: '请输入检索查询内容' }]}
           >
-            <Input.TextArea rows={4} placeholder="输入针对当前知识库的检索问题" />
-          </Form.Item>
-          <Form.Item label="Top K" name="top_k">
-            <Select
-              options={[
-                { label: '3', value: 3 },
-                { label: '5', value: 5 },
-                { label: '10', value: 10 },
-              ]}
-            />
+            <Input.TextArea rows={3} placeholder="输入需要验证召回效果的问题" />
           </Form.Item>
           <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={loading}>
             开始检索验证
@@ -399,11 +283,15 @@ export function RetrievalLabPage() {
       {!result ? (
         <Card className="admin-section-card">
           <ActionEmpty
-            title={selectedBase ? `开始验证 ${selectedBase.name} 的检索效果` : '请选择知识库并开始检索验证'}
+            title={
+              selectedBase
+                ? `开始验证「${selectedBase.name}」的检索效果`
+                : '请选择资料库并开始检索验证'
+            }
             description={
               selectedBase
-                ? '输入一个真实问题，查看相关结果、引用来源和链路编号。'
-                : '先选择知识库，再输入问题查看检索结果。'
+                ? '输入一个真实问题，查看召回分数、来源段落和链路编号。'
+                : '先选择资料库，再输入问题查看召回结果。'
             }
           />
         </Card>
@@ -412,7 +300,7 @@ export function RetrievalLabPage() {
           <Card className="admin-section-card">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <Space direction="vertical" size={4}>
-                <Text strong>请求编号</Text>
+                <Text strong>本次请求编号</Text>
                 <Text code>{result.request_id || '暂未返回请求编号'}</Text>
               </Space>
               <Space wrap>
@@ -427,7 +315,7 @@ export function RetrievalLabPage() {
                     messageApi.success('请求编号已复制');
                   }}
                 >
-                  复制请求编号
+                  复制编号
                 </Button>
                 <Button
                   disabled={!result.request_id}
@@ -440,7 +328,7 @@ export function RetrievalLabPage() {
                     );
                   }}
                 >
-                  查看链路追踪
+                  查看链路日志
                 </Button>
                 <Button
                   disabled={!result.request_id}
@@ -453,7 +341,7 @@ export function RetrievalLabPage() {
                     );
                   }}
                 >
-                  查看链路分析
+                  深度链路分析
                 </Button>
                 <Button type="primary" icon={<SaveOutlined />} onClick={() => void openSaveModal()}>
                   保存为评测样本
@@ -465,68 +353,41 @@ export function RetrievalLabPage() {
           {result.items.length === 0 ? (
             <Card className="admin-section-card">
               <ActionEmpty
-                title="本次未返回检索结果"
-                description="可以尝试换一种问法、放宽关键词，或先检查知识库中是否已有相关内容。"
+                title="本次未命中相关内容"
+                description="可以尝试换一种问法、调大 Top K，或先确认资料库内文档已完成整理。"
               />
             </Card>
           ) : (
-            result.items.map((item, index) => {
-              const gaps = findContractGaps(item);
-
-              return (
-                <Card key={`${item.citation?.chunk_id ?? 'row'}-${index}`} className="admin-section-card">
-                  <Space direction="vertical" size={12} className="w-full">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <Tag color="blue">结果 {index + 1}</Tag>
-                      <Text>相关度：{item.score ?? '暂未返回'}</Text>
-                    </div>
-                    <Text>{item.content}</Text>
-                    <Space wrap>
-                      <Tag>引用来源：{item.citation?.file_name || '暂未返回'}</Tag>
-                      <Tag>分块序号：{item.citation?.chunk_index ?? '暂未返回'}</Tag>
-                      <Tag>分块编号：{item.citation?.chunk_id || '暂未返回'}</Tag>
-                      <Tag>召回路线：{item.source?.route || '暂未返回'}</Tag>
-                      <Tag>数据集合：{item.source?.collection || '暂未返回'}</Tag>
-                      <Tag>检索版本：{item.source?.retriever_version || '暂未返回'}</Tag>
-                    </Space>
-                    {gaps.length > 0 ? (
-                      <Alert
-                        type="warning"
-                        showIcon
-                        message="返回信息完整性检查"
-                        description={`当前结果仍缺少以下字段：${gaps.join('、')}`}
-                      />
+            result.items.map((item, index) => (
+              <Card
+                key={`${item.citation?.chunk_id ?? 'row'}-${index}`}
+                className="admin-section-card"
+              >
+                <Space direction="vertical" size={12} className="w-full">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <Tag color="blue">召回 #{index + 1}</Tag>
+                    <Text strong>
+                      相关度分数：{item.score !== undefined ? item.score.toFixed(4) : '-'}
+                    </Text>
+                  </div>
+                  <Text className="whitespace-pre-wrap leading-6">{item.content}</Text>
+                  <Space wrap>
+                    {item.citation?.file_name ? <Tag>来源：{item.citation.file_name}</Tag> : null}
+                    {item.citation?.chunk_index !== undefined ? (
+                      <Tag>段落：#{item.citation.chunk_index}</Tag>
+                    ) : null}
+                    {item.source?.route ? (
+                      <Tag color="geekblue">路线：{item.source.route}</Tag>
+                    ) : null}
+                    {item.source?.collection ? <Tag>集合：{item.source.collection}</Tag> : null}
+                    {item.source?.retriever_version ? (
+                      <Tag>版本：{item.source.retriever_version}</Tag>
                     ) : null}
                   </Space>
-                </Card>
-              );
-            })
+                </Space>
+              </Card>
+            ))
           )}
-
-          {gapLog.length > 0 ? (
-            <Collapse
-              items={[
-                {
-                  key: 'gap-log',
-                  label: (
-                    <Space>
-                      <WarningOutlined style={{ color: '#faad14' }} />
-                      <Text>返回信息完整性检查（{gapLog.length} 项）</Text>
-                    </Space>
-                  ),
-                  children: (
-                    <Table<ContractGapEntry>
-                      rowKey="field"
-                      size="small"
-                      columns={gapColumns}
-                      dataSource={gapLog}
-                      pagination={false}
-                    />
-                  ),
-                },
-              ]}
-            />
-          ) : null}
         </Space>
       )}
 
@@ -582,11 +443,11 @@ export function RetrievalLabPage() {
 
             <div className="grid gap-4 md:grid-cols-2">
               <Form.Item
-                label="Case Key"
+                label="样本编号"
                 name="case_key"
-                rules={[{ required: true, message: '请输入 case_key' }]}
+                rules={[{ required: true, message: '请输入样本编号' }]}
               >
-                <Input placeholder="例如 retrieval-lab-20260526183000" />
+                <Input placeholder="例如 retrieval-lab-20261124183000" />
               </Form.Item>
               <Form.Item
                 label="Top K"
@@ -598,31 +459,28 @@ export function RetrievalLabPage() {
             </div>
 
             <Form.Item
-              label="Query"
+              label="测试问题"
               name="query"
-              rules={[{ required: true, message: '请输入 query' }]}
+              rules={[{ required: true, message: '请输入问题' }]}
             >
               <Input.TextArea rows={3} />
             </Form.Item>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <Form.Item label="Query Type" name="query_type">
+              <Form.Item label="问题类型" name="query_type">
                 <Input placeholder="例如 factual / multi-hop" />
               </Form.Item>
-              <Form.Item label="Collection" name="collection">
+              <Form.Item label="数据集合" name="collection">
                 <Input placeholder="可选，默认取当前检索结果的 collection" />
               </Form.Item>
             </div>
 
-            <Form.Item label="Tags" name="tags_text">
+            <Form.Item label="标签" name="tags_text">
               <Input.TextArea rows={2} placeholder="逗号或换行分隔标签" />
             </Form.Item>
 
-            <Form.Item label="Relevant IDs 草稿" name="relevant_ids_text">
-              <Input.TextArea
-                rows={4}
-                placeholder="可留空。只有你确认后才应当作为 golden answer 使用。"
-              />
+            <Form.Item label="参考段落 ID（草稿）" name="relevant_ids_text">
+              <Input.TextArea rows={4} placeholder="可留空，人工确认后再作为评测标准答案使用。" />
             </Form.Item>
 
             <Button
@@ -632,17 +490,14 @@ export function RetrievalLabPage() {
                   return;
                 }
                 saveCaseForm.setFieldValue('relevant_ids_text', buildRelevantIdDraft(result.items));
-                messageApi.success('已把当前结果中的 chunk_id 复制到 relevant_ids 草稿区');
+                messageApi.success('已填入当前命中段落的 chunk_id');
               }}
             >
-              复制当前结果 chunk_id 到 relevant_ids 草稿
+              一键填入当前命中段落 ID
             </Button>
 
-            <Form.Item label="Notes" name="notes">
-              <Input.TextArea
-                rows={4}
-                placeholder="这里保存的是评测样本草稿，后续仍需补齐标准答案并执行校验。"
-              />
+            <Form.Item label="备注" name="notes">
+              <Input.TextArea rows={3} placeholder="记录排查背景或预期效果" />
             </Form.Item>
           </Form>
         </Space>

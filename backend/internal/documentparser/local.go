@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // LocalRequest 本地解析请求，记录文件名、类型、路径与原始内容。
@@ -23,7 +24,7 @@ func NormalizeLocal(ctx context.Context, req LocalRequest) (*NormalizedDocument,
 		return nil, fmt.Errorf("local normalizer does not support file type: %s", fileType)
 	}
 
-	content := strings.TrimSpace(string(req.Content))
+	content := TrimMarkdownSpace(string(req.Content))
 	if content == "" {
 		return nil, fmt.Errorf("empty text content")
 	}
@@ -62,23 +63,25 @@ func NormalizeLocal(ctx context.Context, req LocalRequest) (*NormalizedDocument,
 // NormalizeMarkdownPipeTables 规范化 Markdown 管道表格并返回规范化后的 Markdown 与表格偏移信息。
 // 该函数被本地 Markdown 摄入与解析服务输出共用，确保不同来源格式在切分前收敛为统一形态。
 func NormalizeMarkdownPipeTables(markdown string) (string, []NormalizedTable) {
-	lines := splitMarkdownLines(markdown)
+	lines := splitMarkdownLines(TrimMarkdownSpace(markdown))
 	var out strings.Builder
 	tables := make([]NormalizedTable, 0)
 
+	var fence MarkdownFence
 	for i := 0; i < len(lines); i++ {
-		if !looksLikePipeRow(lines[i].Text) {
+		if fence.Consume(lines[i].Text) || !IsPipeRow(lines[i].Text) {
 			out.WriteString(lines[i].Raw())
 			continue
 		}
-		if i+1 >= len(lines) || !looksLikeSeparatorRow(lines[i+1].Text) {
+		if i+1 >= len(lines) || !IsPipeSeparator(lines[i+1].Text) {
 			out.WriteString(lines[i].Raw())
 			continue
 		}
 
 		j := i + 2
 		for ; j < len(lines); j++ {
-			if !looksLikePipeRow(lines[j].Text) {
+			var boundary MarkdownFence
+			if boundary.Consume(lines[j].Text) || !IsPipeRow(lines[j].Text) {
 				break
 			}
 		}
@@ -109,7 +112,7 @@ func NormalizeMarkdownPipeTables(markdown string) (string, []NormalizedTable) {
 		i = j - 1
 	}
 
-	return strings.TrimSpace(out.String()), tables
+	return out.String(), tables
 }
 
 type markdownLine struct {
@@ -133,7 +136,7 @@ func splitMarkdownLines(markdown string) []markdownLine {
 		}
 		hasNewline := strings.HasSuffix(raw, "\n")
 		text := strings.TrimSuffix(raw, "\n")
-		text = strings.TrimSuffix(text, "\r")
+
 		lines = append(lines, markdownLine{Text: text, HasNewline: hasNewline})
 	}
 	if len(lines) == 0 && markdown != "" {
@@ -142,21 +145,26 @@ func splitMarkdownLines(markdown string) []markdownLine {
 	return lines
 }
 
-func looksLikePipeRow(line string) bool {
+// IsPipeRow 判断是否含 Markdown 表格列，兼容省略两侧管道符的写法。
+func IsPipeRow(line string) bool {
 	trimmed := strings.TrimSpace(line)
-	return strings.Count(trimmed, "|") >= 2 && strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|")
-}
-
-func looksLikeSeparatorRow(line string) bool {
-	if !looksLikePipeRow(line) {
+	if !strings.Contains(trimmed, "|") {
 		return false
 	}
-	cells := splitPipeCells(line)
+	return len(PipeCells(trimmed)) > 1 || (len(trimmed) >= 2 && trimmed[0] == '|' && trimmed[len(trimmed)-1] == '|')
+}
+
+// IsPipeSeparator 判断是否为 Markdown 表头分隔行。
+func IsPipeSeparator(line string) bool {
+	if !IsPipeRow(line) {
+		return false
+	}
+	cells := PipeCells(line)
 	if len(cells) == 0 {
 		return false
 	}
 	for _, cell := range cells {
-		cleaned := strings.TrimSpace(strings.ReplaceAll(cell, ":", ""))
+		cleaned := strings.TrimSuffix(strings.TrimPrefix(cell, ":"), ":")
 		if cleaned == "" || strings.Trim(cleaned, "-") != "" {
 			return false
 		}
@@ -169,12 +177,12 @@ func pipeTableRows(lines []string) []TableRow {
 		return nil
 	}
 
-	header := splitPipeCells(lines[0])
+	header := PipeCells(lines[0])
 	rows := make([]TableRow, 0, len(lines)-1)
 	rows = append(rows, TableRow{Cells: cellsFromStrings(header, true)})
 
 	for _, line := range lines[2:] {
-		cells := splitPipeCells(line)
+		cells := PipeCells(line)
 		if len(cells) == 0 {
 			continue
 		}
@@ -183,12 +191,21 @@ func pipeTableRows(lines []string) []TableRow {
 	return rows
 }
 
-func splitPipeCells(line string) []string {
-	trimmed := strings.Trim(strings.TrimSpace(line), "|")
-	parts := strings.Split(trimmed, "|")
-	cells := make([]string, 0, len(parts))
-	for _, part := range parts {
-		cells = append(cells, strings.TrimSpace(part))
+// PipeCells 提取各列文本，保留转义管道符。
+func PipeCells(line string) []string {
+	line = strings.TrimPrefix(strings.TrimSpace(line), "|")
+	var cells []string
+	start := 0
+	escaped := false
+	for i, r := range line {
+		if r == '|' && !escaped {
+			cells = append(cells, strings.TrimSpace(line[start:i]))
+			start = i + 1
+		}
+		escaped = r == '\\' && !escaped
+	}
+	if start < len(line) {
+		cells = append(cells, strings.TrimSpace(line[start:]))
 	}
 	return cells
 }
@@ -257,4 +274,88 @@ func renderMarkdownPipeTable(rows []TableRow) string {
 		writeRow(row.Cells)
 	}
 	return strings.TrimRight(builder.String(), "\n")
+}
+
+// MarkdownFence 记录当前围栏的字符与长度，空值表示处于正文。
+type MarkdownFence string
+
+// Consume 读取一行，返回该行是否属于代码块（包括开闭围栏）。
+func (f *MarkdownFence) Consume(line string) bool {
+	text := strings.TrimLeft(line, " ")
+	if len(line)-len(text) > 3 || len(text) < 3 || (text[0] != '`' && text[0] != '~') {
+		return *f != ""
+	}
+	n := 1
+	for n < len(text) && text[n] == text[0] {
+		n++
+	}
+	if n < 3 {
+		return *f != ""
+	}
+	if *f != "" {
+		if strings.HasPrefix(text[:n], string(*f)) && strings.TrimSpace(text[n:]) == "" {
+			*f = ""
+		}
+		return true
+	}
+	if text[0] == '`' && strings.IndexByte(text[n:], '`') >= 0 {
+		return false
+	}
+	*f = MarkdownFence(text[:n])
+	return true
+}
+
+// MapMarkdownProse 只转换围栏之间的正文，保留代码的字符与换行。
+func MapMarkdownProse(content string, transform func(string) string) string {
+	var out strings.Builder
+	var fence MarkdownFence
+	start := 0
+	offset := 0
+	for line := range strings.SplitAfterSeq(content, "\n") {
+		if fence.Consume(line) {
+			if offset > start {
+				out.WriteString(transform(content[start:offset]))
+			}
+			out.WriteString(line)
+			start = offset + len(line)
+		}
+		offset += len(line)
+	}
+	if start == 0 {
+		return transform(content)
+	}
+	if start < len(content) {
+		out.WriteString(transform(content[start:]))
+	}
+	return out.String()
+}
+
+// TrimMarkdownSpace 清除文档边缘的空白，保留围栏缩进和未闭合代码末尾的空白。
+func TrimMarkdownSpace(content string) string {
+	left := strings.TrimLeftFunc(content, unicode.IsSpace)
+	if left == "" {
+		return ""
+	}
+	offset := len(content) - len(left)
+	lineStart := strings.LastIndexByte(content[:offset], '\n') + 1
+	var fence MarkdownFence
+	first, _, _ := strings.Cut(content[lineStart:], "\n")
+	if fence.Consume(first) {
+		content = content[lineStart:]
+	} else {
+		content = content[offset:]
+	}
+	fence = ""
+	lastCodeEnd := 0
+	pos := 0
+	for line := range strings.SplitAfterSeq(content, "\n") {
+		pos += len(line)
+		if fence.Consume(line) {
+			lastCodeEnd = pos
+		}
+	}
+	if fence != "" {
+		return content
+	}
+	return content[:lastCodeEnd] + strings.TrimRightFunc(content[lastCodeEnd:], unicode.IsSpace)
 }

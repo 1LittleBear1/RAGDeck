@@ -3,6 +3,7 @@ package retrieval
 import (
 	"context"
 	"fmt"
+	"interview-agents/internal/milvus/native"
 
 	"github.com/cloudwego/eino-ext/components/retriever/milvus"
 	"github.com/cloudwego/eino/schema"
@@ -10,10 +11,22 @@ import (
 	"github.com/milvus-io/milvus-sdk-go/v2/entity"
 )
 
-// RetrieverService 封装 Milvus 向量检索能力，提供直接 SDK 检索和高级检索接口。
-// 内部持有 Eino Milvus Retriever 和原始 Milvus SDK Client，支持向量相似度检索、
-// 过滤表达式构建、知识库范围限定等场景。
+// DenseExecutor 使用已经编译的过滤表达式和查询向量检索。
+type DenseExecutor interface {
+	Dense(context.Context, string, []float32, string, int) ([]native.Hit, error)
+}
+
+// NewNativeRetrieverService 使用现代 SDK 执行向量检索。
+func NewNativeRetrieverService(cfg *milvus.RetrieverConfig, executor DenseExecutor) (*RetrieverService, error) {
+	if cfg == nil || cfg.Embedding == nil || executor == nil || cfg.Collection == "" {
+		return nil, fmt.Errorf("原生检索器配置不完整")
+	}
+	return &RetrieverService{config: cfg, client: cfg.Client, native: executor}, nil
+}
+
+// RetrieverService 管理检索配置、嵌入和向量查询。
 type RetrieverService struct {
+	native    DenseExecutor
 	retriever *milvus.Retriever
 	config    *milvus.RetrieverConfig
 	client    milvusClient.Client
@@ -125,7 +138,7 @@ func (s *RetrieverService) RetrieveWithOptionsAndMetrics(ctx context.Context, qu
 	}
 
 	expr := BuildFilterExpr(opts)
-	return SearchWithExprAndMetrics(ctx, s.client, s.config, query, expr, opts)
+	return searchWithExecutor(ctx, s.native, s.client, s.config, query, expr, opts)
 }
 
 // RetrieveWithDatabaseAndCollection 在指定数据库和集合上执行向量检索。
@@ -152,6 +165,7 @@ func (s *RetrieverService) RetrieveWithDatabaseAndCollection(
 		retrieveOpts.Language = opts.Language
 		retrieveOpts.Category = opts.Category
 		retrieveOpts.Expr = opts.Expr
+		retrieveOpts.MetadataFilterExpr = opts.MetadataFilterExpr
 		retrieveOpts.TenantID = opts.TenantID
 		retrieveOpts.AllowedKBIDs = append([]uint64(nil), opts.AllowedKBIDs...)
 		retrieveOpts.TopK = opts.TopK
@@ -162,7 +176,7 @@ func (s *RetrieverService) RetrieveWithDatabaseAndCollection(
 		}
 	}
 
-	result, err := SearchWithExprAndMetrics(ctx, s.client, s.config, query, BuildFilterExpr(retrieveOpts), retrieveOpts)
+	result, err := searchWithExecutor(ctx, s.native, s.client, s.config, query, BuildFilterExpr(retrieveOpts), retrieveOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -210,5 +224,5 @@ func (s *RetrieverService) RetrieveKnowledgeWithMetrics(ctx context.Context, que
 		TopK:             topK,
 		Collection:       collection,
 	}
-	return SearchWithExprAndMetrics(ctx, s.client, s.config, query, BuildFilterExpr(opts), opts)
+	return searchWithExecutor(ctx, s.native, s.client, s.config, query, BuildFilterExpr(opts), opts)
 }

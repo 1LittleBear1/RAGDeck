@@ -1,6 +1,7 @@
 package canonical_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -212,4 +213,51 @@ func hasHeadingWithAll(markdown string, terms ...string) bool {
 		}
 	}
 	return false
+}
+
+func TestNormalizePreservesFencedCodeVerbatim(t *testing.T) {
+	for _, code := range []string{
+		"  ```go\nfunc run() {\n\tprintln(\"Ａ\")  \n}\n  ```",
+		"~~~yaml\nservice:\n  # 配 置\n  ports:\n    - 80\n~~~",
+		"````python\n# 1.2 CPU\n\n# 使用 率\n\n\n\n    print('```')\n````",
+	} {
+		input := "## **示例**\n\n" + code + "\n\n  正文  "
+		got, err := canonical.Normalize(normalizedDoc("md", input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "## 示例\n\n" + code + "\n\n正文"; got.ContentMarkdown != want {
+			t.Fatalf("got %q, want %q", got.ContentMarkdown, want)
+		}
+	}
+}
+
+func TestNormalizeFeishuEscapesOutsideCode(t *testing.T) {
+	inline := "`.\\etc\\chat.yaml`、`v1\\.2\\+x`、``含 ` 与 \\- 的代码``"
+	fence := "~~~go\n// 保留 \\. \\+ \\- \\[ \\!\n~~~"
+	input := "版本\\.增量\\+回退\\- \\(参数\\) \\[选项\\]\\! " + inline + " 末尾\\!\n\n" + fence
+	want := "版本.增量+回退- (参数) [选项]! " + inline + " 末尾!\n\n" + fence
+	got, err := canonical.Normalize(normalizedDoc("md", input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ContentMarkdown != want || got.ContentMarkdownRaw != input ||
+		!slices.Contains(got.Canonicalization.AppliedRules, "markdown-escape-cleanup") {
+		t.Fatalf("正文 = %q，规则 = %v", got.ContentMarkdown, got.Canonicalization.AppliedRules)
+	}
+}
+
+func TestNormalizeHeadingKeepsInlineEscapesAcrossRuns(t *testing.T) {
+	const code = "`.\\etc\\.local\\chat.yaml`"
+	doc := normalizedDoc("md", "## 6\\.配置 "+code+"\n\n正文")
+	for i := 0; i < 2; i++ {
+		next, err := canonical.Normalize(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next.ContentMarkdown != "## 6.配置 "+code+"\n\n正文" {
+			t.Fatalf("第 %d 次规范化破坏了标题中的代码：%q", i+1, next.ContentMarkdown)
+		}
+		doc = next
+	}
 }

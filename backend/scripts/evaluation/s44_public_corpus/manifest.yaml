@@ -1,0 +1,85 @@
+{
+  "kind": "public",
+  "sources": [
+    {
+      "path": "docs/入驻与签收.md",
+      "title": "入驻与签收",
+      "category": "履约",
+      "tenant_id": 1,
+      "kb_id": 1,
+      "sha256": "f347443945d06c9f6c64e791f3ee8b1b3b2101a9b1d8e8185028472d35c928ee"
+    },
+    {
+      "path": "docs/换货复核.md",
+      "title": "换货复核",
+      "category": "履约",
+      "tenant_id": 1,
+      "kb_id": 1,
+      "sha256": "09e4542034ddba803e29e555514099f79f02724dbf6a5f5ed526fea192cb5228"
+    },
+    {
+      "path": "docs/影像设备保价.md",
+      "title": "影像设备保价",
+      "category": "售后",
+      "tenant_id": 2,
+      "kb_id": 2,
+      "sha256": "aaf7c4edd06f6de857c2011110793f46614c9933d90f71572780c98c89f33df2"
+    },
+    {
+      "path": "docs/活动退款.md",
+      "title": "活动退款",
+      "category": "售后",
+      "tenant_id": 2,
+      "kb_id": 2,
+      "sha256": "ab7400b3029a2335aba22f8c603ec77defafae65071c21f615e04d488d4cc26e"
+    },
+    {
+      "path": "docs/订单回调接入.md",
+      "title": "订单回调接入",
+      "category": "接入",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "e88efb6624dd01e7932784043c3eb0de3e7ee1fc8846a98fb02b324475bc67aa"
+    },
+    {
+      "path": "docs/缓存回执.md",
+      "title": "缓存回执",
+      "category": "接入",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "2fbba2ffe7d352920a9cd2b877460ee5f03e1166cbe28adc7b553c16857f3a20"
+    },
+    {
+      "path": "docs/请求取消排障.md",
+      "title": "请求取消排障",
+      "category": "运维",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "c48a50917c2c17d49974b123589439d6de9c9255b27669031a782205e9601c9b"
+    },
+    {
+      "path": "docs/MCP 连接诊断.md",
+      "title": "MCP 连接诊断",
+      "category": "运维",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "4c4ed3e3f1e65bb711741ffe89db7945bed0904cb548d7acb7d405617495a422"
+    },
+    {
+      "path": "docs/混合检索索引.md",
+      "title": "混合检索索引",
+      "category": "检索",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "5c624c212612051f5e585be6b033d8f1f6a6ea1e6283e23fec1269dfbab5cad0"
+    },
+    {
+      "path": "docs/重排验收.md",
+      "title": "重排验收",
+      "category": "检索",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "a83811dd3e7992cff83bbba6507d2f4a09c64b67e8dc5fe14dbeab7dc030fd3b"
+    }
+  ]
+}

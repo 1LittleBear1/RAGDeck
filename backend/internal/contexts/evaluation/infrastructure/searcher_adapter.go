@@ -3,14 +3,18 @@ package infrastructure
 import (
 	"context"
 	"fmt"
+	app "interview-agents/internal/contexts/retrieval/application"
+	"interview-agents/internal/contexts/retrieval/infrastructure/pageindex"
 	"strconv"
 	"strings"
 	"time"
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/evaluation/domain"
+	policy "interview-agents/internal/contexts/retrieval/domain"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/retrieval"
+	"interview-agents/internal/repository"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -33,19 +37,28 @@ func (e *DefaultEvalRunExecutor) Execute(ctx context.Context, spec domain.RunExe
 	cfg := &config.Global
 	runner := &domain.Runner{
 		Factory: func(profile domain.StrategyProfile) (domain.Searcher, error) {
-			return newRetrievalSearcher(cfg, manager, profile, cfg.Milvus.CollectionName, spec.RunID)
+			return newRetrievalSearcher(cfg, manager, profile, cfg.Milvus.CollectionName, spec.RunID, false)
 		},
+	}
+	if NeedsSnapshot(dataset) {
+		snapshot, err := LoadActiveSnapshot(ctx, repository.GetDB(), dataset)
+		if err != nil {
+			return nil, err
+		}
+		runner.Snapshot = snapshot
 	}
 	return runner.Run(ctx, dataset, spec.Profiles, spec.GateThresholds, spec.BaselineProfile, spec.CandidateProfile)
 }
 
 type retrievalSearcher struct {
-	profile    domain.StrategyProfile
-	runID      string
-	retriever  *retrieval.RetrieverService
-	hybrid     *retrieval.HybridRetriever
-	collection string
-	timeout    time.Duration
+	requireNative bool
+	cfg           *config.Config
+	profile       domain.StrategyProfile
+	runID         string
+	retriever     *retrieval.RetrieverService
+	hybrid        *retrieval.HybridRetriever
+	collection    string
+	timeout       time.Duration
 }
 
 type resolvedProfileConfig struct {
@@ -60,10 +73,15 @@ type resolvedProfileConfig struct {
 
 // NewRetrievalSearcher 根据评测 Profile 创建统一的检索执行器，供管理台与 CLI 共同使用。
 func NewRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string) (domain.Searcher, error) {
-	return newRetrievalSearcher(cfg, manager, profile, collection, "")
+	return newRetrievalSearcher(cfg, manager, profile, collection, "", false)
 }
 
-func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string, runID string) (domain.Searcher, error) {
+// NewPublicRetrievalSearcher 为公开基准启用原生 BM25，并拒绝将降级结果计为原生实验。
+func NewPublicRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string) (domain.Searcher, error) {
+	return newRetrievalSearcher(cfg, manager, profile, collection, "", true)
+}
+
+func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, profile domain.StrategyProfile, collection string, runID string, public bool) (domain.Searcher, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("evaluation config is nil")
 	}
@@ -75,7 +93,7 @@ func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, pro
 		return nil, err
 	}
 
-	searcher := &retrievalSearcher{
+	searcher := &retrievalSearcher{cfg: cfg, requireNative: public && resolved.mode == domain.ProfileModeHybrid,
 		profile:    profile,
 		runID:      runID,
 		retriever:  manager.GetRetrieverService(),
@@ -88,6 +106,11 @@ func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, pro
 
 	if resolved.mode == domain.ProfileModeHybrid {
 		hybridConfig := resolved.hybrid
+		if public {
+			if err := configurePublicSparse(hybridConfig.SparseConfig, manager, cfg.Milvus.BM25); err != nil {
+				return nil, err
+			}
+		}
 		fallbackReranker := retrieval.NewJaccardReranker(&retrieval.JaccardRerankerConfig{
 			TopK:      resolved.candidateTopK,
 			ModelName: retrieval.DefaultRerankModelJaccardV1,
@@ -107,12 +130,14 @@ func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, pro
 			} else {
 				hybridConfig.RerankerImpl = primary
 			}
-		} else {
+		} else if !profile.SkipRerank {
 			hybridConfig.RerankerImpl = fallbackReranker
 		}
 		if resolved.rewrite != nil {
 			hybridConfig.QueryRewriter = retrieval.NewControlledQueryRewriter(resolved.rewrite)
 		}
+		hybridConfig.PageIndex = cfg.RAG.PageIndex
+		hybridConfig.TreeNavigator = pageindex.New(cfg)
 		hybridRetriever, err := retrieval.NewHybridRetriever(manager.GetRetrieverService(), &hybridConfig)
 		if err != nil {
 			return nil, err
@@ -120,6 +145,16 @@ func newRetrievalSearcher(cfg *config.Config, manager *milvus.MilvusManager, pro
 		searcher.hybrid = hybridRetriever
 	}
 	return searcher, nil
+}
+
+func configurePublicSparse(sparse *retrieval.SparseRetrieverConfig, manager *milvus.MilvusManager, bm25 config.BM25Config) error {
+	if sparse == nil || manager == nil || manager.Native == nil || !bm25.Enabled {
+		return fmt.Errorf("公开混合评测需要原生 BM25")
+	}
+	sparse.Native = manager.Native
+	bm25.FallbackToLegacyLike = false
+	sparse.BM25 = bm25
+	return nil
 }
 
 func resolveProfileConfig(cfg *config.Config, profile domain.StrategyProfile) (resolvedProfileConfig, error) {
@@ -131,6 +166,11 @@ func resolveProfileConfig(cfg *config.Config, profile domain.StrategyProfile) (r
 		return resolved, err
 	}
 
+	if profile.DomainProfile != "" {
+		if _, err := policy.ResolveStrategyProfile(profile.DomainProfile); err != nil {
+			return resolved, err
+		}
+	}
 	resolved.mode = strings.ToLower(strings.TrimSpace(profile.Mode))
 	resolved.candidateTopK = fallbackInt(profile.CandidateTopK, cfg.RAG.Phase2.CandidateTopK)
 	if resolved.candidateTopK <= 0 {
@@ -160,6 +200,7 @@ func resolveProfileConfig(cfg *config.Config, profile domain.StrategyProfile) (r
 	denseWeight := fallbackFloat(profile.DenseWeight, cfg.RAG.Phase2.HybridDenseWeight)
 	sparseWeight := fallbackFloat(profile.SparseWeight, cfg.RAG.Phase2.HybridSparseWeight)
 	resolved.hybrid = retrieval.HybridRetrieverConfig{
+		SkipRerank:      profile.SkipRerank,
 		CandidateTopK:   resolved.candidateTopK,
 		FusionStrategy:  fusionStrategy,
 		RRFK:            fallbackInt(profile.RRFK, cfg.RAG.Phase2.RRFK),
@@ -218,8 +259,9 @@ func resolveProfileConfig(cfg *config.Config, profile domain.StrategyProfile) (r
 }
 
 func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase) (domain.SearchOutcome, error) {
-	queryCtx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return domain.SearchOutcome{}, err
+	}
 
 	topK := item.TopK
 	if topK <= 0 {
@@ -240,16 +282,78 @@ func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase)
 		RequestID:        domain.BuildEvalRequestID(s.runID, s.profile.Name, item.ID),
 	}
 
-	var (
-		result *retrieval.SearchResult
-		docs   []*schema.Document
-	)
-	var err error
-	if s.hybrid != nil {
-		result, err = s.hybrid.SearchWithMetrics(queryCtx, item.Query, opts)
-	} else {
-		result, err = s.retriever.RetrieveWithOptionsAndMetrics(queryCtx, item.Query, opts)
+	opts.EnableTreeNavigation = s.profile.EnableTreeNavigation
+	if item.EnableTreeNavigation != nil {
+		opts.EnableTreeNavigation = item.EnableTreeNavigation
 	}
+	filter, err := policy.CompileMetadataFilter(item.MetadataFilter)
+	if err != nil {
+		return domain.SearchOutcome{}, err
+	}
+	opts.TreeFilter = filter
+	opts.MetadataFilterExpr, opts.MetadataFilterDigest, opts.MetadataFilterFields = filter.Expr, filter.Digest, filter.FieldNames
+	if item.TenantID > 0 {
+		if len(item.KBIDs) == 0 {
+			return domain.SearchOutcome{}, fmt.Errorf("租户题目缺少 kb_ids")
+		}
+		opts.KBScope = ""
+		opts.ActiveGlobalKBID = 0
+		opts.Expr = ""
+		opts.TenantID = item.TenantID
+		opts.AllowedKBIDs = item.KBIDs
+	}
+	spec, err := policy.ResolveStrategyProfile(s.profile.DomainProfile)
+	if err != nil {
+		return domain.SearchOutcome{}, err
+	}
+	if s.profile.DomainProfile != "" {
+		opts.StrategyProfile = spec.Name
+		opts.StrategyProfileSource = "request"
+		opts.TopK = policy.ResolveEffectiveTopK(spec, topK)
+		opts.CandidateTopK = spec.CandidateTopK
+		opts.DenseWeightOverride = spec.DenseWeight
+		opts.SparseWeightOverride = spec.SparseWeight
+		opts.EvidenceGateOverride = &retrieval.EvidenceGateConfig{Enabled: spec.EvidenceGateEnabled, MinRerankScore: spec.EvidenceMinRerankScore, MinEvidenceDensity: spec.EvidenceMinDensity, MinCitationCoverage: spec.EvidenceMinCitationCoverage}
+		opts.DynamicTopKOverride = &retrieval.DynamicTopKConfig{Enabled: true, MinTopK: spec.MinTopK, MaxTopK: spec.MaxTopK, TokenBudget: spec.TokenBudget}
+	}
+	requested := firstNonEmpty(item.RetrievalMode, s.profile.RetrievalMode)
+	mode, _, err := policy.ResolveRetrievalMode(spec, requested)
+	if err != nil {
+		return domain.SearchOutcome{}, err
+	}
+	queryCtx := ctx
+	if !s.cfg.RAG.Agentic.Enabled || mode == policy.RetrievalModeFast {
+		var cancel context.CancelFunc
+		queryCtx, cancel = context.WithTimeout(ctx, s.timeout)
+		defer cancel()
+	}
+	p := app.ExecuteSearchParams{Query: item.Query, RetrievalMode: requested, Profile: spec, MetadataFilter: filter, TenantID: item.TenantID, Targets: []app.RetrieveTargetSpec{{Collection: collection, KBIDs: item.KBIDs}}, TopK: opts.TopK, UseHybrid: s.hybrid != nil, Collection: collection, EnableTreeNavigation: opts.EnableTreeNavigation}
+	var docs []*schema.Document
+	result, err := app.ExecuteSearchRounds(queryCtx, s.cfg, p, s.hybrid, func(ctx context.Context, q string, o app.RoundExecOptions) (*app.SearchResult, error) {
+		local := *opts
+		local.OriginalQuery = q
+		if o.SkipTree {
+			off := false
+			local.EnableTreeNavigation = &off
+		}
+		if o.TopK > 0 {
+			local.TopK = min(local.TopK, o.TopK)
+		}
+		var raw *retrieval.SearchResult
+		var err error
+		if s.hybrid != nil {
+			raw, err = s.hybrid.SearchWithMetrics(ctx, q, &local)
+		} else {
+			raw, err = s.retriever.RetrieveWithOptionsAndMetrics(ctx, q, &local)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if s.requireNative && (raw == nil || !raw.Metrics.SparseNativeBM25Used) {
+			return nil, fmt.Errorf("用例 %s 未取得原生 BM25 执行回执；请检查集合 Schema、超时和服务健康", item.ID)
+		}
+		return app.SearchResultToApp(raw), nil
+	})
 	if err != nil {
 		return domain.SearchOutcome{}, err
 	}
@@ -265,6 +369,9 @@ func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase)
 		metadata := doc.MetaData
 		route := readString(metadata, "route")
 		rawFields := cloneMap(metadata)
+		if rawFields == nil {
+			rawFields = map[string]any{}
+		}
 		rawFields["content"] = doc.Content
 		results = append(results, domain.RetrievedItem{
 			ResultID: normalizeResultID(doc),
@@ -287,6 +394,8 @@ func (s *retrievalSearcher) Search(ctx context.Context, item domain.DatasetCase)
 		outcome.ParentFillCount = result.Metrics.ParentFillCount
 		outcome.RewriteApplied = result.Metrics.RewriteApplied
 		outcome.ModelRewriteApplied = result.Metrics.ModelRewriteApplied
+		outcome.AgenticMetrics = result.Metrics.AgenticMetrics
+		outcome.TreeNavMetrics = result.Metrics.TreeNavMetrics
 		outcome.DenseHits = result.Metrics.DenseHits
 		outcome.SparseHits = result.Metrics.SparseHits
 		outcome.DenseParticipation = result.Metrics.DenseParticipation

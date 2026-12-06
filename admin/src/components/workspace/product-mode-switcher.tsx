@@ -12,8 +12,8 @@ export type ProductModeSwitcherProps = {
 };
 
 const MODE_OPTIONS: Array<{ label: string; value: ProductMode }> = [
-  { label: '知识空间', value: 'workspace' },
-  { label: '高级控制台', value: 'advanced' },
+  { label: '日常使用', value: 'workspace' },
+  { label: '专业控制台', value: 'advanced' },
 ];
 
 export function ProductModeSwitcher({

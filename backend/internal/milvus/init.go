@@ -3,6 +3,7 @@ package milvus
 import (
 	"context"
 	"fmt"
+	"interview-agents/internal/contexts/retrieval/infrastructure/pageindex"
 	"log"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"interview-agents/internal/config"
 	"interview-agents/internal/milvus/chunking"
+	"interview-agents/internal/milvus/native"
 	"interview-agents/internal/milvus/retrieval"
 	"interview-agents/internal/milvus/splitter"
 	"interview-agents/internal/milvus/storage"
@@ -22,8 +24,10 @@ import (
 
 // MilvusManager Milvus服务管理器，负责初始化和管理所有Milvus相关服务
 type MilvusManager struct {
+	gateway retrieval.GatewayReranker
 	// Milvus客户端
 	Client client.Client
+	Native *native.Client
 
 	// 各个服务实例
 	EmbeddingService *storage.EmbeddingService
@@ -103,13 +107,19 @@ func reconfigureGlobalManagerCore(ctx context.Context, cfg *config.Config, facto
 
 // InitMilvusManager 初始化Milvus管理器（从配置文件）
 func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager, error) {
+	return InitMilvusManagerWithGateway(ctx, cfg, nil)
+}
+func InitMilvusManagerWithGateway(ctx context.Context, cfg *config.Config, gateway retrieval.GatewayReranker) (*MilvusManager, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("config is nil")
+	}
+	if err := cfg.ValidateDiagnostics(); err != nil {
+		return nil, err
 	}
 	// 展开环境变量
 	cfg.ExpandEnv()
 	log.Println("Initializing Milvus Manager...")
-	manager := &MilvusManager{
+	manager := &MilvusManager{gateway: gateway,
 		Config: cfg,
 	}
 	// 1. 初始化 Milvus 客户端
@@ -128,6 +138,18 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 		return nil, fmt.Errorf("failed to connect to Milvus: %w", err)
 	}
 	manager.Client = milvusClient
+	initialized := false
+	defer func() {
+		if !initialized {
+			if err := manager.Close(); err != nil {
+				log.Printf("初始化失败后释放资源: %v", err)
+			}
+		}
+	}()
+	manager.Native, err = native.Connect(connectCtx, cfg.Milvus)
+	if err != nil {
+		return nil, fmt.Errorf("连接原生 Milvus 客户端: %w", err)
+	}
 	log.Printf("Milvus connected successfully: %s", cfg.Milvus.Address)
 
 	// 2. 初始化 Embedding 服务
@@ -135,6 +157,9 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 	embeddingService, err := storage.NewEmbeddingService(ctx, &cfg.Embedding)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize embedding service: %w", err)
+	}
+	if cfg.Benchmark.StubMode {
+		embeddingService.UseBenchmarkQueryEmbedder(cfg.Embedding.Dimensions, time.Duration(cfg.Benchmark.EmbedMS)*time.Millisecond)
 	}
 	manager.EmbeddingService = embeddingService
 	log.Printf("Embedding Service initialized: Model=%s", cfg.Embedding.Model)
@@ -184,7 +209,7 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 		Collection: knowledgeCollection,
 		Embedding:  embeddingService.GetEmbedder(),
 	}
-	indexerService, err := storage.NewIndexerServiceWithDimension(ctx, indexerConfig, resolvedDim, &cfg.DocumentSplitter)
+	indexerService, err := storage.NewNativeIndexerService(ctx, manager.Native, indexerConfig, resolvedDim, &cfg.DocumentSplitter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize indexer service: %w", err)
 	}
@@ -203,7 +228,7 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 		TopK:         cfg.Milvus.TopK,
 		Embedding:    embeddingService.GetQueryEmbedder(),
 	}
-	retrieverService, err := retrieval.NewRetrieverService(ctx, retrieverConfig)
+	retrieverService, err := retrieval.NewNativeRetrieverService(retrieverConfig, manager.Native)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize retriever service: %w", err)
 	}
@@ -219,8 +244,13 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 	if cfg.RAG.Phase2.CandidateTopK > 0 {
 		candidateTopK = cfg.RAG.Phase2.CandidateTopK
 	}
+	sparseTimeout := cfg.Milvus.SearchTimeout
+	if sparseTimeout <= 0 {
+		sparseTimeout = 30 * time.Second
+	}
 	hybridConfig := &retrieval.HybridRetrieverConfig{
 		CandidateTopK:   candidateTopK,
+		SparseTimeoutMS: int(sparseTimeout.Milliseconds()),
 		FusionStrategy:  cfg.RAG.Phase2.FusionStrategy,
 		RRFK:            cfg.RAG.Phase2.RRFK,
 		RRFDenseWeight:  cfg.RAG.Phase2.RRFDenseWeight,
@@ -229,6 +259,7 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 		SparseWeight:    cfg.RAG.Phase2.HybridSparseWeight,
 		SparseConfig: &retrieval.SparseRetrieverConfig{
 			DefaultTopK: candidateTopK,
+			Native:      manager.Native, BM25: cfg.Milvus.BM25,
 		},
 		DynamicTopK: retrieval.DynamicTopKConfig{
 			Enabled:              cfg.RAG.FeatureFlags.EnableDynamicTopK,
@@ -264,7 +295,11 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 		ModelName: retrieval.DefaultRerankModelJaccardV1,
 		Version:   retrieval.DefaultRerankVersion,
 	})
-	if cfg.RAG.FeatureFlags.EnableAdvancedRerank {
+	if cfg.Benchmark.StubMode {
+		hybridConfig.RerankerImpl = retrieval.BenchmarkReranker(time.Duration(cfg.Benchmark.RerankMS) * time.Millisecond)
+	} else if cfg.RAG.FeatureFlags.EnableAdvancedRerank && gateway != nil {
+		hybridConfig.RerankerImpl = retrieval.NewGatewayReranker(gateway, candidateTopK)
+	} else if cfg.RAG.FeatureFlags.EnableAdvancedRerank {
 		timeout := time.Duration(cfg.RAG.Phase2.RerankTimeoutMS) * time.Millisecond
 		primary, err := retrieval.NewOnlineReranker(
 			cfg.RAG.Phase2.RerankAPIURL,
@@ -293,6 +328,8 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 			ModelRewriteShadowRatio:    cfg.RAG.Phase3.ModelRewriteShadowRatio,
 		})
 	}
+	hybridConfig.PageIndex = cfg.RAG.PageIndex
+	hybridConfig.TreeNavigator = pageindex.New(cfg)
 	hybridRetriever, err := retrieval.NewHybridRetriever(retrieverService, hybridConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize hybrid retriever: %w", err)
@@ -304,6 +341,7 @@ func InitMilvusManager(ctx context.Context, cfg *config.Config) (*MilvusManager,
 	globalManager = manager
 
 	log.Println("Milvus Manager initialized successfully!")
+	initialized = true
 	return manager, nil
 }
 
@@ -331,7 +369,7 @@ func ReconfigureGlobalManager(ctx context.Context, cfg *config.Config) error {
 		return nil
 	}
 	previous := globalManager
-	manager, err := InitMilvusManager(ctx, cfg)
+	manager, err := InitMilvusManagerWithGateway(ctx, cfg, previous.gateway)
 	if err != nil {
 		// InitMilvusManager 失败时 globalManager 未被修改，显式恢复以防万一
 		globalManager = previous
@@ -352,6 +390,11 @@ func (m *MilvusManager) Close() error {
 	if m.EmbeddingService != nil {
 		if err := m.EmbeddingService.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("failed to close embedding service: %w", err))
+		}
+	}
+	if m.Native != nil {
+		if err := m.Native.Close(context.Background()); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	// 关闭 Milvus 客户端

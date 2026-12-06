@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"interview-agents/internal/contexts/document/domain"
@@ -317,4 +318,112 @@ func TestIngestError_Error(t *testing.T) {
 	if !errors.Is(err, cause) {
 		t.Error("errors.Is should find the cause")
 	}
+}
+
+func (m *mockIndexer) DeleteByIDs(context.Context, string, []string) error { return nil }
+
+type snapshotStub struct {
+	version         uint32
+	refs            []domain.ChunkSnapshotRef
+	fail, supersede bool
+	plan            domain.ChunkDiffPlan
+	outline         []domain.OutlineNode
+}
+
+func (s *snapshotStub) WithVersion(ctx context.Context, cmd domain.IngestCommand, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+func (s *snapshotStub) LoadActive(context.Context, uint64) (uint32, []domain.ChunkSnapshotRef, error) {
+	return s.version, s.refs, nil
+}
+func (s *snapshotStub) MarkSuperseded(context.Context, domain.IngestCommand) error { return nil }
+func (s *snapshotStub) Commit(ctx context.Context, cmd domain.IngestCommand, base uint32, p domain.ChunkDiffPlan, outline []domain.OutlineNode) (bool, error) {
+	s.plan = p
+	s.outline = outline
+	if s.fail {
+		return false, errors.New("事务回滚")
+	}
+	if s.supersede {
+		s.version = 3
+		return false, nil
+	}
+	s.version = cmd.SnapshotVersion
+	return true, nil
+}
+
+type recordingIndexer struct {
+	mockIndexer
+	calls   int
+	written []domain.DocumentChunk
+	deleted []string
+}
+
+func (m *recordingIndexer) Store(context.Context, []domain.DocumentChunk) (int, error) {
+	panic("版本化写入必须携带集合")
+}
+func (m *recordingIndexer) StoreForCollection(ctx context.Context, collection string, c []domain.DocumentChunk) (int, error) {
+	m.calls++
+	m.written = append(m.written, c...)
+	return len(c), m.err
+}
+func (m *recordingIndexer) DeleteByIDs(ctx context.Context, collection string, ids []string) error {
+	m.deleted = append(m.deleted, ids...)
+	return nil
+}
+func TestVersionedIngest(t *testing.T) {
+	for _, name := range []string{"全部复用", "局部修改", "写入失败", "提交失败", "乱序完成"} {
+		t.Run(name, func(t *testing.T) {
+			idx := &recordingIndexer{}
+			ss := &snapshotStub{version: 1, refs: []domain.ChunkSnapshotRef{{EmbeddingHash: domain.ComputeEmbeddingHash("甲"), MilvusID: "旧甲"}, {EmbeddingHash: domain.ComputeEmbeddingHash("乙"), MilvusID: "旧乙"}}}
+			second := "丙"
+			if name == "全部复用" {
+				second = "乙"
+			}
+			if name == "写入失败" {
+				idx.err = errors.New("部分写入")
+			}
+			ss.fail = name == "提交失败"
+			ss.supersede = name == "乱序完成"
+			svc := NewIngestDocumentService(&mockNormalizer{}, &mockChunker{chunks: []domain.DocumentChunk{{Content: "甲"}, {Content: second}}}, idx, &mockCollectionResolver{collection: "kb"}, &mockDocRepo{}, &mockKBRepo{}, domain.ContextOptions{}, ss)
+			result, err := svc.Ingest(context.Background(), domain.IngestCommand{KBID: 1, DocumentID: 2, SnapshotVersion: 2})
+			if (err != nil) != (ss.fail || idx.err != nil) {
+				t.Fatal(err)
+			}
+			if name == "全部复用" {
+				if idx.calls != 0 || len(idx.deleted) != 0 || result.ReusedChunks != 2 || ss.version != 2 {
+					t.Fatal(result, idx)
+				}
+				if len(ss.outline) != 1 || ss.outline[0].ChunkCount != 2 {
+					t.Fatalf("目录须覆盖全部复用切片：%+v", ss.outline)
+				}
+				return
+			}
+			if idx.calls != 1 || len(idx.written) != 1 || idx.written[0].Content != "丙" {
+				t.Fatal(idx)
+			}
+			m := idx.written[0].Metadata
+			if m[domain.KeySnapshotVersion] != uint32(2) || m[domain.KeyContentHash] != domain.ComputeContentHash("丙") || m[domain.KeyEmbeddingHash] != domain.ComputeEmbeddingHash("丙") {
+				t.Fatal(m)
+			}
+			if name == "局部修改" {
+				if result.AddedChunks != 1 || result.ReusedChunks != 1 || result.DeletedChunks != 1 || ss.plan.Ordered[0].ID != "旧甲" || !reflect.DeepEqual(idx.deleted, []string{"旧乙"}) {
+					t.Fatal(result, idx.deleted)
+				}
+			} else {
+				want := uint32(1)
+				if ss.supersede {
+					want = 3
+				}
+				if ss.version != want || !reflect.DeepEqual(idx.deleted, []string{idx.written[0].ID}) {
+					t.Fatal(ss.version, idx.deleted)
+				}
+			}
+		})
+	}
+}
+
+func (s *snapshotStub) MarkFailed(context.Context, domain.IngestCommand, string) error { return nil }
+
+func (s *snapshotStub) WriteLegacy(ctx context.Context, cmd domain.IngestCommand, count int, write func(context.Context) error) error {
+	return write(ctx)
 }

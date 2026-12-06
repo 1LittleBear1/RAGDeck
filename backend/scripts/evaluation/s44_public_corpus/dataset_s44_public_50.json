@@ -1,0 +1,945 @@
+{
+  "dataset_version": "s44-public-v1",
+  "cases": [
+    {
+      "id": "s44-exact_term-1",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "exact_term",
+      "query": "RC-17 从哪天起算，保存多久？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "入驻与签收.md",
+          "quote": "签收凭单 RC-17 须从交付次日起留存九十天。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-1",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "有取货短信却没看到签字，该找哪份材料？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "入驻与签收.md",
+          "quote": "买家只拿到提货短信时，客服先调取门店交接联。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-1",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "cross_section_exception",
+      "query": "入驻材料通常要几人签字，灾后赶不上第二签怎么办？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "入驻与签收.md",
+          "quote": "普通入驻申请由店主在工作日提交双人签字清单。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "入驻与签收.md",
+          "quote": "灾后补录可由值班主管先签，五个工作日内补齐第二签。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-1",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "签收凭单和换货凭单的保存期限及起算点各是什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "入驻与签收.md",
+          "quote": "签收凭单 RC-17 须从交付次日起留存九十天。"
+        },
+        {
+          "file_name": "换货复核.md",
+          "quote": "换货凭单 EX-24 从仓库复核日算起保留六十天。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-1",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "平台允许使用哪家银行的离岸保函？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-2",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "exact_term",
+      "query": "EX-24 的留存期限从何时起算？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "换货复核.md",
+          "quote": "换货凭单 EX-24 从仓库复核日算起保留六十天。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-2",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "买错颜色但没拆封，要先查什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "换货复核.md",
+          "quote": "颜色选错且封条完整时，客服先核对目标款库存。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-2",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "cross_section_exception",
+      "query": "普通换货与备用机协议各在什么时候能拿到设备？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "换货复核.md",
+          "quote": "标准换货要等原件验收通过再寄出替换件。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "换货复核.md",
+          "quote": "备用机协议客户可先领取周转机，原件仍须回仓验收。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-2",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "门店代签与备用机先领分别适用于哪种例外？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "入驻与签收.md",
+          "quote": "灾后补录可由值班主管先签，五个工作日内补齐第二签。"
+        },
+        {
+          "file_name": "换货复核.md",
+          "quote": "备用机协议客户可先领取周转机，原件仍须回仓验收。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-2",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "备用机丢失的日租金按多少计收？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-3",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "exact_term",
+      "query": "M7-Pro 用什么参照价核对差额？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "影像设备保价.md",
+          "quote": "镜桥 M7-Pro 的价差以同容量裸机成交价为准。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-3",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "相机加电池一起买，比较价格前怎么处理配件？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "影像设备保价.md",
+          "quote": "套装拆卖申请先扣除收据上单列的配件金额。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-3",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "cross_section_exception",
+      "query": "签收第六天的展会样机能否按一般保价窗口申请？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "影像设备保价.md",
+          "quote": "签收后七日内可申请一次同店价差复核。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "影像设备保价.md",
+          "quote": "附录规定展会样机只受理质量维修，不受理价差申请。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-3",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "镜桥裸机保价和夏季活动核价分别取什么金额？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "影像设备保价.md",
+          "quote": "镜桥 M7-Pro 的价差以同容量裸机成交价为准。"
+        },
+        {
+          "file_name": "活动退款.md",
+          "quote": "夏季档 PR-08 以活动页的实付商品小计为核价基准。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-3",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "M7-Pro 用的图像传感器是什么尺寸？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-4",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "exact_term",
+      "query": "PR-08 核价取哪个金额？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "活动退款.md",
+          "quote": "夏季档 PR-08 以活动页的实付商品小计为核价基准。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-4",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "整笔单子撤了，如何避免给用户退两次？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "活动退款.md",
+          "quote": "整单取消后应先查支付流水是否已经冲正。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-4",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "cross_section_exception",
+      "query": "分期免息订单能否在审核通过时直接按常规时效退款？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "活动退款.md",
+          "quote": "常规活动退款在审核结束后两个工作日内发起。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "活动退款.md",
+          "quote": "分期免息订单须先撤销分期计划，再进入常规退款队列。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-4",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "展会样机的保价申请和免息分期退款各有什么限制？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "影像设备保价.md",
+          "quote": "附录规定展会样机只受理质量维修，不受理价差申请。"
+        },
+        {
+          "file_name": "活动退款.md",
+          "quote": "分期免息订单须先撤销分期计划，再进入常规退款队列。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-4",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "PR-08 的跨境消费税率是多少？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-5",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "WH-409 为什么出现？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "订单回调接入.md",
+          "quote": "订单事件 WH-409 表示同一幂等键关联了不同订单摘要。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-5",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "一条发货通知推来两次，要先查什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "订单回调接入.md",
+          "quote": "收到重复投递时读取既有处理回执，再决定是否确认。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-5",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_exception",
+      "query": "普通订单通知和沙箱心跳的确认前置条件有何区别？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "订单回调接入.md",
+          "quote": "接收端仅在业务记录与回执一同提交后确认投递。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "订单回调接入.md",
+          "quote": "沙箱心跳不写业务记录，可直接返回空确认。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-5",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "订单重复投递和过期缓存回执应该分别从哪里核验？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "订单回调接入.md",
+          "quote": "收到重复投递时读取既有处理回执，再决定是否确认。"
+        },
+        {
+          "file_name": "缓存回执.md",
+          "quote": "发现缓存中的回执比订单旧时，从主库重读再回填。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-5",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "订单回调在南美机房的固定出口地址是什么？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-6",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "RX-12 用哪三个字段组成键？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "缓存回执.md",
+          "quote": "回执缓存 RX-12 的键含租户号、事件号和版本。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-6",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "页面还是上次处理结果，但订单已经变了，从哪恢复？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "缓存回执.md",
+          "quote": "发现缓存中的回执比订单旧时，从主库重读再回填。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-6",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_exception",
+      "query": "成功回执和撤单回执各保留多久？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "缓存回执.md",
+          "quote": "回执默认在成功提交后缓存十五分钟。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "缓存回执.md",
+          "quote": "撤单回执只缓存两分钟，过期后须再次读取订单终态。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-6",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "沙箱心跳与撤单缓存各自走什么特殊路径？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "订单回调接入.md",
+          "quote": "沙箱心跳不写业务记录，可直接返回空确认。"
+        },
+        {
+          "file_name": "缓存回执.md",
+          "quote": "撤单回执只缓存两分钟，过期后须再次读取订单终态。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-6",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "RX-12 在今年双十一的峰值 QPS 是多少？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-7",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "CTX-42 对应哪个请求先结束？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "请求取消排障.md",
+          "quote": "排障标记 CTX-42 代表父请求在子查询完成前已经取消。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-7",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "浏览器都关了，服务还在算，最先核对哪个参数？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "请求取消排障.md",
+          "quote": "前台断开后仍有工作线程活动时先核对上下文是否逐层传递。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-7",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_exception",
+      "query": "关闭页面后交互检索和后台归档应分别怎么处理？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "请求取消排障.md",
+          "quote": "交互检索随调用方取消并等待子任务退出。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "请求取消排障.md",
+          "quote": "后台归档使用独立的有限时上下文，不随浏览器断开而中断。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-7",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "前台断开后的排障与 MCP 工具可见但目录不可读，首先检查什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "请求取消排障.md",
+          "quote": "前台断开后仍有工作线程活动时先核对上下文是否逐层传递。"
+        },
+        {
+          "file_name": "MCP 连接诊断.md",
+          "quote": "工具能列出却读不到目录时，先核对知识库授权范围。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-7",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "CTX-42 线上最近一周影响了多少家商户？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-8",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "MCP-17 要补查哪项凭证？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "MCP 连接诊断.md",
+          "quote": "协议诊断 MCP-17 表示工具调用未携带本次访问凭证。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-8",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "看得到工具名称但展开不了文档目录，优先看哪里？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "MCP 连接诊断.md",
+          "quote": "工具能列出却读不到目录时，先核对知识库授权范围。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-8",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_exception",
+      "query": "通过 HTTP 与本地标准输入输出调用时，协商和凭证传递有何差异？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "MCP 连接诊断.md",
+          "quote": "标准调用在初始化协商后带上约定的协议版本。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "MCP 连接诊断.md",
+          "quote": "本地标准输入输出接入从启动环境读取凭证，不使用 HTTP 请求头。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-8",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "后台归档与本地 MCP 标准输入输出分别如何脱离原浏览器请求？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "请求取消排障.md",
+          "quote": "后台归档使用独立的有限时上下文，不随浏览器断开而中断。"
+        },
+        {
+          "file_name": "MCP 连接诊断.md",
+          "quote": "本地标准输入输出接入从启动环境读取凭证，不使用 HTTP 请求头。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-8",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "MCP-17 的商业支持续约价是多少？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-9",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "MX-26 对规格字段怎么分词？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "混合检索索引.md",
+          "quote": "测试索引 MX-26 将规格字段拆成型号词和数值词。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-9",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "同义句能找到，粘贴完整型号却没有结果，应先看哪里？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "混合检索索引.md",
+          "quote": "口语能搜到而整串型号落空时先检查索引中的原始文本。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-9",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_exception",
+      "query": "更换分词器时已发布集合和未绑定空集合分别怎么处理？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "混合检索索引.md",
+          "quote": "已发布索引更换分词器时应建立新集合并重放原文。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "混合检索索引.md",
+          "quote": "临时空集合未绑定任何知识库时可在原名下重建。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-9",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "验证型号切词效果与隔离重排变量时，各使用什么输入？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "混合检索索引.md",
+          "quote": "测试索引 MX-26 将规格字段拆成型号词和数值词。"
+        },
+        {
+          "file_name": "重排验收.md",
+          "quote": "排序试验 RR-31 使用冻结的候选清单作为输入。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-9",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "MX-26 在一亿条数据上占用多少物理磁盘？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-exact_term-10",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "RR-31 对输入有什么约束？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "重排验收.md",
+          "quote": "排序试验 RR-31 使用冻结的候选清单作为输入。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-semantic_paraphrase-10",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "昨天第一名今天排第五，怎么先排除召回变化？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "重排验收.md",
+          "quote": "同一问题的排序不稳定时先比对两次候选编号序列。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-cross_section_exception-10",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_exception",
+      "query": "在线模型不可达时如何保留结果并保证正式验收可以解释？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "重排验收.md",
+          "quote": "正式排序验收须锁定模型版本和候选集合。"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "重排验收.md",
+          "quote": "重排器不可达时可切换本地词集重合度，须单列降级批次。"
+        }
+      ]
+    },
+    {
+      "id": "s44-multi_doc_compare-10",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_compare",
+      "query": "空索引换词器和重排器暂不可达，各自允许什么处理？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "混合检索索引.md",
+          "quote": "临时空集合未绑定任何知识库时可在原名下重建。"
+        },
+        {
+          "file_name": "重排验收.md",
+          "quote": "重排器不可达时可切换本地词集重合度，须单列降级批次。"
+        }
+      ],
+      "cross_chunk_anchors": []
+    },
+    {
+      "id": "s44-out_of_domain_refusal-10",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "RR-31 使用的商业模型有多少参数？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": [],
+      "cross_chunk_anchors": []
+    }
+  ]
+}

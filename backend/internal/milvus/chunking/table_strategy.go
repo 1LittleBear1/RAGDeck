@@ -20,7 +20,7 @@ func NewTableAwareStrategy(delegate Strategy) *TableAwareStrategy {
 	return &TableAwareStrategy{delegate: delegate}
 }
 
-// Split 先由委托策略完成基础切分，再遍历文档表格生成表格检索切片，按字节上限拆分超长表格内容。
+// Split 先由委托策略完成基础切分，再遍历文档表格生成表格检索切片，按行续切并重复表头。
 func (s *TableAwareStrategy) Split(ctx context.Context, req Request) ([]*schema.Document, error) {
 	if s == nil || s.delegate == nil {
 		return nil, fmt.Errorf("table-aware strategy delegate is not initialized")
@@ -61,15 +61,20 @@ func (s *TableAwareStrategy) Split(ctx context.Context, req Request) ([]*schema.
 		if table.Nested {
 			meta["table_nested"] = true
 		}
-		segments := splitContentByByteLimit(content, defaultMaxChunkContentBytes)
+		title, body, _ := strings.Cut(content, "\n\n")
+		head, sep, rows := tableLines(body)
+		segments := splitTableLines(title+"\n\n"+head+"\n"+sep, rows, 0, req.chunkLimit())
 		for index, segment := range segments {
+			if len(segment.content) > defaultMaxChunkContentBytes {
+				return nil, fmt.Errorf("table %s header and column delimiters exceed %d bytes", table.ID, defaultMaxChunkContentBytes)
+			}
 			segmentMeta := cloneMetadata(meta)
 			if len(segments) > 1 {
 				segmentMeta["table_segment_index"] = index
 				segmentMeta["table_segment_count"] = len(segments)
 			}
 			chunks = append(chunks, &schema.Document{
-				Content:  segment,
+				Content:  segment.content,
 				MetaData: segmentMeta,
 			})
 		}
@@ -82,44 +87,77 @@ func (s *TableAwareStrategy) Split(ctx context.Context, req Request) ([]*schema.
 }
 
 func buildTableRetrievalContent(markdown string, table documentparser.NormalizedTable) string {
-	tableMarkdown := ""
+	title := "Table " + table.ID
 	if validUTF8Span(markdown, table.MarkdownStart, table.MarkdownEnd) {
-		tableMarkdown = sliceBySpan(markdown, table.MarkdownStart, table.MarkdownEnd)
+		source := sliceBySpan(markdown, table.MarkdownStart, table.MarkdownEnd)
+		head, sep, _ := tableLines(source)
+		if documentparser.IsPipeRow(head) && documentparser.IsPipeSeparator(sep) {
+			if !table.MergedCells {
+				return title + "\n\n" + source
+			}
+			if len(table.Rows) == 0 {
+				_, parsed := documentparser.NormalizeMarkdownPipeTables(source)
+				if len(parsed) > 0 {
+					table.Rows = parsed[0].Rows
+				}
+			}
+		}
+		// 外部解析器可能仅给出文本跨度，保留其内容作为单列检索表。
+		if len(table.Rows) == 0 && source != "" {
+			var fallback strings.Builder
+			fallback.WriteString(title + "\n\n| 内容 |\n| --- |")
+			for line := range strings.SplitSeq(source, "\n") {
+				fallback.WriteString("\n| " + strings.ReplaceAll(line, "|", "\\|") + " |")
+			}
+			return fallback.String()
+		}
 	}
-	rows := renderTableRows(table.Rows)
-	parts := []string{fmt.Sprintf("Table %s", table.ID)}
-	if tableMarkdown != "" {
-		parts = append(parts, tableMarkdown)
-	} else if rows != "" {
-		parts = append(parts, "Rows:\n"+rows)
-	}
-	return strings.Join(parts, "\n\n")
-}
-
-func renderTableRows(rows []documentparser.TableRow) string {
-	if len(rows) == 0 {
+	if len(table.Rows) == 0 {
 		return ""
 	}
-	headers := make([]string, 0)
-	for _, cell := range rows[0].Cells {
-		headers = append(headers, strings.TrimSpace(cell.Text))
+	headers := make([]string, len(table.Rows[0].Cells))
+	separators := make([]string, len(headers))
+	for i, cell := range table.Rows[0].Cells {
+		headers[i] = strings.TrimSpace(cell.Text)
+		separators[i] = "---"
 	}
+	content := title + "\nRows:\n\n| " + strings.Join(headers, " | ") + " |\n| " + strings.Join(separators, " | ") + " |"
+	if rows := renderTableRows(table); rows != "" {
+		content += "\n" + rows
+	}
+	return content
+}
 
-	lines := make([]string, 0, len(rows)-1)
-	for _, row := range rows[1:] {
-		values := make([]string, 0, len(row.Cells))
-		for i, cell := range row.Cells {
-			text := strings.TrimSpace(cell.Text)
-			if i < len(headers) && headers[i] != "" {
-				values = append(values, fmt.Sprintf("%s: %s", headers[i], text))
-				continue
+func renderTableRows(table documentparser.NormalizedTable) string {
+	if len(table.Rows) == 0 {
+		return ""
+	}
+	headers := table.Rows[0].Cells
+	previous := make([]string, len(headers))
+	lines := make([]string, 0, len(table.Rows)-1)
+	for _, row := range table.Rows[1:] {
+		count := len(row.Cells)
+		if table.MergedCells {
+			count = maxInt(count, len(headers))
+		}
+		values := make([]string, 0, count)
+		for i := 0; i < count; i++ {
+			value := ""
+			if i < len(row.Cells) {
+				value = strings.TrimSpace(row.Cells[i].Text)
 			}
-			values = append(values, text)
+			if i < len(headers) {
+				if table.MergedCells && value == "" {
+					value = previous[i]
+				}
+				previous[i] = value
+				if name := strings.TrimSpace(headers[i].Text); name != "" {
+					value = name + ": " + value
+				}
+			}
+			values = append(values, value)
 		}
-		line := strings.TrimSpace(strings.Join(values, " | "))
-		if line != "" {
-			lines = append(lines, line)
-		}
+		lines = append(lines, "| "+strings.Join(values, " | ")+" |")
 	}
 	return strings.Join(lines, "\n")
 }

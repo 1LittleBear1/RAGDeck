@@ -222,3 +222,9 @@ func readStringMeta(metadata map[string]any, key string) string {
 		return strings.TrimSpace(fmt.Sprint(typed))
 	}
 }
+
+const (
+	KeyContentHash     = "content_hash"
+	KeyEmbeddingHash   = "embedding_hash"
+	KeySnapshotVersion = "snapshot_version"
+)

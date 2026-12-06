@@ -165,7 +165,13 @@ func newOpenAIEmbedder(ctx context.Context, cfg *config.EmbeddingConfig) (embedd
 	return einoopenai.NewEmbedder(ctx, openaiCfg)
 }
 
+// UseBenchmarkQueryEmbedder 仅在初始化时替换查询向量，入库继续使用原模型。
+func (s *EmbeddingService) UseBenchmarkQueryEmbedder(dim int, delay time.Duration) {
+	s.queryEmbedder = &mockEmbedder{dimensions: dim, delay: delay}
+}
+
 type mockEmbedder struct {
+	delay      time.Duration
 	dimensions int
 }
 
@@ -177,11 +183,18 @@ func newMockEmbedder(cfg *config.EmbeddingConfig) (embedding.Embedder, error) {
 	return &mockEmbedder{dimensions: dimensions}, nil
 }
 
-func (m *mockEmbedder) EmbedStrings(_ context.Context, texts []string, _ ...embedding.Option) ([][]float64, error) {
+func (m *mockEmbedder) EmbedStrings(ctx context.Context, texts []string, _ ...embedding.Option) ([][]float64, error) {
 	if m == nil || m.dimensions <= 0 {
 		return nil, fmt.Errorf("mock embedder is not initialized")
 	}
 
+	if m.delay > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(m.delay):
+		}
+	}
 	result := make([][]float64, 0, len(texts))
 	for _, text := range texts {
 		result = append(result, buildMockEmbedding(text, m.dimensions))

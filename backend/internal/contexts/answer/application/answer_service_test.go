@@ -420,3 +420,20 @@ func assertEventKinds(t *testing.T, events []recordedEvent, want ...string) {
 		t.Fatalf("事件顺序 = %v, want %v", got, want)
 	}
 }
+
+func TestAnswerPassesCompiledSearchPolicyToRetriever(t *testing.T) {
+	retriever := &fakeRetriever{evidence: Evidence{Insufficient: true}}
+	service := NewAnswerService(&fakeAuthorizer{}, retriever, nil, &sequenceIDGenerator{ids: []string{"request", "message"}})
+	sink := &recordingSink{}
+	err := service.Answer(context.Background(), Request{Query: "refund", KBIDs: []uint64{2}, StrategyProfile: " STRICT_POLICY ", MetadataFilter: map[string]any{"language": "zh"}}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := retriever.request
+	if req.Profile.Name != "strict_policy" || req.Profile.DefaultTopK != 4 || !req.CompiledFilter.Applied || req.CompiledFilter.Digest == "" {
+		t.Fatal(req)
+	}
+	if len(sink.events) != 2 || sink.events[1].status != AnswerStatusInsufficientEvidence {
+		t.Fatal(sink.events)
+	}
+}

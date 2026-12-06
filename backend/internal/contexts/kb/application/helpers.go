@@ -1,16 +1,15 @@
 package application
 
 import (
+	"crypto/rand"
 	"fmt"
+	"path/filepath"
 	"strconv"
-	"time"
 )
 
-// buildObjectKey 构建存储对象 key。
-// 与 handler.buildKnowledgeObjectKey 保持一致：kb_{kbID}_{timestamp}_{safeFileName}。
+// 每次上传分配独立对象名，事务回滚清理时不会覆盖并发请求的源文件。
 func buildObjectKey(kbID uint64, fileName string) string {
-	safeName := sanitizeFileName(fileName)
-	return fmt.Sprintf("kb_%d_%d_%s", kbID, time.Now().UnixNano(), safeName)
+	return fmt.Sprintf("kb_%d_%s_%s", kbID, rand.Text(), sanitizeFileName(filepath.Base(fileName)))
 }
 
 // sanitizeFileName 清理文件名中的空格。

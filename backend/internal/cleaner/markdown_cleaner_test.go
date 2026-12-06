@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"interview-agents/internal/documentparser"
 )
 
 // ==================== YAML front matter ====================
@@ -156,6 +158,23 @@ func TestStripMarkdownImages_WithAlt(t *testing.T) {
 	}
 	if !strings.Contains(result, "[图片: 客服二维码]") {
 		t.Error("image alt text was not preserved, got:", result)
+	}
+}
+
+func TestStripMarkdownImagesScreenshotNames(t *testing.T) {
+	for _, alt := range []string{" ", "image", `image\.png`, " image 1.png ", "IMAGE-2.JPG", "img_001.png",
+		"screenshot.png", `img\_001.png`, "屏幕截图 2026-11-28.png", "微信图片_20261128.jpg", "未命名 (2).png"} {
+		if got := stripMarkdownImages("前![" + alt + "](img.png)后"); got != "前后" {
+			t.Errorf("默认图片名 %q 清洗后 = %q", alt, got)
+		}
+	}
+	for _, alt := range []string{"系统架构图", "报错提示", "image 缓存流程", "屏幕截图权限说明"} {
+		if got := stripMarkdownImages("![ " + alt + " ](fig.png)"); got != "[图片: "+alt+"]" {
+			t.Errorf("有语义的图片描述 %q 清洗后 = %q", alt, got)
+		}
+	}
+	if got := stripMarkdownImages(`![拓扑\[主库\]](fig.png)`); got != "[图片: 拓扑[主库]]" {
+		t.Fatalf("图片描述中的方括号未正确还原：%q", got)
 	}
 }
 
@@ -399,5 +418,34 @@ func TestMarkdownCleaner_Empty(t *testing.T) {
 	}
 	if report.QualityScore != 0 {
 		t.Errorf("expected 0 quality, got %f", report.QualityScore)
+	}
+}
+
+func TestCleanMarkdownPreservesFencedHTMLAndImages(t *testing.T) {
+	code := "~~~html\n  <div><span>  </span></div>  \n<script>demo()</script>\n![icon](example.png)\n[1]: /demo\n\n\n\n~~~"
+	raw := "<div>正文</div><script>drop()</script>\n" + code + "\n![封面](cover.png)"
+	want := "正文\n" + code + "\n[图片: 封面]"
+	got := stripMarkdownImages(stripMarkdownHTML(raw))
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	opts := DefaultCleanOptions()
+	opts.StripHTML = true
+	got, _, err := NewMarkdownCleaner().Clean(t.Context(), raw, opts)
+	if err != nil || got != want {
+		t.Fatalf("clean = %q, err %v", got, err)
+	}
+}
+
+func TestCleanParsedTextPageNoise(t *testing.T) {
+	const source = "第一条 登记资料。\n第 1 页\n第二条 清点资料。\nPage 2 of 2\n~~~text\n第 3 页\n~~~"
+	opts := DefaultCleanOptions()
+	opts.RemoveHeaderFooter = true
+	doc := &documentparser.NormalizedDocument{ContentMarkdown: source, Source: documentparser.NormalizedSource{FileType: "txt"}}
+	if err := CleanParsedDocument(t.Context(), doc, NewPipeline(opts, true)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(doc.ContentMarkdown, "第 1 页") || strings.Contains(doc.ContentMarkdown, "Page 2") || !strings.Contains(doc.ContentMarkdown, "~~~text\n第 3 页\n~~~") || doc.ContentMarkdownRaw != source {
+		t.Fatal(doc.ContentMarkdown)
 	}
 }

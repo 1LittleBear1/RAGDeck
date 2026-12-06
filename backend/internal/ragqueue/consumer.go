@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"interview-agents/internal/contexts/document/infrastructure/summary"
 	"log"
 	"math"
 	"math/rand"
@@ -47,19 +48,22 @@ const (
 )
 
 const (
-	knowledgeRetryScannerBatchSize       = 50
-	knowledgeRetryScannerFallbackBackoff = 5 * time.Second
-	maxKnowledgeRetryBackoff             = 5 * time.Minute
+	knowledgeRetryScannerBatchSize = 50
+	maxKnowledgeRetryBackoff       = 5 * time.Minute
 )
 
 func init() {
 	rand.Seed(time.Now().UnixNano())
 }
 
-func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
+// HandleKnowledgeIngest 仅在向量写入成功或重投已完成任务时发送缓存失效通知。
+func HandleKnowledgeIngest(ctx context.Context, message *Message, invalidate func(context.Context, uint64, uint64) error) error {
+	return handleKnowledgeIngest(ctx, message, invalidate, ingestKnowledgeDocumentViaService)
+}
+
+func handleKnowledgeIngest(ctx context.Context, message *Message, invalidate func(context.Context, uint64, uint64) error, ingest func(context.Context, KnowledgeIngestPayload) (int, knowledgeIngestStats, error)) error {
 	if IsKnowledgeIngestPaused() {
-		log.Printf("[KB Ingest] Skipping knowledge ingest because it's paused")
-		return nil
+		return fmt.Errorf("入库已暂停")
 	}
 
 	start := time.Now()
@@ -68,56 +72,111 @@ func HandleKnowledgeIngest(ctx context.Context, message *Message) error {
 	if err != nil {
 		log.Printf("[KB Ingest] payload parse failed: err=%v", err)
 		metrics.ObserveIngest(time.Since(start), string(model.KBIngestJobStatusFailed), string(knowledgeIngestErrorTypePayload))
-		return nil
+		return err
 	}
 
-	if !shouldHandleKnowledgeJob(payload.JobID) {
-		return nil
+	job, err := model.KBIngestJobDao.GetByID(payload.JobID)
+	if err != nil {
+		return fmt.Errorf("读取入库任务: %w", err)
 	}
-
-	claimed, claimErr := model.KBIngestJobDao.ClaimForProcessing(payload.JobID)
-	if claimErr != nil {
-		log.Printf("[KB Ingest] failed to claim job for processing: job_id=%d err=%v", payload.JobID, claimErr)
-		return nil
+	if job.KbID != payload.KBID || job.DocumentID != payload.DocumentID {
+		return fmt.Errorf("入库消息与任务记录不一致")
 	}
-	if !claimed {
-		log.Printf("[KB Ingest] job claim ignored due to state mismatch: job_id=%d", payload.JobID)
-		return nil
-	}
-
-	if updateErr := model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusProcessing, ""); updateErr != nil {
-		log.Printf("[KB Ingest] failed to update document status to processing: document_id=%d err=%v", payload.DocumentID, updateErr)
-	}
-
-	totalChunks, ingestStats, ingestErr := ingestKnowledgeDocumentViaService(ctx, payload)
-	if ingestErr != nil {
-		handleKnowledgeIngestFailure(payload, ingestErr, start)
-		return nil
-	}
-
-	if updateErr := model.KBDocumentDao.UpdateChunkCount(payload.DocumentID, totalChunks); updateErr != nil {
-		log.Printf("[KB Ingest] failed to update chunk_count: job_id=%d document_id=%d err=%v", payload.JobID, payload.DocumentID, updateErr)
-	}
-
-	updated, updateErr := model.KBIngestJobDao.UpdateStatusFrom(
-		payload.JobID,
-		model.KBIngestJobStatusCompleted,
-		"",
-		model.KBIngestJobStatusProcessing,
-	)
-	if updateErr != nil {
-		log.Printf("[KB Ingest] failed to update job completed: job_id=%d err=%v", payload.JobID, updateErr)
-	} else if updated {
-		if docErr := model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusCompleted, ""); docErr != nil {
-			log.Printf("[KB Ingest] failed to update document completed: document_id=%d err=%v", payload.DocumentID, docErr)
+	notify := func() error {
+		if invalidate == nil {
+			return nil
 		}
-	} else {
-		log.Printf("[KB Ingest] skip complete update due to non-processing state: job_id=%d", payload.JobID)
+		tenant := job.TenantID
+		if tenant == 0 {
+			kb, err := model.KBKnowledgeBaseDao.GetByID(job.KbID)
+			if err != nil {
+				return fmt.Errorf("读取知识库归属: %w", err)
+			}
+			tenant = kb.TenantID
+		}
+		return invalidate(ctx, tenant, job.KbID)
+	}
+	switch job.Status {
+	case model.KBIngestJobStatusCompleted:
+		return notify()
+	case model.KBIngestJobStatusFailed, model.KBIngestJobStatusDead, model.KBIngestJobStatusCanceled:
+		return nil
+	}
+	if payload.SnapshotVersion != 0 && payload.SnapshotVersion != job.SnapshotVersion {
+		return fmt.Errorf("消息版本与任务不符")
+	}
+	payload.SnapshotVersion = job.SnapshotVersion
+	if job.Status == model.KBIngestJobStatusRetrying && job.NextRetryAt != nil && job.NextRetryAt.After(time.Now()) {
+		return nil
+	}
+	leaseDuration := (streamPendingIdle() * 3 / 4).Truncate(time.Millisecond)
+	until, err := model.KBIngestJobDao.ClaimForProcessingWithLease(job.ID, leaseDuration)
+	if err != nil {
+		return err
+	}
+	if until == nil {
+		return fmt.Errorf("未取得任务租约: %d", job.ID)
+	}
+	started := until.Add(-leaseDuration)
+	payload.ClaimStartedAt = started
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go renewKnowledgeLease(workCtx, cancel, job.ID, started, leaseDuration)
+	if job.SnapshotVersion > 0 {
+		v, e := model.JobSourceVersion(job)
+		if e != nil {
+			return e
+		}
+		if job.Status == model.KBIngestJobStatusProcessing {
+			if err := infrastructure.RecoverInterruptedVersion(workCtx, domain.IngestCommand{
+				DocumentID:      job.DocumentID,
+				KBID:            job.KbID,
+				JobID:           job.ID,
+				SnapshotVersion: job.SnapshotVersion,
+				Collection:      payload.Collection,
+			}); err != nil {
+				return err
+			}
+		}
+		if v.Status == "active" || v.Status == "superseded" {
+			if e := model.KBIngestJobDao.FinishLease(job, started, model.KBIngestJobStatusCompleted, "", "", nil, v.ChunkCount); e != nil {
+				return e
+			}
+			if v.Status == "active" {
+				startOutlineSummary(job)
+			}
+			return notify()
+		}
+		payload.FilePath, payload.FileType = v.StoragePath, v.FileType
+		payload.FileName = v.FileName
+	}
+	if err := model.KBDocumentDao.UpdateStagingStatus(model.GetDB(), job.DocumentID, job.SnapshotVersion, model.KBDocumentStatusProcessing, ""); err != nil {
+		return err
+	}
+	totalChunks, ingestStats, ingestErr := ingest(workCtx, payload)
+	if workCtx.Err() != nil {
+		return workCtx.Err()
+	}
+	if errors.Is(ingestErr, domain.ErrIngestPersistence) {
+		return ingestErr
+	}
+	if ingestErr != nil {
+		return handleKnowledgeIngestFailure(job, payload, started, ingestErr, start)
+	}
+	if err := model.KBIngestJobDao.FinishLease(job, started, model.KBIngestJobStatusCompleted, "", "", nil, totalChunks); err != nil {
+		return err
 	}
 
+	startOutlineSummary(job)
 	logKnowledgeIngest(payload, string(model.KBIngestJobStatusCompleted), "", totalChunks, ingestStats, time.Since(start))
 	metrics.ObserveIngest(time.Since(start), string(model.KBIngestJobStatusCompleted), "none")
-	return nil
+	return notify()
+}
+
+func startOutlineSummary(job *model.KBIngestJob) {
+	if job.SnapshotVersion > 0 && job.TenantID > 0 {
+		summary.Service().Start(domain.SummaryVersion{TenantID: job.TenantID, KBID: job.KbID, DocumentID: job.DocumentID, Version: job.SnapshotVersion}, domain.SummaryBuildOptions{})
+	}
 }
 
 func StartRetryCompensator(ctx context.Context) {
@@ -146,22 +205,6 @@ func parseKnowledgeIngestPayload(raw map[string]interface{}) (KnowledgeIngestPay
 	}
 	payload.UserID = payload.OperatorAdminID
 	return payload, nil
-}
-
-func shouldHandleKnowledgeJob(jobID uint64) bool {
-	job, err := model.KBIngestJobDao.GetByID(jobID)
-	if err != nil {
-		log.Printf("[KB Ingest] failed to load job, skip message: job_id=%d err=%v", jobID, err)
-		return false
-	}
-
-	switch job.Status {
-	case model.KBIngestJobStatusCompleted, model.KBIngestJobStatusDead, model.KBIngestJobStatusCanceled:
-		log.Printf("[KB Ingest] job already terminal, skip: job_id=%d status=%s", jobID, job.Status)
-		return false
-	default:
-		return true
-	}
 }
 
 func ingestKnowledgeDocument(ctx context.Context, payload KnowledgeIngestPayload) (int, knowledgeIngestStats, error) {
@@ -269,6 +312,7 @@ func ingestKnowledgeDocumentViaService(ctx context.Context, payload KnowledgeIng
 	}
 
 	result, err := service.Ingest(ctx, domain.IngestCommand{
+		SnapshotVersion: payload.SnapshotVersion, FileName: payload.FileName, ClaimStartedAt: payload.ClaimStartedAt,
 		UserID:          payload.UserID,
 		OperatorAdminID: payload.OperatorAdminID,
 		KBID:            payload.KBID,
@@ -280,9 +324,10 @@ func ingestKnowledgeDocumentViaService(ctx context.Context, payload KnowledgeIng
 	})
 	if err != nil {
 		errorCode := application.ClassifyError(err)
-		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorType(errorCode), err.Error(), nil)
+		return 0, knowledgeIngestStats{}, buildKnowledgeIngestError(knowledgeIngestErrorType(errorCode), "文档入库失败", err)
 	}
 
+	log.Printf("[KB Ingest] job_id=%d snapshot_version=%d reused_chunks=%d added_chunks=%d deleted_chunks=%d", payload.JobID, result.SnapshotVersion, result.ReusedChunks, result.AddedChunks, result.DeletedChunks)
 	stats := knowledgeIngestStats{
 		AvgChunkChars:               result.Stats.AvgChunkChars,
 		P95ChunkChars:               result.Stats.P95ChunkChars,
@@ -312,102 +357,42 @@ func splitKnowledgeDocument(ctx context.Context, splitter knowledgeDocumentSplit
 	}
 }
 
-func handleKnowledgeIngestFailure(payload KnowledgeIngestPayload, ingestErr error, startedAt time.Time) {
-	errorCode := getKnowledgeIngestErrorCode(ingestErr)
-	errorDetail := ingestErr.Error()
-	retryable := isKnowledgeIngestRetryable(errorCode, ingestErr)
-
-	if !config.Global.RAG.FeatureFlags.EnableIngestRetry || !retryable {
-		if err := model.KBIngestJobDao.UpdateFailureState(
-			payload.JobID,
-			model.KBIngestJobStatusFailed,
-			errorDetail,
-			string(errorCode),
-			errorDetail,
-			nil,
-			false,
-		); err != nil {
-			log.Printf("[KB Ingest] failed to mark failed: job_id=%d err=%v", payload.JobID, err)
+func renewKnowledgeLease(ctx context.Context, cancel context.CancelFunc, id uint64, started time.Time, leaseDuration time.Duration) {
+	ticker := time.NewTicker(leaseDuration / 3)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := model.KBIngestJobDao.RenewLease(id, started, leaseDuration); err != nil {
+				log.Printf("任务续租失败 job_id=%d err=%v", id, err)
+				cancel()
+				return
+			}
 		}
-		_ = model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusFailed, errorDetail)
-		logKnowledgeIngest(payload, string(model.KBIngestJobStatusFailed), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
-		metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusFailed), string(errorCode))
-		return
 	}
+}
 
-	job, err := model.KBIngestJobDao.GetByID(payload.JobID)
-	if err != nil {
-		log.Printf("[KB Ingest Retry] failed to load job, fallback to failed: job_id=%d err=%v", payload.JobID, err)
-		_ = model.KBIngestJobDao.UpdateFailureState(
-			payload.JobID,
-			model.KBIngestJobStatusFailed,
-			errorDetail,
-			string(errorCode),
-			errorDetail,
-			nil,
-			false,
-		)
-		_ = model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusFailed, errorDetail)
-		logKnowledgeIngest(payload, string(model.KBIngestJobStatusFailed), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
-		metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusFailed), string(errorCode))
-		return
-	}
-
-	nextRetryCount := job.RetryCount + 1
-	maxRetryCount := resolveKnowledgeRetryCount()
-	if nextRetryCount > maxRetryCount {
-		if err := model.KBIngestJobDao.UpdateFailureState(
-			payload.JobID,
-			model.KBIngestJobStatusFailed,
-			errorDetail,
-			string(errorCode),
-			errorDetail,
-			nil,
-			false,
-		); err != nil {
-			log.Printf("[KB Ingest Retry] failed to mark failed before dead: job_id=%d err=%v", payload.JobID, err)
+func handleKnowledgeIngestFailure(job *model.KBIngestJob, payload KnowledgeIngestPayload, started time.Time, ingestErr error, start time.Time) error {
+	code := getKnowledgeIngestErrorCode(ingestErr)
+	status := model.KBIngestJobStatusFailed
+	var retry *time.Time
+	if config.Global.RAG.FeatureFlags.EnableIngestRetry && isKnowledgeIngestRetryable(code, ingestErr) {
+		if job.RetryCount >= resolveKnowledgeRetryCount() {
+			status = model.KBIngestJobStatusDead
+		} else {
+			status = model.KBIngestJobStatusRetrying
+			next := time.Now().Add(calculateKnowledgeRetryBackoff(job.RetryCount + 1))
+			retry = &next
 		}
-		if _, err := model.KBIngestJobDao.UpdateStatusFrom(
-			payload.JobID,
-			model.KBIngestJobStatusDead,
-			errorDetail,
-			model.KBIngestJobStatusFailed,
-		); err != nil {
-			log.Printf("[KB Ingest Retry] failed to mark dead: job_id=%d err=%v", payload.JobID, err)
-		}
-		_ = model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusFailed, errorDetail)
-		logKnowledgeIngest(payload, string(model.KBIngestJobStatusDead), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
-		metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusDead), string(errorCode))
-		return
 	}
-
-	delay := calculateKnowledgeRetryBackoff(nextRetryCount)
-	nextRetryAt := time.Now().Add(delay)
-	if err := model.KBIngestJobDao.UpdateFailureState(
-		payload.JobID,
-		model.KBIngestJobStatusRetrying,
-		errorDetail,
-		string(errorCode),
-		errorDetail,
-		&nextRetryAt,
-		true,
-	); err != nil {
-		log.Printf("[KB Ingest Retry] failed to mark retrying: job_id=%d err=%v", payload.JobID, err)
+	if err := model.KBIngestJobDao.FinishLease(job, started, status, string(code), ingestErr.Error(), retry, 0); err != nil {
+		return err
 	}
-	_ = model.KBDocumentDao.UpdateStatus(payload.DocumentID, model.KBDocumentStatusFailed, errorDetail)
-
-	log.Printf(
-		"[KB Ingest Retry] job_id=%d retry_count=%d max_retry=%d next_retry_at=%s backoff_ms=%d error_code=%s error=%q",
-		payload.JobID,
-		nextRetryCount,
-		maxRetryCount,
-		nextRetryAt.Format(time.RFC3339),
-		delay.Milliseconds(),
-		errorCode,
-		errorDetail,
-	)
-	logKnowledgeIngest(payload, string(model.KBIngestJobStatusRetrying), errorDetail, 0, knowledgeIngestStats{}, time.Since(startedAt))
-	metrics.ObserveIngest(time.Since(startedAt), string(model.KBIngestJobStatusRetrying), string(errorCode))
+	logKnowledgeIngest(payload, string(status), ingestErr.Error(), 0, knowledgeIngestStats{}, time.Since(start))
+	metrics.ObserveIngest(time.Since(start), string(status), string(code))
+	return nil
 }
 
 func startKnowledgeRetryCompensator(ctx context.Context) {
@@ -443,58 +428,41 @@ func runKnowledgeRetryCompensation(ctx context.Context) {
 			continue
 		}
 
-		claimed, err := model.KBIngestJobDao.MarkPendingForRetry(job.ID, now)
-		if err != nil {
-			log.Printf("[KB Retry Scanner] failed to claim job: job_id=%d err=%v", job.ID, err)
-			continue
+		// 发布成功之前保留到期记录，补偿器宕机可再次投递，租约负责消费去重。
+		var path, kind string
+		if job.SnapshotVersion > 0 {
+			v, err := model.JobSourceVersion(job)
+			if err != nil {
+				log.Printf("读取重试版本失败 job_id=%d err=%v", job.ID, err)
+				continue
+			}
+			path, kind = v.StoragePath, v.FileType
+		} else {
+			doc, err := model.KBDocumentDao.GetByID(job.DocumentID)
+			if err != nil {
+				log.Printf("读取重试文档失败 job_id=%d err=%v", job.ID, err)
+				continue
+			}
+			path, kind = doc.StoragePath, doc.FileType
 		}
-		if !claimed {
-			continue
-		}
-
-		doc, err := model.KBDocumentDao.GetByID(job.DocumentID)
-		if err != nil {
-			detail := fmt.Sprintf("source document not found during retry compensation: %v", err)
-			_ = model.KBIngestJobDao.UpdateFailureState(
-				job.ID,
-				model.KBIngestJobStatusDead,
-				detail,
-				string(knowledgeIngestErrorTypeUnknown),
-				detail,
-				nil,
-				false,
-			)
-			log.Printf("[KB Retry Scanner] mark job dead because document missing: job_id=%d document_id=%d", job.ID, job.DocumentID)
-			continue
-		}
-
 		payload := KnowledgeIngestPayload{
-			UserID:     job.UserID,
-			KBID:       job.KbID,
-			DocumentID: job.DocumentID,
-			JobID:      job.ID,
-			FilePath:   doc.StoragePath,
-			FileType:   doc.FileType,
-			Collection: resolveKnowledgeBaseCollectionNameForRetry(job.KbID),
+			UserID:          job.UserID,
+			KBID:            job.KbID,
+			DocumentID:      job.DocumentID,
+			JobID:           job.ID,
+			SnapshotVersion: job.SnapshotVersion,
+			FilePath:        path,
+			FileType:        kind,
+			Collection:      resolveKnowledgeBaseCollectionNameForRetry(job.KbID),
 		}
-
 		if err := PublishKnowledgeIngest(ctx, payload); err != nil {
-			detail := fmt.Sprintf("failed to republish ingest task: %v", err)
-			nextRetryAt := time.Now().Add(knowledgeRetryScannerFallbackBackoff)
-			_ = model.KBIngestJobDao.UpdateFailureState(
-				job.ID,
-				model.KBIngestJobStatusFailed,
-				detail,
-				string(knowledgeIngestErrorTypeUnknown),
-				detail,
-				&nextRetryAt,
-				false,
-			)
-			log.Printf("[KB Retry Scanner] failed to republish: job_id=%d err=%v", job.ID, err)
+			log.Printf("重新投递失败 job_id=%d err=%v", job.ID, err)
 			continue
 		}
 
-		_ = model.KBDocumentDao.UpdateStatus(job.DocumentID, model.KBDocumentStatusPending, "")
+		if _, err := model.KBIngestJobDao.MarkPendingForRetry(job.ID, now); err != nil {
+			log.Printf("清除已投递重试计划失败 job_id=%d err=%v", job.ID, err)
+		}
 		log.Printf("[KB Retry Scanner] republished job: job_id=%d document_id=%d retry_count=%d", job.ID, job.DocumentID, job.RetryCount)
 	}
 }
@@ -638,6 +606,10 @@ func classifyKnowledgeIngestError(err error) knowledgeIngestErrorType {
 }
 
 func isKnowledgeIngestRetryable(errorCode knowledgeIngestErrorType, err error) bool {
+	var providerErr *documentparser.ProviderError
+	if errors.As(err, &providerErr) {
+		return providerErr.Retryable
+	}
 	switch errorCode {
 	case knowledgeIngestErrorTypePayload, knowledgeIngestErrorTypeParse:
 		return false
@@ -754,8 +726,7 @@ func extractNormalizedKnowledgeDocument(ctx context.Context, filePath, fileType,
 			Timeout:  timeout,
 		})
 		if providerErr != nil {
-			_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(providerErr))
-			return nil, "", providerErr
+			return nil, "", saveParseFailure(ctx, filePath, providerErr)
 		}
 		options := map[string]interface{}{
 			"engine":      config.Global.RAG.DocumentParser.Engine,
@@ -779,13 +750,11 @@ func extractNormalizedKnowledgeDocument(ctx context.Context, filePath, fileType,
 		return nil, "", fmt.Errorf("unsupported file type: %s", normalizedType)
 	}
 	if err != nil {
-		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
-		return nil, "", err
+		return nil, "", saveParseFailure(ctx, filePath, err)
 	}
 	doc, err = canonical.Normalize(doc)
 	if err != nil {
-		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
-		return nil, "", err
+		return nil, "", saveParseFailure(ctx, filePath, err)
 	}
 
 	sidecarPath, err := documentparser.SaveNormalizedSidecar(ctx, filePath, doc)
@@ -793,6 +762,13 @@ func extractNormalizedKnowledgeDocument(ctx context.Context, filePath, fileType,
 		return nil, "", err
 	}
 	return doc, sidecarPath, nil
+}
+
+func saveParseFailure(ctx context.Context, path string, cause error) error {
+	if _, err := documentparser.SaveErrorSidecar(ctx, path, buildParseErrorSidecar(cause)); err != nil {
+		return errors.Join(cause, fmt.Errorf("保存解析错误记录: %w", err))
+	}
+	return cause
 }
 
 func buildParseErrorSidecar(err error) documentparser.ErrorSidecar {

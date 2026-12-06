@@ -161,10 +161,11 @@ function createProtocolState(): ProtocolState {
 }
 
 function emitValidatedEvent(
-  event: AnswerStreamEvent,
+  event: AnswerStreamEvent | null,
   state: ProtocolState,
   onEvent: (event: AnswerStreamEvent) => void
 ): void {
+  if (!event) return;
   if (state.terminal) throw protocolError('SSE 终止事件后仍收到业务事件。');
   if (!state.started) {
     if (event.type !== 'answer.started') throw protocolError('answer.started 必须是首个业务事件。');
@@ -200,10 +201,12 @@ function emitValidatedEvent(
   onEvent(event);
 }
 
-function parseFrame(frame: string): AnswerStreamEvent {
+function parseFrame(frame: string): AnswerStreamEvent | null {
   let eventName = '';
   const dataLines: string[] = [];
-  for (const line of frame.split('\n')) {
+  const lines = frame.split('\n');
+  if (lines.every((line) => !line || line.startsWith(':'))) return null;
+  for (const line of lines) {
     if (!line || line.startsWith(':')) continue;
     const separator = line.indexOf(':');
     const field = separator < 0 ? line : line.slice(0, separator);
@@ -220,7 +223,16 @@ function parseFrame(frame: string): AnswerStreamEvent {
   } catch {
     throw protocolError('SSE data 不是合法 JSON。');
   }
-  return parseEvent(eventName, data);
+  const event = parseEvent(eventName, data);
+  if (isRecord(data) && isPositiveInteger(data.seq)) event.seq = data.seq as number;
+  return event;
+}
+
+function parseStepStatus(value: unknown): 'running' | 'completed' | 'failed' {
+  if (value === 'completed' || value === 'failed') {
+    return value;
+  }
+  return 'running';
 }
 
 function parseEvent(eventName: string, data: unknown): AnswerStreamEvent {
@@ -236,6 +248,57 @@ function parseEvent(eventName: string, data: unknown): AnswerStreamEvent {
           ? { conversation_id: data.conversation_id }
           : {}),
       };
+    case 'meta':
+      if (typeof data.strategy_profile !== 'string' || typeof data.retrieval_mode !== 'string')
+        break;
+      return {
+        type: 'meta',
+        request_id: data.request_id,
+        message_id: data.message_id,
+        strategy_profile: data.strategy_profile,
+        retrieval_mode: data.retrieval_mode,
+      };
+    case 'answer.step':
+    case 'step':
+    case 'tool_start':
+    case 'tool_result': {
+      const title =
+        typeof data.title === 'string' && data.title.trim()
+          ? data.title.trim()
+          : typeof data.tool_name === 'string' && data.tool_name.trim()
+            ? eventName === 'tool_result'
+              ? `已完成工具：${data.tool_name.trim()}`
+              : `正在调用：${data.tool_name.trim()}`
+            : typeof data.summary === 'string'
+              ? data.summary.trim()
+              : '';
+      if (!title) break;
+      const defaultStatus =
+        eventName === 'tool_result' || (eventName === 'step' && data.phase)
+          ? 'completed'
+          : 'running';
+      return {
+        type: 'answer.step',
+        request_id: data.request_id,
+        message_id: data.message_id,
+        step_id: typeof data.step_id === 'string' ? data.step_id : undefined,
+        title,
+        detail: typeof data.detail === 'string' ? data.detail : undefined,
+        status: data.status !== undefined ? parseStepStatus(data.status) : defaultStatus,
+        duration_ms:
+          typeof data.duration_ms === 'number'
+            ? data.duration_ms
+            : typeof data.latency_ms === 'number'
+              ? data.latency_ms
+              : undefined,
+        tool_name:
+          typeof data.tool_name === 'string'
+            ? data.tool_name
+            : eventName.startsWith('tool_') && typeof data.action === 'string'
+              ? data.action
+              : undefined,
+      };
+    }
     case 'answer.delta':
       if (typeof data.text === 'string' && data.text.length > 0)
         return {
@@ -261,6 +324,16 @@ function parseEvent(eventName: string, data: unknown): AnswerStreamEvent {
           request_id: data.request_id,
           message_id: data.message_id,
           answer_status: data.answer_status,
+          finish_reason: typeof data.finish_reason === 'string' ? data.finish_reason : undefined,
+          stop_reason: typeof data.stop_reason === 'string' ? data.stop_reason : undefined,
+          retrieval_ms: typeof data.retrieval_ms === 'number' ? data.retrieval_ms : undefined,
+          generation_ms: typeof data.generation_ms === 'number' ? data.generation_ms : undefined,
+          total_ms: typeof data.total_ms === 'number' ? data.total_ms : undefined,
+          static_prefix_est_tokens:
+            typeof data.static_prefix_est_tokens === 'number'
+              ? data.static_prefix_est_tokens
+              : undefined,
+          usage: parseUsage(data.usage),
         };
       break;
     case 'answer.error':
@@ -281,6 +354,19 @@ function parseEvent(eventName: string, data: unknown): AnswerStreamEvent {
       break;
   }
   throw protocolError(`SSE 事件 ${eventName} 不符合冻结契约。`);
+}
+
+function parseUsage(value: unknown) {
+  if (!isRecord(value)) return undefined;
+  const { prompt_tokens, completion_tokens, total_tokens, cached_tokens } = value;
+  if (
+    typeof prompt_tokens === 'number' &&
+    typeof completion_tokens === 'number' &&
+    typeof total_tokens === 'number' &&
+    typeof cached_tokens === 'number'
+  ) {
+    return { prompt_tokens, completion_tokens, total_tokens, cached_tokens };
+  }
 }
 
 function isCitation(value: unknown): value is Citation {

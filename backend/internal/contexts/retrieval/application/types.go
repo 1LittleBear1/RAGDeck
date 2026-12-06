@@ -3,6 +3,8 @@ package application
 import (
 	"strings"
 
+	"interview-agents/internal/contexts/retrieval/domain"
+
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -10,6 +12,17 @@ import (
 // 隔离 handler 对 internal/milvus/retrieval 的直接依赖。
 // 字段与 retrieval.SearchMetrics 保持一一对应，由 infrastructure adapter 做转换。
 type SearchMetrics struct {
+	domain.AgenticMetrics
+	RetrievalMode string `json:"retrieval_mode,omitempty"`
+	domain.TreeNavMetrics
+	SparseMs                       int64
+	StrategyProfile                string
+	StrategyProfileSource          string
+	MetadataFilterDigest           string
+	MetadataFilterFields           []string
+	EffectiveDenseWeight           float64
+	EffectiveSparseWeight          float64
+	MetadataFilterApplied          bool
 	ExperimentID                   string
 	StrategyVersion                string
 	FusionStrategy                 string
@@ -109,37 +122,63 @@ type SearchMetrics struct {
 	EmbeddingCacheReason           string
 }
 
-// SearchResult 检索结果包，包含文档列表、指标和调试链路。
+// SearchDocument 复用真实检索引擎已经使用的文档载体。
+type SearchDocument = schema.Document
+
+// ConfirmVisibleEvidence 在调用者完成引用鉴权后提交不可变快照；拒答或部分可见时丢弃。
+func (r *SearchResult) ConfirmVisibleEvidence(accepted bool) {
+	if r != nil && r.confirmCache != nil {
+		confirm := r.confirmCache
+		r.confirmCache = nil
+		if accepted {
+			confirm()
+		}
+	}
+}
+
+// SearchResult 携带候选文档、本轮指标和调试信息。
 type SearchResult struct {
-	Documents []*schema.Document
-	Metrics   SearchMetrics
-	Debug     *DebugTrace
+	confirmCache func()
+	Documents    []*schema.Document
+	Metrics      SearchMetrics
+	Debug        *DebugTrace
 }
 
 // RetrieveOptions 检索选项，作为 application 层 ACL 类型。
 type RetrieveOptions struct {
-	Language         DocumentLanguage
-	Category         DocumentCategory
-	Expr             string
-	TenantID         uint64
-	AllowedKBIDs     []uint64
-	TopK             int
-	CandidateTopK    int
-	Database         string
-	Collection       string
-	RequestID        string
-	KBScope          string
-	ActiveGlobalKBID uint64
-	OriginalQuery    string
-	RewriteQuery     string
-	FinalQuery       string
-	RewriteStrategy  string
-	RewriteApplied   bool
-	QueryType        string
-	ForceRewriteOff  bool
-	ExperimentID     string
-	StrategyVersion  string
-	ReleaseID        string
+	EnableTreeNavigation  *bool
+	TreeFilter            domain.CompiledMetadataFilter
+	StrategyProfile       string
+	StrategyProfileSource string
+	MetadataFilterExpr    string
+	MetadataFilterDigest  string
+	MetadataFilterFields  []string
+	DenseWeightOverride   float64
+	SparseWeightOverride  float64
+	DynamicTopKOverride   *DynamicTopKConfig
+	EvidenceGateOverride  *EvidenceGateConfig
+	Language              DocumentLanguage
+	Category              DocumentCategory
+	Expr                  string
+	TenantID              uint64
+	AllowedKBIDs          []uint64
+	TopK                  int
+	CandidateTopK         int
+	Database              string
+	Collection            string
+	RequestID             string
+	KBScope               string
+	ActiveGlobalKBID      uint64
+	OriginalQuery         string
+	RewriteQuery          string
+	FinalQuery            string
+	RewriteStrategy       string
+	RewriteApplied        bool
+	QueryType             string
+	ForceRewriteOff       bool
+	ExperimentID          string
+	StrategyVersion       string
+	ReleaseID             string
 }
 
 // DocumentLanguage 文档语言类型。
@@ -159,6 +198,19 @@ const (
 	CategoryComprehensive DocumentCategory = "综合"
 	CategoryBasic         DocumentCategory = "基础"
 )
+
+// DynamicTopKConfig 定义请求级 TopK 与预算参数。
+type DynamicTopKConfig struct {
+	Enabled              bool
+	MinTopK              int
+	MaxTopK              int
+	TokenBudget          int
+	MinAnswerChunks      int
+	StrategicEnabled     bool
+	StrategicMinTopK     int
+	StrategicMaxTopK     int
+	StrategicBudgetRatio float64
+}
 
 // EvidenceGateConfig 证据门控配置。
 type EvidenceGateConfig struct {
@@ -281,6 +333,9 @@ type DegradationDebugInfo struct {
 
 // DebugTrace 完整调试链路。
 type DebugTrace struct {
+	domain.AgenticMetrics
+	RetrievalMode string `json:"retrieval_mode,omitempty"`
+	domain.TreeNavMetrics
 	RouteHits      []RouteDebugHit      `json:"route_hits,omitempty"`
 	Fusion         FusionDebugInfo      `json:"fusion,omitempty"`
 	Dedupe         DedupeDebugInfo      `json:"dedupe,omitempty"`
@@ -309,7 +364,7 @@ const (
 	// EmptyReasonAfterFusion 表示召回有结果，但融合/去重后被全部淘空。
 	EmptyReasonAfterFusion = "Empty-After-Fusion"
 	// EmptyReasonAfterFilter 表示后续重排/过滤/截断后结果为空。
-	EmptyReasonAfterFilter = "Empty-After-Filter"
+	EmptyReasonAfterFilter        = "Empty-After-Filter"
 	EmptyReasonAfterChildRetrieve = "Empty-After-Child-Retrieve" // 子文档召回后候选池为空
 	EmptyReasonAfterParentFill    = "Empty-After-Parent-Fill"    // 父文档补全后结果为空
 	EmptyReasonAfterParentBudget  = "Empty-After-Parent-Budget"  // 父文档补全超出 Token 预算
@@ -321,12 +376,12 @@ const (
 	EvidenceGateResultRefused      = "refused"       // 证据门控拒绝
 	EvidenceGateResultDegradedPass = "degraded_pass" // 证据门控降级通过
 
-	RefusalReasonNoRetrievalHit            = "No-Retrieval-Hit"                    // 无检索命中
-	RefusalReasonLowRerankConfidence       = "Low-Rerank-Confidence"               // 重排置信度过低
-	RefusalReasonInsufficientCitationCover = "Insufficient-Citation-Coverage"      // 引用覆盖不足
-	RefusalReasonContradictoryEvidence     = "Contradictory-Evidence"              // 存在矛盾证据
-	RefusalReasonOutOfKBScope              = "Out-Of-KB-Scope"                     // 超出知识库范围
-	EmptyReasonEvidenceRefusal             = "Evidence-Refusal"                    // 证据门控拒绝导致结果为空
+	RefusalReasonNoRetrievalHit            = "No-Retrieval-Hit"               // 无检索命中
+	RefusalReasonLowRerankConfidence       = "Low-Rerank-Confidence"          // 重排置信度过低
+	RefusalReasonInsufficientCitationCover = "Insufficient-Citation-Coverage" // 引用覆盖不足
+	RefusalReasonContradictoryEvidence     = "Contradictory-Evidence"         // 存在矛盾证据
+	RefusalReasonOutOfKBScope              = "Out-Of-KB-Scope"                // 超出知识库范围
+	EmptyReasonEvidenceRefusal             = "Evidence-Refusal"               // 证据门控拒绝导致结果为空
 )
 
 const (

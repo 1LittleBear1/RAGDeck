@@ -13,12 +13,14 @@ import {
   mapKnowledgeBaseAvailability,
 } from '@/services/workspace/workspace.helpers';
 import type { ActionableError, PageStatus } from '@/types/workspace';
+import { KnowledgeBaseShareModal } from './kb-share-modal';
 import { KnowledgeBaseListPage } from './knowledge-base-list-page';
 import type { WorkspaceKnowledgeBaseItem } from './knowledge-base.helpers';
 
 const ACTIVE_JOB_STATUSES = new Set(['pending', 'processing', 'retrying']);
 const FAILED_JOB_STATUSES = new Set(['failed', 'dead']);
 
+/** 「我的资料库」容器组件：聚合资料库状态摘要、创建、删除与分享弹窗。 */
 export function KnowledgeBaseListContainer() {
   const router = useRouter();
   const { user } = useAuth();
@@ -36,6 +38,8 @@ export function KnowledgeBaseListContainer() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deletingKnowledgeBaseId, setDeletingKnowledgeBaseId] = useState<number>();
+  const [shareTarget, setShareTarget] = useState<{ id: number; name: string } | null>(null);
+
   const summariesByKnowledgeBaseId = useMemo(
     () =>
       new Map(
@@ -114,7 +118,7 @@ export function KnowledgeBaseListContainer() {
       <KnowledgeBaseListPage
         canCreate={canCreateKB(user?.role)}
         canDelete={canDeleteKB(user?.role)}
-        chatAvailable={false}
+        chatAvailable
         deletingKnowledgeBaseId={deletingKnowledgeBaseId}
         error={actionableError}
         items={items}
@@ -126,8 +130,8 @@ export function KnowledgeBaseListContainer() {
           }
 
           Modal.confirm({
-            title: '删除知识库',
-            content: `确认删除“${knowledgeBase.name}”？知识库内资料将不再参与后续检索与问答。`,
+            title: '删除资料库',
+            content: `确认删除“${knowledgeBase.name}”？资料库内的文档将不再参与后续检索与问答。`,
             okText: '确认删除',
             cancelText: '取消',
             okButtonProps: { danger: true },
@@ -143,6 +147,12 @@ export function KnowledgeBaseListContainer() {
         }}
         onOpen={setSelectedBaseId}
         onRetry={retry}
+        onShare={(knowledgeBaseId) => {
+          const knowledgeBase = bases.find((base) => base.id === knowledgeBaseId);
+          if (knowledgeBase) {
+            setShareTarget({ id: knowledgeBase.id, name: knowledgeBase.name });
+          }
+        }}
         status={status}
       />
 
@@ -161,6 +171,15 @@ export function KnowledgeBaseListContainer() {
           }
         }}
       />
+
+      {shareTarget ? (
+        <KnowledgeBaseShareModal
+          open
+          kbId={shareTarget.id}
+          kbName={shareTarget.name}
+          onClose={() => setShareTarget(null)}
+        />
+      ) : null}
     </>
   );
 }

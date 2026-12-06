@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	authpkg "interview-agents/internal/auth"
+	gw "interview-agents/internal/contexts/modelgateway/application"
 	"io"
 	"net/http"
 	"sort"
@@ -19,7 +22,22 @@ import (
 const onlineRerankVersion = "online-rerank-api-v1"
 
 // OnlineReranker 通过第三方 HTTP API 执行重排，并在调用失败时降级到 Jaccard。
+type rerankRequestIDKey struct{}
+
+func WithRerankRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, rerankRequestIDKey{}, id)
+}
+
+type GatewayReranker interface {
+	Rerank(context.Context, gw.RerankRequest) (*gw.RerankResponse, error)
+}
+
+func NewGatewayReranker(g GatewayReranker, topN int) *OnlineReranker {
+	return &OnlineReranker{gateway: g, topN: max(1, topN), fallback: NewJaccardReranker(nil)}
+}
+
 type OnlineReranker struct {
+	gateway   GatewayReranker
 	endpoint  string
 	apiKey    string
 	modelName string
@@ -37,10 +55,7 @@ type onlineRerankRequest struct {
 }
 
 type onlineRerankResponse struct {
-	Results []struct {
-		Index          int     `json:"index"`
-		RelevanceScore float64 `json:"relevance_score"`
-	} `json:"results"`
+	Results []gw.Rank `json:"results"`
 }
 
 // NewOnlineReranker 创建第三方在线重排器。
@@ -93,6 +108,18 @@ func (r *OnlineReranker) Rerank(ctx context.Context, query string, chunks []*sch
 		preRanks[candidate.ID] = i + 1
 	}
 
+	if r.gateway != nil {
+		id := authpkg.GetIdentity(ctx)
+		requestID, _ := ctx.Value(rerankRequestIDKey{}).(string)
+		reply, err := r.gateway.Rerank(ctx, gw.RerankRequest{Scope: gw.Scope{TenantID: id.TenantID, UserID: uint64(id.UserID), Scene: "knowledge_rerank", RequestID: requestID}, Query: query, Documents: documents, TopN: len(documents)})
+		if err != nil {
+			return nil, err
+		}
+		if reply.Degraded {
+			return r.fallbackResult(ctx, query, chunks, errors.New("rerank_fail_open"), start)
+		}
+		return r.scored(ctx, query, chunks, candidates, preRanks, reply.Results, reply.Model, start)
+	}
 	payload, err := json.Marshal(onlineRerankRequest{Model: r.modelName, Query: query, Documents: documents, TopN: len(candidates)})
 	if err != nil {
 		return nil, fmt.Errorf("序列化在线重排请求失败: %w", err)
@@ -128,18 +155,21 @@ func (r *OnlineReranker) Rerank(ctx context.Context, query string, chunks []*sch
 		return r.fallbackResult(reqCtx, query, chunks, fmt.Errorf("在线重排响应结果为空"), start)
 	}
 
+	return r.scored(ctx, query, chunks, candidates, preRanks, apiResponse.Results, r.modelName, start)
+}
+func (r *OnlineReranker) scored(ctx context.Context, query string, chunks, candidates []*schema.Document, preRanks map[string]int, results []gw.Rank, model string, start time.Time) (*RerankResult, error) {
 	type scoredCandidate struct {
 		doc   *schema.Document
 		score float64
 	}
-	scored := make([]scoredCandidate, 0, len(apiResponse.Results))
-	seen := make(map[int]struct{}, len(apiResponse.Results))
-	for _, result := range apiResponse.Results {
+	scored := make([]scoredCandidate, 0, len(results))
+	seen := make(map[int]struct{}, len(results))
+	for _, result := range results {
 		if result.Index < 0 || result.Index >= len(candidates) {
-			return r.fallbackResult(reqCtx, query, chunks, fmt.Errorf("在线重排响应包含越界索引 %d", result.Index), start)
+			return r.fallbackResult(ctx, query, chunks, fmt.Errorf("在线重排响应包含越界索引 %d", result.Index), start)
 		}
 		if _, exists := seen[result.Index]; exists {
-			return r.fallbackResult(reqCtx, query, chunks, fmt.Errorf("在线重排响应包含重复索引 %d", result.Index), start)
+			return r.fallbackResult(ctx, query, chunks, fmt.Errorf("在线重排响应包含重复索引 %d", result.Index), start)
 		}
 		seen[result.Index] = struct{}{}
 		scored = append(scored, scoredCandidate{doc: candidates[result.Index], score: result.RelevanceScore})
@@ -157,7 +187,7 @@ func (r *OnlineReranker) Rerank(ctx context.Context, query string, chunks []*sch
 	}
 	metrics.RerankSuccess.Inc()
 	metrics.RerankLatency.Observe(latency.Seconds())
-	return &RerankResult{Documents: sortedDocs, Model: r.modelName, Version: onlineRerankVersion, Latency: latency, CandidateN: len(chunks), PreRanks: preRanks, PostRanks: postRanks}, nil
+	return &RerankResult{Documents: sortedDocs, Model: model, Version: onlineRerankVersion, Latency: latency, CandidateN: len(chunks), PreRanks: preRanks, PostRanks: postRanks}, nil
 }
 
 func (r *OnlineReranker) fallbackResult(ctx context.Context, query string, chunks []*schema.Document, cause error, start time.Time) (*RerankResult, error) {

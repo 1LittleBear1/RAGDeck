@@ -1,6 +1,8 @@
 package infrastructure
 
 import (
+	"maps"
+
 	"interview-agents/internal/contexts/document/domain"
 	"interview-agents/internal/documentparser"
 
@@ -273,7 +275,7 @@ func chunksToSchemaDocs(chunks []domain.DocumentChunk) []*schema.Document {
 		docs[i] = &schema.Document{
 			ID:       chunk.ID,
 			Content:  chunk.Content,
-			MetaData: chunk.Metadata,
+			MetaData: maps.Clone(chunk.Metadata),
 		}
 	}
 	return docs

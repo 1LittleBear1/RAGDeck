@@ -190,10 +190,12 @@ services:
       - rag-network
 
   milvus:
-    image: milvusdb/milvus:v2.4.23
+    # 从 2.4 升级前请备份 milvus-data，并使用新卷验证恢复或重建流程。
+    image: milvusdb/milvus:v2.6.26
     restart: unless-stopped
     command: ["milvus", "run", "standalone"]
     environment:
+      DEPLOY_MODE: STANDALONE
       ETCD_USE_EMBED: "true"
       COMMON_STORAGETYPE: local
     ports:
@@ -211,7 +213,7 @@ services:
       - rag-network
 
   attu:
-    image: zilliz/attu:v2.4.12
+    image: zilliz/attu:v2.6.5
     restart: unless-stopped
     ports:
       - "8001:3000"  # Milvus 管理UI，非应用必须；需要时取消注释即可访问

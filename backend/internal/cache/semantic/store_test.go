@@ -3,267 +3,28 @@ package semantic
 import (
 	"context"
 	"encoding/json"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 )
 
-type fakeRedis struct {
-	values    map[string]string
-	expiresAt map[string]time.Time
-	zsets     map[string][]redis.Z
-	sets      map[string]map[string]struct{}
-}
-
-func newFakeRedis() *fakeRedis {
-	return &fakeRedis{
-		values:    make(map[string]string),
-		expiresAt: make(map[string]time.Time),
-		zsets:     make(map[string][]redis.Z),
-		sets:      make(map[string]map[string]struct{}),
-	}
-}
-
-func (f *fakeRedis) Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
-	cmd := redis.NewStatusCmd(ctx)
-	str, ok := value.(string)
-	if !ok {
-		bytes, bytesOK := value.([]byte)
-		if bytesOK {
-			str = string(bytes)
+func testRedis(t *testing.T) (*redis.Client, *miniredis.Miniredis) {
+	t.Helper()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
 		}
-	}
-	f.values[key] = str
-	if expiration > 0 {
-		f.expiresAt[key] = time.Now().UTC().Add(expiration)
-	}
-	cmd.SetVal("OK")
-	return cmd
-}
-
-func (f *fakeRedis) Get(ctx context.Context, key string) *redis.StringCmd {
-	cmd := redis.NewStringCmd(ctx)
-	value, ok := f.values[key]
-	if !ok {
-		cmd.SetErr(redis.Nil)
-		return cmd
-	}
-	cmd.SetVal(value)
-	return cmd
-}
-
-func (f *fakeRedis) Del(ctx context.Context, keys ...string) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	var deleted int64
-	for _, key := range keys {
-		if _, ok := f.values[key]; ok {
-			delete(f.values, key)
-			delete(f.expiresAt, key)
-			deleted++
-		}
-		if _, ok := f.zsets[key]; ok {
-			delete(f.zsets, key)
-			delete(f.expiresAt, key)
-			deleted++
-		}
-		if _, ok := f.sets[key]; ok {
-			delete(f.sets, key)
-			delete(f.expiresAt, key)
-			deleted++
-		}
-	}
-	cmd.SetVal(deleted)
-	return cmd
-}
-
-func (f *fakeRedis) ZAdd(ctx context.Context, key string, members ...redis.Z) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	items := append([]redis.Z(nil), f.zsets[key]...)
-	for _, member := range members {
-		replaced := false
-		for i := range items {
-			if items[i].Member == member.Member {
-				items[i] = member
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			items = append(items, member)
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Score < items[j].Score
 	})
-	f.zsets[key] = items
-	cmd.SetVal(int64(len(members)))
-	return cmd
-}
-
-func (f *fakeRedis) ZRemRangeByRank(ctx context.Context, key string, start, stop int64) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	items := append([]redis.Z(nil), f.zsets[key]...)
-	if len(items) == 0 {
-		cmd.SetVal(0)
-		return cmd
-	}
-	if start < 0 {
-		start = 0
-	}
-	if stop >= int64(len(items)) {
-		stop = int64(len(items) - 1)
-	}
-	if start > stop {
-		cmd.SetVal(0)
-		return cmd
-	}
-	removed := stop - start + 1
-	filtered := make([]redis.Z, 0, len(items)-int(removed))
-	filtered = append(filtered, items[:start]...)
-	filtered = append(filtered, items[stop+1:]...)
-	f.zsets[key] = filtered
-	cmd.SetVal(removed)
-	return cmd
-}
-
-func (f *fakeRedis) ZRevRange(ctx context.Context, key string, start, stop int64) *redis.StringSliceCmd {
-	cmd := redis.NewStringSliceCmd(ctx)
-	items := append([]redis.Z(nil), f.zsets[key]...)
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Score > items[j].Score
-	})
-	if len(items) == 0 {
-		cmd.SetVal([]string{})
-		return cmd
-	}
-	if stop < 0 || stop >= int64(len(items)) {
-		stop = int64(len(items) - 1)
-	}
-	if start < 0 {
-		start = 0
-	}
-	if start > stop {
-		cmd.SetVal([]string{})
-		return cmd
-	}
-	values := make([]string, 0, stop-start+1)
-	for _, item := range items[start : stop+1] {
-		values = append(values, item.Member.(string))
-	}
-	cmd.SetVal(values)
-	return cmd
-}
-
-func (f *fakeRedis) ZCard(ctx context.Context, key string) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	cmd.SetVal(int64(len(f.zsets[key])))
-	return cmd
-}
-
-func (f *fakeRedis) Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd {
-	cmd := redis.NewBoolCmd(ctx)
-	if expiration > 0 {
-		f.expiresAt[key] = time.Now().UTC().Add(expiration)
-	}
-	cmd.SetVal(true)
-	return cmd
-}
-
-func (f *fakeRedis) TTL(ctx context.Context, key string) *redis.DurationCmd {
-	cmd := redis.NewDurationCmd(ctx, time.Second)
-	exp, ok := f.expiresAt[key]
-	if !ok {
-		cmd.SetVal(-1)
-		return cmd
-	}
-	cmd.SetVal(time.Until(exp))
-	return cmd
-}
-
-func (f *fakeRedis) Incr(ctx context.Context, key string) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	cmd.SetVal(1)
-	return cmd
-}
-
-func (f *fakeRedis) SAdd(ctx context.Context, key string, members ...interface{}) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	if _, ok := f.sets[key]; !ok {
-		f.sets[key] = make(map[string]struct{})
-	}
-	var added int64
-	for _, member := range members {
-		token := strings.TrimSpace(memberToString(member))
-		if token == "" {
-			continue
-		}
-		if _, exists := f.sets[key][token]; exists {
-			continue
-		}
-		f.sets[key][token] = struct{}{}
-		added++
-	}
-	cmd.SetVal(added)
-	return cmd
-}
-
-func (f *fakeRedis) SMembers(ctx context.Context, key string) *redis.StringSliceCmd {
-	cmd := redis.NewStringSliceCmd(ctx)
-	set, ok := f.sets[key]
-	if !ok || len(set) == 0 {
-		cmd.SetVal([]string{})
-		return cmd
-	}
-	values := make([]string, 0, len(set))
-	for value := range set {
-		values = append(values, value)
-	}
-	sort.Strings(values)
-	cmd.SetVal(values)
-	return cmd
-}
-
-func (f *fakeRedis) SRem(ctx context.Context, key string, members ...interface{}) *redis.IntCmd {
-	cmd := redis.NewIntCmd(ctx)
-	set, ok := f.sets[key]
-	if !ok || len(set) == 0 {
-		cmd.SetVal(0)
-		return cmd
-	}
-	var removed int64
-	for _, member := range members {
-		token := strings.TrimSpace(memberToString(member))
-		if token == "" {
-			continue
-		}
-		if _, exists := set[token]; exists {
-			delete(set, token)
-			removed++
-		}
-	}
-	if len(set) == 0 {
-		delete(f.sets, key)
-	}
-	cmd.SetVal(removed)
-	return cmd
-}
-
-func memberToString(value interface{}) string {
-	switch v := value.(type) {
-	case string:
-		return v
-	case []byte:
-		return string(v)
-	default:
-		return ""
-	}
+	return client, server
 }
 
 func TestScopeKeyNormalizesScope(t *testing.T) {
-	key, err := ScopeKey(Scope{
+	key, err := ScopeKey(Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:        12,
 		KBIDs:           []uint64{9, 2, 9, 4},
 		StrategyVersion: "phase4-semantic-v1",
@@ -272,14 +33,17 @@ func TestScopeKeyNormalizesScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScopeKey failed: %v", err)
 	}
-	expected := "rag:semantic_cache:scope:t12:k2-4-9:sphase4-semantic-v1:qretrieve"
-	if key != expected {
-		t.Fatalf("ScopeKey = %q, want %q", key, expected)
+	expected, err := ScopeKey(Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a", TenantID: 12, KBIDs: []uint64{2, 4, 9}, StrategyVersion: "phase4-semantic-v1", QueryType: "retrieve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != expected || !strings.HasPrefix(key, KeyPrefix+":scope:t12:k2-4-9:f") {
+		t.Fatalf("不稳定的范围键 %q, %q", key, expected)
 	}
 }
 
 func TestBuildEntryIDStable(t *testing.T) {
-	scope := Scope{
+	scope := Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:        1,
 		KBIDs:           []uint64{3, 2},
 		StrategyVersion: "phase4-semantic-v1",
@@ -289,7 +53,7 @@ func TestBuildEntryIDStable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildEntryID failed: %v", err)
 	}
-	id2, err := BuildEntryID(Scope{
+	id2, err := BuildEntryID(Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:        1,
 		KBIDs:           []uint64{2, 3},
 		StrategyVersion: "phase4-semantic-v1",
@@ -304,7 +68,7 @@ func TestBuildEntryIDStable(t *testing.T) {
 }
 
 func TestEncodeDecodeEntry(t *testing.T) {
-	entry := &Entry{
+	entry := &Entry{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		EntryID:          "entry-1",
 		TenantID:         1,
 		KBScope:          "2-3",
@@ -313,12 +77,12 @@ func TestEncodeDecodeEntry(t *testing.T) {
 		RetrieverVersion: "phase1-dense-v1",
 		QueryType:        "retrieve",
 		Query:            "cache me",
-		QueryEmbedding:   []float32{0.1, 0.2, 0.3},
-		ResponsePayload:  json.RawMessage(`{"items":[{"content":"doc"}]}`),
-		ResultPayload:    ResultPayloadTag,
-		TopK:             5,
-		CreatedAt:        time.Now().UTC(),
-		ExpiresAt:        time.Now().UTC().Add(15 * time.Minute),
+
+		ResponsePayload: json.RawMessage(`{"items":[{"content":"doc"}]}`),
+		ResultPayload:   ResultPayloadTag,
+		TopK:            5,
+		CreatedAt:       time.Now().UTC(),
+		ExpiresAt:       time.Now().UTC().Add(15 * time.Minute),
 	}
 	data, err := EncodeEntry(entry)
 	if err != nil {
@@ -333,76 +97,66 @@ func TestEncodeDecodeEntry(t *testing.T) {
 	}
 }
 
-func TestStorePutGetCandidatesTouchAndDeleteScope(t *testing.T) {
-	fake := newFakeRedis()
+func TestStorePutGetExactTouchAndDeleteScope(t *testing.T) {
+	fake, _ := testRedis(t)
 	store := NewStore(fake)
 	now := time.Date(2026, 6, 5, 10, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return now }
 
-	scope := Scope{
+	scope := Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:        12,
 		KBIDs:           []uint64{5, 1},
 		StrategyVersion: "phase4-semantic-v1",
 		QueryType:       "retrieve",
 	}
-	entry := &Entry{
+	entry := &Entry{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:         12,
 		KBIDs:            []uint64{1, 5},
 		StrategyVersion:  "phase4-semantic-v1",
 		RetrieverVersion: "phase1-dense-v1",
 		QueryType:        "retrieve",
 		Query:            "what is semantic cache",
-		QueryEmbedding:   []float32{0.1, 0.9},
-		ResponsePayload:  json.RawMessage(`{"items":[{"content":"semantic cache intro"}]}`),
-		ResultPayload:    ResultPayloadTag,
-		TopK:             5,
+
+		ResponsePayload: json.RawMessage(`{"items":[{"content":"semantic cache intro"}]}`),
+		ResultPayload:   ResultPayloadTag,
+		TopK:            5,
 	}
-	if err := store.Put(context.Background(), scope, entry, 15*time.Minute, 5); err != nil {
+	if err := store.PutExact(context.Background(), scope, entry, 15*time.Minute, 5); err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
 
-	result, err := store.GetCandidates(context.Background(), scope, 3)
-	if err != nil {
-		t.Fatalf("GetCandidates failed: %v", err)
+	result, err := store.GetExact(context.Background(), scope, entry.Query, entry.TopK)
+	if err != nil || result == nil || result.EntryID == "" || !strings.Contains(string(result.ResponsePayload), "semantic cache intro") {
+		t.Fatalf("精确读取失败 %v %v", result, err)
 	}
-	if result.CandidateCount != 1 {
-		t.Fatalf("expected 1 candidate, got %d", result.CandidateCount)
-	}
-	if result.Candidates[0].EntryID == "" {
-		t.Fatal("expected entry id to be generated")
-	}
-	if !strings.Contains(string(result.Candidates[0].ResponsePayload), "semantic cache intro") {
-		t.Fatalf("unexpected payload: %s", string(result.Candidates[0].ResponsePayload))
-	}
-
 	store.now = func() time.Time { return now.Add(5 * time.Minute) }
-	if err := store.Touch(context.Background(), result.Candidates[0], 15*time.Minute); err != nil {
+	if err := store.TouchExact(context.Background(), result, 15*time.Minute); err != nil {
 		t.Fatalf("Touch failed: %v", err)
 	}
-	touched, err := store.GetCandidates(context.Background(), scope, 1)
+	touched, err := store.GetExact(context.Background(), scope, entry.Query, entry.TopK)
 	if err != nil {
 		t.Fatalf("GetCandidates after touch failed: %v", err)
 	}
-	if touched.Candidates[0].HitCount != 1 {
-		t.Fatalf("expected hit_count=1, got %d", touched.Candidates[0].HitCount)
+	if touched.HitCount != 1 {
+		t.Fatalf("expected hit_count=1, got %d", touched.HitCount)
 	}
 
 	if err := store.DeleteScope(context.Background(), scope); err != nil {
 		t.Fatalf("DeleteScope failed: %v", err)
 	}
-	deleted, err := store.GetCandidates(context.Background(), scope, 3)
+	deleted, err := store.GetExact(context.Background(), scope, entry.Query, entry.TopK)
 	if err != nil {
 		t.Fatalf("GetCandidates after delete failed: %v", err)
 	}
-	if deleted.CandidateCount != 0 {
-		t.Fatalf("expected empty scope after delete, got %d", deleted.CandidateCount)
+	if deleted != nil {
+		t.Fatalf("expected empty scope after delete, got %v", deleted)
 	}
 }
 
 func TestStorePutEvictsOldestEntriesWhenScopeIsFull(t *testing.T) {
-	fake := newFakeRedis()
+	fake, _ := testRedis(t)
 	store := NewStore(fake)
-	scope := Scope{
+	scope := Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:        9,
 		KBIDs:           []uint64{7},
 		StrategyVersion: "phase4-semantic-v1",
@@ -413,49 +167,45 @@ func TestStorePutEvictsOldestEntriesWhenScopeIsFull(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		current := baseTime.Add(time.Duration(i) * time.Minute)
 		store.now = func() time.Time { return current }
-		entry := &Entry{
+		entry := &Entry{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 			TenantID:         9,
 			KBIDs:            []uint64{7},
 			StrategyVersion:  "phase4-semantic-v1",
 			RetrieverVersion: "phase1-dense-v1",
 			QueryType:        "retrieve",
 			Query:            "query-" + string(rune('A'+i)),
-			QueryEmbedding:   []float32{float32(i + 1)},
-			ResponsePayload:  json.RawMessage(`{"items":[{"content":"doc"}]}`),
-			ResultPayload:    ResultPayloadTag,
-			TopK:             5,
+
+			ResponsePayload: json.RawMessage(`{"items":[{"content":"doc"}]}`),
+			ResultPayload:   ResultPayloadTag,
+			TopK:            5,
 		}
-		if err := store.Put(context.Background(), scope, entry, 15*time.Minute, 2); err != nil {
+		if err := store.PutExact(context.Background(), scope, entry, 15*time.Minute, 2); err != nil {
 			t.Fatalf("Put #%d failed: %v", i, err)
 		}
 	}
 
-	result, err := store.GetCandidates(context.Background(), scope, 5)
-	if err != nil {
-		t.Fatalf("GetCandidates failed: %v", err)
-	}
-	if result.CandidateCount != 2 {
-		t.Fatalf("expected 2 candidates after eviction, got %d", result.CandidateCount)
-	}
-	if result.Candidates[0].Query != "query-C" || result.Candidates[1].Query != "query-B" {
-		t.Fatalf("unexpected candidate order after eviction: %+v", []string{result.Candidates[0].Query, result.Candidates[1].Query})
+	for i, q := range []string{"query-A", "query-B", "query-C"} {
+		result, err := store.GetExact(context.Background(), scope, q, 5)
+		if err != nil || (result == nil) != (i == 0) {
+			t.Fatalf("淘汰错误 %s: %v %v", q, result, err)
+		}
 	}
 }
 
 func TestStoreDeleteByKnowledgeBaseInvalidatesAllRelatedScopes(t *testing.T) {
-	fake := newFakeRedis()
+	fake, _ := testRedis(t)
 	store := NewStore(fake)
 	store.now = func() time.Time {
 		return time.Date(2026, 6, 8, 10, 0, 0, 0, time.UTC)
 	}
 
-	scopeA := Scope{
+	scopeA := Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:        12,
 		KBIDs:           []uint64{1, 2},
 		StrategyVersion: "phase4-semantic-v1",
 		QueryType:       "general",
 	}
-	scopeB := Scope{
+	scopeB := Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a",
 		TenantID:        12,
 		KBIDs:           []uint64{2},
 		StrategyVersion: "phase4-semantic-v1",
@@ -468,10 +218,10 @@ func TestStoreDeleteByKnowledgeBaseInvalidatesAllRelatedScopes(t *testing.T) {
 		RetrieverVersion: "phase1-dense-v1",
 		QueryType:        "general",
 		Query:            "cache for kb 1+2",
-		QueryEmbedding:   []float32{0.1, 0.2},
-		ResponsePayload:  json.RawMessage(`{"items":[{"content":"doc-a"}]}`),
-		ResultPayload:    ResultPayloadTag,
-		TopK:             5,
+
+		ResponsePayload: json.RawMessage(`{"items":[{"content":"doc-a"}]}`),
+		ResultPayload:   ResultPayloadTag,
+		TopK:            5,
 	}
 	entryB := &Entry{
 		TenantID:         12,
@@ -480,15 +230,15 @@ func TestStoreDeleteByKnowledgeBaseInvalidatesAllRelatedScopes(t *testing.T) {
 		RetrieverVersion: "phase1-dense-v1",
 		QueryType:        "general",
 		Query:            "cache for kb 2",
-		QueryEmbedding:   []float32{0.3, 0.4},
-		ResponsePayload:  json.RawMessage(`{"items":[{"content":"doc-b"}]}`),
-		ResultPayload:    ResultPayloadTag,
-		TopK:             5,
+
+		ResponsePayload: json.RawMessage(`{"items":[{"content":"doc-b"}]}`),
+		ResultPayload:   ResultPayloadTag,
+		TopK:            5,
 	}
-	if err := store.Put(context.Background(), scopeA, entryA, 15*time.Minute, 10); err != nil {
+	if err := store.PutExact(context.Background(), scopeA, entryA, 15*time.Minute, 10); err != nil {
 		t.Fatalf("Put scopeA failed: %v", err)
 	}
-	if err := store.Put(context.Background(), scopeB, entryB, 15*time.Minute, 10); err != nil {
+	if err := store.PutExact(context.Background(), scopeB, entryB, 15*time.Minute, 10); err != nil {
 		t.Fatalf("Put scopeB failed: %v", err)
 	}
 
@@ -496,18 +246,206 @@ func TestStoreDeleteByKnowledgeBaseInvalidatesAllRelatedScopes(t *testing.T) {
 		t.Fatalf("DeleteByKnowledgeBase failed: %v", err)
 	}
 
-	lookupA, err := store.GetCandidates(context.Background(), scopeA, 5)
+	lookupA, err := store.GetExact(context.Background(), scopeA, entryA.Query, 5)
 	if err != nil {
 		t.Fatalf("GetCandidates scopeA failed: %v", err)
 	}
-	if lookupA.CandidateCount != 0 {
-		t.Fatalf("scopeA should be empty after KB invalidation, got %d", lookupA.CandidateCount)
+	if lookupA != nil {
+		t.Fatalf("scopeA should be empty after KB invalidation, got %v", lookupA)
 	}
-	lookupB, err := store.GetCandidates(context.Background(), scopeB, 5)
+	lookupB, err := store.GetExact(context.Background(), scopeB, entryB.Query, 5)
 	if err != nil {
 		t.Fatalf("GetCandidates scopeB failed: %v", err)
 	}
-	if lookupB.CandidateCount != 0 {
-		t.Fatalf("scopeB should be empty after KB invalidation, got %d", lookupB.CandidateCount)
+	if lookupB != nil {
+		t.Fatalf("scopeB should be empty after KB invalidation, got %v", lookupB)
+	}
+}
+
+func TestFingerprintDimensionsAndVersionFence(t *testing.T) {
+	client, _ := testRedis(t)
+	store := NewStore(client)
+	previous := DefaultStore()
+	SetDefaultStore(store)
+	t.Cleanup(func() { SetDefaultStore(previous) })
+	ctx := context.Background()
+	base := Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a", TenantID: 1, KBIDs: []uint64{2}, StrategyVersion: "v1", QueryType: "normal"}
+	version := func(kb uint64) string {
+		v, err := store.CollectionVersion(ctx, 1, []uint64{kb}, "集合")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	base.CollectionVersion = version(2)
+	key, err := ScopeKey(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := BuildEntryID(base, "请求", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*Scope){func(s *Scope) { s.CollectionVersion = "v2" }, func(s *Scope) { s.StrategyProfile = "candidate" }, func(s *Scope) { s.MetadataFilterDigest = "filter" }, func(s *Scope) { s.PermissionDigest = "perm" }} {
+		next := base
+		mutate(&next)
+		other, err := ScopeKey(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherID, err := BuildEntryID(next, "请求", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if other == key || otherID == id {
+			t.Fatal("指纹变更未隔离键")
+		}
+	}
+	unrelated := version(3)
+	if err := InvalidateKnowledgeBase(ctx, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if version(2) == base.CollectionVersion || version(3) != unrelated {
+		t.Fatal("知识库失效范围错误")
+	}
+	if err := InvalidateIndex(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if version(3) == unrelated {
+		t.Fatal("索引切换未更新版本")
+	}
+}
+func TestTouchRenewsIndexesAndDoesNotResurrect(t *testing.T) {
+	client, server := testRedis(t)
+	store := NewStore(client)
+	ctx := context.Background()
+	scope := Scope{CollectionVersion: "v", StrategyProfile: "balanced", MetadataFilterDigest: "none", PermissionDigest: "a", TenantID: 1, KBIDs: []uint64{2, 3}, StrategyVersion: "v1", QueryType: "general"}
+	entry := &Entry{TenantID: 1, KBIDs: scope.KBIDs, StrategyVersion: "v1", QueryType: "general", Query: "测试", ResponsePayload: json.RawMessage("{}"), TopK: 1}
+	if err := store.PutExact(ctx, scope, entry, time.Minute, 10); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(50 * time.Second)
+	if err := store.TouchExact(ctx, entry, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(25 * time.Second)
+	_, err := ScopeKey(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kb := range scope.KBIDs {
+		idx, err := KnowledgeBaseScopeIndexKey(1, kb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !server.Exists(idx) {
+			t.Fatalf("反向索引已过期 %s", idx)
+		}
+	}
+	result, err := store.GetExact(ctx, scope, entry.Query, entry.TopK)
+	if err != nil || result == nil {
+		t.Fatalf("续期后候选 %v, %v", result, err)
+	}
+	entryKey, err := EntryKey(entry.EntryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Del(entryKey)
+	result, err = store.GetExact(ctx, scope, entry.Query, entry.TopK)
+	if err != nil || result != nil {
+		t.Fatalf("僵尸候选 %v, %v", result, err)
+	}
+	if err := store.TouchExact(ctx, entry, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if server.Exists(entryKey) {
+		t.Fatal("续期复活了失效条目")
+	}
+}
+
+func TestInvalidateKnowledgeBaseRejectsZeroKBWithoutIncrement(t *testing.T) {
+	client, server := testRedis(t)
+	SetDefaultStore(NewStore(client))
+	t.Cleanup(func() { SetDefaultStore(nil) })
+
+	if err := InvalidateKnowledgeBase(context.Background(), 1, 0); err == nil {
+		t.Fatal("kb_id 为 0 时应返回错误")
+	}
+	if server.Exists(kbVersionKey(1, 0)) {
+		t.Fatal("kb_id 为 0 时不应写入版本号键")
+	}
+}
+
+func TestExactLateFillAndIndexTTL(t *testing.T) {
+	cl, srv := testRedis(t)
+	st := NewStore(cl)
+	previous := DefaultStore()
+	SetDefaultStore(st)
+	t.Cleanup(func() { SetDefaultStore(previous) })
+	ctx := context.Background()
+	s := Scope{TenantID: 9, KBIDs: []uint64{7, 8}, StrategyVersion: "v1", QueryType: "faq", StrategyProfile: "standard", PermissionDigest: "user", MetadataFilterDigest: "none"}
+	version := func() string {
+		v, err := st.CollectionVersion(ctx, s.TenantID, s.KBIDs, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	s.CollectionVersion = version()
+	put := func(key Scope, q string, ttl time.Duration) *Entry {
+		e := &Entry{Query: q, TopK: 5, ResponsePayload: json.RawMessage("{}")}
+		if err := st.PutExact(ctx, key, e, ttl, 3); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	put(s, "长", time.Hour)
+	short := put(s, "短", time.Minute)
+	if err := st.TouchExact(ctx, short, 2*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	scopeKey, err := ScopeKey(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{scopeKey}
+	for _, id := range s.KBIDs {
+		k, err := KnowledgeBaseScopeIndexKey(9, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	for _, k := range keys {
+		if ttl := srv.TTL(k); ttl != time.Hour {
+			t.Fatalf("共享索引 %s TTL 被缩短: %v", k, ttl)
+		}
+	}
+	if err := InvalidateKnowledgeBase(ctx, 9, 7); err != nil {
+		t.Fatal(err)
+	}
+	fresh := s
+	fresh.CollectionVersion = version()
+	put(s, "迟到", time.Hour)
+	got, err := st.GetExact(ctx, fresh, "迟到", 5)
+	if err != nil || got != nil {
+		t.Fatalf("迟到回填跨越版本 %v %v", got, err)
+	}
+}
+
+func TestExactScopeRejectsMissingDimensions(t *testing.T) {
+	s := Scope{TenantID: 1, KBIDs: []uint64{2}, PermissionDigest: "p", CollectionVersion: "v", MetadataFilterDigest: "none", StrategyProfile: "standard", StrategyVersion: "s", QueryType: "general"}
+	for _, breakScope := range []func(*Scope){func(x *Scope) { x.PermissionDigest = "" }, func(x *Scope) { x.MetadataFilterDigest = "" }, func(x *Scope) { x.CollectionVersion = "" }, func(x *Scope) { x.StrategyVersion = "" }, func(x *Scope) { x.StrategyProfile = "" }, func(x *Scope) { x.QueryType = "" }, func(x *Scope) { x.KBIDs = []uint64{0} }, func(x *Scope) { x.TenantID = 0 }} {
+		bad := s
+		breakScope(&bad)
+		if bad.Validate() == nil {
+			t.Fatal(bad)
+		}
+	}
+	if _, err := BuildEntryID(s, " ?! ", 5); err == nil {
+		t.Fatal("没有实质文本也有缓存键")
+	}
+	if _, err := BuildEntryID(s, "保价", 0); err == nil {
+		t.Fatal("无效 TopK 也有缓存键")
 	}
 }

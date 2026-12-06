@@ -58,6 +58,8 @@ func MigrateRAGDatabase(db *gorm.DB) error {
 	return db.AutoMigrate(
 		&model.KBKnowledgeBase{},
 		&model.KBDocument{},
+		&model.KBDocumentVersion{}, &model.KBDocumentChunkSnapshot{},
+		&model.KBDocumentOutlineNode{},
 		&model.KBIngestJob{},
 		&model.KBJobOperationLog{},
 		&model.KBIndexRegistry{},

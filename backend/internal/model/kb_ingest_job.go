@@ -76,13 +76,15 @@ type (
 	// _KBIngestJob 摄入任务的 DAO 类型，封装 kb_ingest_job 表的读写。
 	_KBIngestJob struct{}
 	// KBIngestJob 摄入任务模型，记录任务状态、重试信息、清洗报告与质量评级。
-	KBIngestJob  struct {
+	KBIngestJob struct {
 		ID              uint64            `json:"id" gorm:"primaryKey;autoIncrement"`
 		TenantID        uint64            `json:"tenant_id" gorm:"index"`
 		KbID            uint64            `json:"kb_id" gorm:"index;not null"`
+		SnapshotVersion uint32            `gorm:"not null;default:0" json:"snapshot_version"`
+		LeaseUntil      *time.Time        `gorm:"precision:3;index:idx_kb_ingest_job_status_lease,priority:2" json:"lease_until,omitempty"`
 		DocumentID      uint64            `json:"document_id" gorm:"index;not null"`
 		UserID          uint              `json:"user_id" gorm:"index;not null"`
-		Status          KBIngestJobStatus `json:"status" gorm:"size:20;not null;default:'pending';index"`
+		Status          KBIngestJobStatus `json:"status" gorm:"index:idx_kb_ingest_job_status_lease,priority:1;size:20;not null;default:'pending';index"`
 		RetryCount      int               `json:"retry_count" gorm:"default:0"`
 		ErrorMsg        string            `json:"error_msg" gorm:"size:500"`
 		NextRetryAt     *time.Time        `json:"next_retry_at" gorm:"index"`
@@ -594,4 +596,82 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// 租约使用毫秒精度的截止时间作为抢占凭据，旧任务的空租约可直接接管。
+func (d *_KBIngestJob) ClaimForProcessingWithLease(id uint64, duration time.Duration) (*time.Time, error) {
+	if duration <= 0 {
+		return nil, fmt.Errorf("租约必须大于零")
+	}
+	now := time.Now().Truncate(time.Millisecond)
+	until := now.Add(duration).Truncate(time.Millisecond)
+	r := getDB().Model(&KBIngestJob{}).Where("id = ?", id).Where("(status IN ? AND (next_retry_at IS NULL OR next_retry_at <= ?)) OR (status = ? AND (lease_until IS NULL OR lease_until <= ?))", []KBIngestJobStatus{KBIngestJobStatusPending, KBIngestJobStatusRetrying}, now, KBIngestJobStatusProcessing, now).Updates(map[string]any{
+		"status":        KBIngestJobStatusProcessing,
+		"started_at":    now,
+		"finished_at":   nil,
+		"next_retry_at": nil,
+		"lease_until":   until,
+	})
+	if r.Error != nil || r.RowsAffected == 0 {
+		return nil, r.Error
+	}
+	return &until, nil
+}
+
+// 用本次抢占的 started_at 作凭据，避免旧 Worker 续租或覆盖接管者的终态。
+func (d *_KBIngestJob) RenewLease(id uint64, started time.Time, duration time.Duration) error {
+	r := getDB().Model(&KBIngestJob{}).Where("id=? AND status=? AND started_at=?", id, KBIngestJobStatusProcessing, started).Update("lease_until", time.Now().Add(duration).Truncate(time.Millisecond))
+	if r.Error != nil {
+		return r.Error
+	}
+	if r.RowsAffected != 1 {
+		return fmt.Errorf("任务租约已转移: %d", id)
+	}
+	return nil
+}
+func (d *_KBIngestJob) FinishLease(job *KBIngestJob, started time.Time, status KBIngestJobStatus, code, detail string, retry *time.Time, count int) error {
+	return getDB().Transaction(func(tx *gorm.DB) error {
+		fields := map[string]any{
+			"status":            status,
+			"lease_until":       nil,
+			"next_retry_at":     retry,
+			"error_msg":         detail,
+			"last_error_code":   code,
+			"last_error_detail": detail,
+			"finished_at":       time.Now(),
+		}
+		if retry != nil {
+			fields["retry_count"] = gorm.Expr("retry_count + 1")
+		}
+		r := tx.Model(&KBIngestJob{}).Where("id=? AND status=? AND started_at=?", job.ID, KBIngestJobStatusProcessing, started).Updates(fields)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return fmt.Errorf("任务已取消或被接管: %d", job.ID)
+		}
+		if status == KBIngestJobStatusCompleted {
+			if job.SnapshotVersion != 0 {
+				return nil
+			}
+			return tx.Model(&KBDocument{}).Where("id=? AND active_version=0 AND deleted=0", job.DocumentID).Updates(map[string]any{
+				"status":      KBDocumentStatusCompleted,
+				"chunk_count": count,
+				"error_msg":   "",
+			}).Error
+		}
+		if job.SnapshotVersion != 0 {
+			state := "failed"
+			if retry != nil {
+				state = "staging"
+			}
+			if err := tx.Model(&KBDocumentVersion{}).Where("document_id=? AND version=? AND status IN ?", job.DocumentID, job.SnapshotVersion, []string{"staging", "failed"}).Updates(map[string]any{
+				"status":    state,
+				"error_msg": detail,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return KBDocumentDao.UpdateStagingStatus(tx, job.DocumentID, job.SnapshotVersion, KBDocumentStatusFailed, detail)
+	})
 }

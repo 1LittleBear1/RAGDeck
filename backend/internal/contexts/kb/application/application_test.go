@@ -363,3 +363,21 @@ func TestDocumentCommandService_Upload_Reused(t *testing.T) {
 		t.Fatalf("expected document_id=10, got %d", result.DocumentID)
 	}
 }
+
+func (m *mockDocRepo) StageUpload(context.Context, uint64, *domain.Document, *domain.IngestJob) (domain.UploadReservation, error) {
+	return domain.UploadReservation{}, errors.New("未配置上传桩")
+}
+func (m *mockDocRepo) SetUploadState(ctx context.Context, id uint64, version uint32, status domain.DocumentStatus, detail string) error {
+	return m.UpdateStatus(ctx, id, status, detail)
+}
+
+func (m *mockDocRepo) FailEnqueue(context.Context, *domain.IngestJob, domain.JobStatus, string) error {
+	return nil
+}
+
+func TestConcurrentUploadObjectKeys(t *testing.T) {
+	first := buildObjectKey(1, "same.txt")
+	if first == buildObjectKey(1, "same.txt") {
+		t.Fatalf("两次上传共享了源文件 %s", first)
+	}
+}

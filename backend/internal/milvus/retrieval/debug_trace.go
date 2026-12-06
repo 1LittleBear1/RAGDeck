@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"fmt"
+	"interview-agents/internal/contexts/retrieval/domain"
 	"strings"
 
 	"github.com/cloudwego/eino/schema"
@@ -105,6 +106,9 @@ type DegradationDebugInfo struct {
 
 // DebugTrace 完整的检索调试追踪，记录混合检索流水线各阶段的执行细节。
 type DebugTrace struct {
+	domain.AgenticMetrics
+	RetrievalMode string `json:"retrieval_mode,omitempty"`
+	domain.TreeNavMetrics
 	RouteHits      []RouteDebugHit      `json:"route_hits,omitempty"`
 	Fusion         FusionDebugInfo      `json:"fusion,omitempty"`
 	Dedupe         DedupeDebugInfo      `json:"dedupe,omitempty"`

@@ -1,7 +1,6 @@
 package kb
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -398,4 +397,3 @@ func sanitizeEvalDatasetFileName(name string) string {
 }
 
 // 确保 bytes 包被使用（readEvalCaseImportPayload 中可能间接使用）。
-var _ = bytes.NewBuffer

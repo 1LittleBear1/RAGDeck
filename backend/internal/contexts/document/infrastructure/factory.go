@@ -26,6 +26,6 @@ func NewIngestServiceFromGlobals(ctxOptions domain.ContextOptions) (*application
 		NewCollectionResolverAdapter(),
 		NewDocumentRecordAdapter(),
 		NewKnowledgeBaseAdapter(),
-		ctxOptions,
+		ctxOptions, versionSnapshotAdapter{indexer: manager.GetIndexerService()},
 	), nil
 }

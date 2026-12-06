@@ -28,11 +28,19 @@ func GetPhase4Acceptance(ctx context.Context, c *app.RequestContext) {
 
 	now := time.Now().UTC()
 	since := now.Add(-24 * time.Hour)
-	retrieveLogs, _ := model.KBRetrieveLogDao.ListByCreatedAt(since, now, nil)
+	retrieveLogs, err := model.KBRetrieveLogDao.ListByCreatedAt(since, now, nil)
+	if err != nil {
+		response.InternalServerError(ctx, c, "无法读取治理验收数据")
+		return
+	}
 	releaseSummary := buildReleaseSummary(24*60, since, retrieveLogs)
 
 	gateSvc := governanceinfra.NewGateService()
-	gateResult, _ := gateSvc.EvaluatePhase4Acceptance(ctx, since, now)
+	gateResult, err := gateSvc.EvaluatePhase4Acceptance(ctx, since, now)
+	if err != nil {
+		response.InternalServerError(ctx, c, "无法读取治理验收数据")
+		return
+	}
 	gate := govinterfaces.ToGateResponse(gateResult)
 	accepted := gate.Passed && !releaseSummary.RollbackRecommended
 

@@ -2,6 +2,9 @@ package ragqueue
 
 import (
 	"context"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"interview-agents/internal/model"
 	"testing"
 
 	"interview-agents/internal/milvus/chunkmeta"
@@ -88,5 +91,93 @@ func TestSummarizeKnowledgeChunksCapturesChunkingStats(t *testing.T) {
 	}
 	if stats.MarkdownStructureChunkCount != 1 {
 		t.Fatalf("expected markdown structure chunk count 1, got %d", stats.MarkdownStructureChunkCount)
+	}
+}
+
+func TestIngestRedeliveryInvalidatesOnlyCompletedJob(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := db.AutoMigrate(&model.KBIngestJob{}); err != nil {
+		t.Fatal(err)
+	}
+	model.SetDBGetter(func() *gorm.DB { return db })
+	t.Cleanup(func() { model.SetDBGetter(nil) })
+	job := model.KBIngestJob{ID: 1, TenantID: 4, KbID: 2, DocumentID: 3, Status: model.KBIngestJobStatusCompleted}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	message := &Message{Payload: map[string]any{"user_id": 5, "job_id": 1, "kb_id": 2, "document_id": 3, "file_path": "test"}}
+	count := 0
+	invalidate := func(_ context.Context, tenant, kb uint64) error {
+		if tenant != 4 || kb != 2 {
+			t.Fatalf("失效目标 %d/%d", tenant, kb)
+		}
+		count++
+		return nil
+	}
+	for _, status := range []model.KBIngestJobStatus{model.KBIngestJobStatusCompleted, model.KBIngestJobStatusCanceled} {
+		if err := db.Model(&job).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := HandleKnowledgeIngest(context.Background(), message, invalidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("失效次数 %d", count)
+	}
+	if err := db.Model(&job).Update("status", model.KBIngestJobStatusCompleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleKnowledgeIngest(context.Background(), message, nil); err != nil {
+		t.Fatalf("空失效回调应安全跳过: %v", err)
+	}
+}
+
+func TestCompletedDeliverySkipsIndexing(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.KBIngestJob{}); err != nil {
+		t.Fatal(err)
+	}
+	model.SetDBGetter(func() *gorm.DB { return db })
+	t.Cleanup(func() { model.SetDBGetter(nil) })
+	j := model.KBIngestJob{KbID: 2, DocumentID: 3, TenantID: 1, SnapshotVersion: 3, Status: model.KBIngestJobStatusCompleted}
+	if err := db.Create(&j).Error; err != nil {
+		t.Fatal(err)
+	}
+	msg := &Message{Payload: map[string]any{"kb_id": 2, "document_id": 3, "user_id": 9, "job_id": j.ID, "file_path": "旧消息"}}
+	for i := 0; i < 2; i++ {
+		err := handleKnowledgeIngest(context.Background(), msg, nil, func(context.Context, KnowledgeIngestPayload) (int, knowledgeIngestStats, error) {
+			t.Fatal("已完成任务不应进入解析、Embedding 或向量写入")
+			return 0, knowledgeIngestStats{}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPayloadPreservesUint64IDs(t *testing.T) {
+	var fields map[string]any
+	if err := decodePayload([]byte(`{"kb_id":18446744073709551615,"document_id":3,"job_id":4,"user_id":5,"file_path":"文件","snapshot_version":7}`), &fields); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseKnowledgeIngestPayload(fields)
+	if err != nil || got.KBID != ^uint64(0) || got.SnapshotVersion != 7 {
+		t.Fatal(got, err)
 	}
 }

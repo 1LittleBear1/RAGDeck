@@ -3,7 +3,6 @@ package infrastructure
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,15 +12,15 @@ import (
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
 	answerapp "interview-agents/internal/contexts/answer/application"
+	d "interview-agents/internal/contexts/answer/domain"
 	kbapp "interview-agents/internal/contexts/kb/application"
 	kbdomain "interview-agents/internal/contexts/kb/domain"
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
+	gw "interview-agents/internal/contexts/modelgateway/application"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/retrieval"
 
-	openai "github.com/cloudwego/eino-ext/components/model/openai"
-	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"github.com/google/uuid"
 	"golang.org/x/time/rate"
@@ -30,12 +29,15 @@ import (
 
 const (
 	answerGenerationTimeout = 90 * time.Second
-	answerEvidenceTopK      = 5
+
 	answerEvidenceRuneLimit = 4000
 )
 
 // ProductionOptions 是 cmd/rag-server 注入生产适配器的显式配置快照。
 type ProductionOptions struct {
+	Gateway                     gw.Gateway
+	AnswerStream                config.AnswerStreamConfig
+	Trajectories                answerapp.TrajectoryRepository
 	RAGEnabled                  bool
 	AllowDevBypass              bool
 	UserQPSLimit                int
@@ -63,8 +65,8 @@ func NewProductionUseCase(options ProductionOptions) *answerapp.AnswerService {
 	return answerapp.NewAnswerService(
 		newKBAuthorizer(kbRepo, options.AllowDevBypass, options.UserQPSLimit),
 		&answerEvidenceRetriever{options: options, binder: binder, documents: docRepo},
-		&answerOpenAIGenerator{config: options.LLM, resolve: options.ResolveLLM},
-		answerUUIDGenerator{},
+		&answerOpenAIGenerator{gateway: options.Gateway, config: options.LLM, resolve: options.ResolveLLM, summaryLimit: options.AnswerStream.PrefixCacheKBSummaryMaxRunes},
+		answerUUIDGenerator{}, answerapp.StreamOptions{Repository: options.Trajectories, Enabled: options.AnswerStream.TrajectoryEnabled, PersistTimeout: time.Duration(options.AnswerStream.TrajectoryPersistTimeoutMS) * time.Millisecond, MaxBytes: options.AnswerStream.TrajectoryMaxBytes},
 	)
 }
 
@@ -90,34 +92,53 @@ func newKBAuthorizer(repository kbdomain.KnowledgeBaseRepository, allowDevBypass
 }
 
 func (a *answerKBAuthorizer) Authorize(ctx context.Context, kbIDs []uint64) error {
+	_, err := a.AuthorizeSummaries(ctx, kbIDs)
+	return err
+}
+
+func (a *answerKBAuthorizer) AuthorizeSummaries(ctx context.Context, kbIDs []uint64) ([]d.KBPrefixSummary, error) {
+	var summaries []d.KBPrefixSummary
 	identity := authpkg.GetIdentity(ctx)
-	if !a.identityAllowed(identity) {
-		return answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "需要有效的 JWT access token", nil)
+	scopedRead := identity.AuthType == authpkg.AuthTypeInternalAgent && identity.UserID != 0 && identity.TenantID != 0 && len(kbIDs) == 1 && len(identity.KBIDs) == 1 && identity.KBIDs[0] == kbIDs[0] && authpkg.HasAPIKeyPermission(identity.Permissions, "retrieve")
+	if !scopedRead && !a.identityAllowed(identity) {
+		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "需要有效的 JWT access token", nil)
 	}
 	if !a.allowRequest(identity.UserID) {
-		return answerapp.NewAnswerError(answerapp.ErrorCodeRateLimited, "知识问答请求过于频繁", nil)
+		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeRateLimited, "知识问答请求过于频繁", nil)
 	}
 
 	for _, kbID := range kbIDs {
 		kb, err := a.repository.GetByID(ctx, kbID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return answerapp.NewAnswerError(answerapp.ErrorCodeKnowledgeBaseNotFound, "知识库不存在", err)
+				return nil, answerapp.NewAnswerError(answerapp.ErrorCodeKnowledgeBaseNotFound, "知识库不存在", err)
 			}
-			return answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识库授权服务不可用", err)
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识库授权服务不可用", err)
 		}
 		if !kbdomain.IsKnowledgeBaseAccessibleToActor(kb, kbdomain.ActorScope{TenantID: identity.TenantID, UserID: identity.UserID}) {
-			return answerapp.NewAnswerError(answerapp.ErrorCodeForbidden, "没有该知识库的读取权限", nil)
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeForbidden, "没有该知识库的读取权限", nil)
 		}
 		if kb.Status != kbdomain.KnowledgeBaseStatusActive {
-			return answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识库当前不可用于问答", nil)
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识库当前不可用于问答", nil)
+		}
+		summaries = append(summaries, d.KBPrefixSummary{KBID: kbID, Summary: kb.Description})
+	}
+	if _, err := retrievalapp.ProductionRetrieveAuthorizer().Authorize(ctx, kbIDs); err != nil {
+		switch {
+		case errors.Is(err, retrievalapp.ErrRetrieveIdentity):
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "需要有效身份", err)
+		case errors.Is(err, retrievalapp.ErrRetrieveForbidden):
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeForbidden, "没有知识库读取权限", err)
+		default:
+			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识库授权服务不可用", err)
 		}
 	}
-	return nil
+
+	return summaries, nil
 }
 
 func (a *answerKBAuthorizer) identityAllowed(identity *authpkg.Identity) bool {
-	if identity == nil || identity.UserID == 0 {
+	if identity == nil || identity.UserID == 0 || identity.TenantID == 0 {
 		return false
 	}
 	return identity.AuthType == authpkg.AuthTypeJWT ||
@@ -169,48 +190,68 @@ func (r *answerEvidenceRetriever) Retrieve(ctx context.Context, req answerapp.Re
 		})
 	}
 
+	identity := authpkg.GetIdentity(ctx)
+	if identity == nil || identity.TenantID == 0 {
+		return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "无法解析检索租户", nil)
+	}
 	useHybrid := r.options.EnableHybridRetrieval && manager.GetHybridRetriever() != nil
 	result, err := retrievalapp.NewRetrieveExecutor(manager, retriever).ExecuteSearch(ctx, retrievalapp.ExecuteSearchParams{
-		Query: req.Query, TopK: answerEvidenceTopK, RequestID: req.RequestID, QueryType: "general",
+		AuthorizedKBIDs: req.KBIDs, ReleaseVersion: "answer_v1", StepObserver: req.StepObserver, RetrievalMode: req.RetrievalMode, Query: req.Query, TenantID: identity.TenantID, Profile: req.Profile, MetadataFilter: req.CompiledFilter, TopK: req.Profile.DefaultTopK, RequestID: req.RequestID, QueryType: "general",
 		UseHybrid: useHybrid, Targets: executorTargets, Collection: collection,
 	})
+	evidence := answerapp.Evidence{RequestID: req.RequestID}
+	if result != nil {
+		evidence.AgenticMetrics = result.Metrics.AgenticMetrics
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeTimeout, "证据检索超时", err)
+			return evidence, answerapp.NewAnswerError(answerapp.ErrorCodeTimeout, "证据检索超时", err)
 		}
-		return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeRetrievalFailed, "证据检索失败", err)
+		return evidence, answerapp.NewAnswerError(answerapp.ErrorCodeRetrievalFailed, "证据检索失败", err)
 	}
 	if result == nil {
-		return answerapp.Evidence{RequestID: req.RequestID, Insufficient: true}, nil
+		evidence.Insufficient = true
+		return evidence, nil
 	}
 
 	retrievalapp.AnnotateRetrieveDocs(result.Documents, collection, result.Metrics.RetrieverVersion, useHybrid)
 	sortDocumentsByScore(result.Documents)
-	if r.options.ResolveReranker != nil {
+	if err := ctx.Err(); err != nil {
+		return evidence, err
+	}
+	// 混合检索已用租户网关完成精排时，同一批证据只计费一次。
+	gatewayReranked := r.options.Gateway != nil && useHybrid && manager.Config != nil && manager.Config.RAG.FeatureFlags.EnableAdvancedRerank && result.Metrics.RerankVersion != ""
+	if r.options.ResolveReranker != nil && !gatewayReranked {
 		identity := authpkg.GetIdentity(ctx)
 		if identity == nil || identity.TenantID == 0 || identity.UserID == 0 {
-			return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "无法解析 Rerank 模型所属用户", nil)
+			return evidence, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "无法解析 Rerank 模型所属用户", nil)
 		}
 		reranker, resolveErr := r.options.ResolveReranker(ctx, identity.TenantID, uint64(identity.UserID))
 		if resolveErr != nil {
-			return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "读取 Rerank 模型配置失败", resolveErr)
+			return evidence, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "读取 Rerank 模型配置失败", resolveErr)
 		}
 		if reranker != nil {
-			reranked, rerankErr := reranker.Rerank(ctx, req.Query, result.Documents)
+			reranked, rerankErr := reranker.Rerank(retrieval.WithRerankRequestID(ctx, req.RequestID), req.Query, result.Documents)
 			if rerankErr != nil {
-				return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeRetrievalFailed, "Rerank 执行失败", rerankErr)
+				return evidence, answerapp.NewAnswerError(answerapp.ErrorCodeRetrievalFailed, "Rerank 执行失败", rerankErr)
 			}
 			if reranked != nil {
 				result.Documents = reranked.Documents
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return evidence, err
+	}
 	citations := r.buildCitations(ctx, result.Documents, req.KBIDs)
-	outcome := retrievalapp.ResolveEvidenceGateOutcome(req.Query, result.Documents, result.Metrics, retrievalapp.EvidenceGateConfig{
-		Enabled: r.options.EnableEvidenceRefusal, MinRerankScore: r.options.EvidenceMinRerankScore,
-		MinEvidenceDensity: r.options.EvidenceMinDensity, MinCitationCoverage: r.options.EvidenceMinCitationCoverage,
-	})
-	return answerapp.Evidence{RequestID: req.RequestID, Citations: citations, Insufficient: outcome.Refused() || len(citations) == 0}, nil
+	if err := ctx.Err(); err != nil {
+		return evidence, err
+	}
+	outcome := retrievalapp.ResolveEvidenceGateOutcome(req.Query, result.Documents, result.Metrics, retrievalapp.ProfileEvidenceGate(req.Profile))
+	evidence.Citations = citations
+	evidence.Insufficient = outcome.Refused() || len(citations) == 0
+	result.ConfirmVisibleEvidence(!evidence.Insufficient && len(citations) == len(result.Documents))
+	return evidence, nil
 }
 
 func (r *answerEvidenceRetriever) buildCitations(ctx context.Context, docs []*schema.Document, kbIDs []uint64) []answerapp.Citation {
@@ -220,6 +261,9 @@ func (r *answerEvidenceRetriever) buildCitations(ctx context.Context, docs []*sc
 	}
 	citations := make([]answerapp.Citation, 0, len(docs))
 	for _, doc := range docs {
+		if ctx.Err() != nil {
+			break
+		}
 		if doc == nil || strings.TrimSpace(doc.Content) == "" {
 			continue
 		}
@@ -250,96 +294,6 @@ func (r *answerEvidenceRetriever) buildCitations(ctx context.Context, docs []*sc
 		})
 	}
 	return citations
-}
-
-type answerOpenAIGenerator struct {
-	config  config.LLMConfig
-	resolve func(context.Context, uint64, uint64) (config.LLMConfig, error)
-}
-
-func (g *answerOpenAIGenerator) Stream(ctx context.Context, req answerapp.GenerationRequest) (answerapp.StreamReader, error) {
-	runtimeConfig := g.config
-	if g.resolve != nil {
-		identity := authpkg.GetIdentity(ctx)
-		if identity == nil || identity.TenantID == 0 || identity.UserID == 0 {
-			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "无法解析知识问答模型所属用户", nil)
-		}
-		resolved, err := g.resolve(ctx, identity.TenantID, uint64(identity.UserID))
-		if err != nil {
-			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "读取知识问答模型配置失败", err)
-		}
-		runtimeConfig = resolved
-	}
-	provider := strings.ToLower(strings.TrimSpace(runtimeConfig.ProviderName))
-	if provider != "" && provider != "openai" && provider != "openai-compatible" && provider != "openai_compatible" {
-		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "当前 LLM provider 暂不支持知识问答", nil)
-	}
-	if strings.TrimSpace(runtimeConfig.APIKey) == "" || strings.TrimSpace(runtimeConfig.ModelName) == "" {
-		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "知识问答 LLM 尚未配置", nil)
-	}
-	model, err := newAnswerChatModel(ctx, runtimeConfig)
-	if err != nil {
-		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeServiceUnavailable, "初始化知识问答 LLM 失败", err)
-	}
-	generationCtx, cancel := context.WithTimeout(ctx, answerGenerationTimeout)
-	stream, err := model.Stream(generationCtx, buildAnswerMessages(req))
-	if err != nil {
-		cancel()
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return nil, answerapp.NewAnswerError(answerapp.ErrorCodeTimeout, "回答生成超时", err)
-		}
-		return nil, answerapp.NewAnswerError(answerapp.ErrorCodeGenerationFailed, "回答生成失败", err)
-	}
-	return &answerEinoStreamReader{stream: stream, cancel: cancel}, nil
-}
-
-var newAnswerChatModel = func(ctx context.Context, cfg config.LLMConfig) (einomodel.BaseChatModel, error) {
-	maxTokens := 1024
-	temperature := float32(0.1)
-	return openai.NewChatModel(ctx, &openai.ChatModelConfig{
-		APIKey: strings.TrimSpace(cfg.APIKey), BaseURL: strings.TrimSpace(cfg.BaseURL), Model: strings.TrimSpace(cfg.ModelName),
-		Timeout: answerGenerationTimeout, MaxCompletionTokens: &maxTokens, Temperature: &temperature,
-	})
-}
-
-func buildAnswerMessages(req answerapp.GenerationRequest) []*schema.Message {
-	const systemPrompt = "你是企业知识库问答助手。只能根据给定证据回答；证据不足时明确说明不知道，不得补充外部事实。每个关键结论使用 [1]、[2] 形式标注对应证据编号。"
-	parts := []string{"问题：\n", req.Query, "\n\n证据：\n"}
-	for index, citation := range req.Citations {
-		parts = append(parts, fmt.Sprintf("[%d] 文件：%s；chunk_id：%s\n%s\n\n", index+1, citation.FileName, citation.ChunkID, truncateEvidence(citation.Content)))
-	}
-	return []*schema.Message{schema.SystemMessage(systemPrompt), schema.UserMessage(strings.Join(parts, ""))}
-}
-
-func truncateEvidence(content string) string {
-	runes := []rune(strings.TrimSpace(content))
-	if len(runes) <= answerEvidenceRuneLimit {
-		return string(runes)
-	}
-	return string(runes[:answerEvidenceRuneLimit]) + "…"
-}
-
-type answerEinoStreamReader struct {
-	stream *schema.StreamReader[*schema.Message]
-	cancel context.CancelFunc
-}
-
-func (r *answerEinoStreamReader) Next() (string, error) {
-	message, err := r.stream.Recv()
-	if err != nil || message == nil {
-		return "", err
-	}
-	return message.Content, nil
-}
-
-func (r *answerEinoStreamReader) Close() error {
-	if r.cancel != nil {
-		defer r.cancel()
-	}
-	if r.stream != nil {
-		r.stream.Close()
-	}
-	return nil
 }
 
 func sortDocumentsByScore(docs []*schema.Document) {
@@ -440,4 +394,3 @@ func firstNonEmpty(values ...string) string {
 var _ answerapp.KBAuthorizer = (*answerKBAuthorizer)(nil)
 var _ answerapp.Retriever = (*answerEvidenceRetriever)(nil)
 var _ answerapp.Generator = (*answerOpenAIGenerator)(nil)
-var _ answerapp.StreamReader = (*answerEinoStreamReader)(nil)

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -18,7 +19,7 @@ type RetrieveCoreDeps struct {
 	FusionPolicy    domain.FusionPolicy
 	TopKPolicy      domain.TopKPolicy
 	EvidencePolicy  domain.EvidencePolicy
-	Cache           domain.CachePort
+
 	ParentChild     domain.ParentChildPort
 	CitationChecker domain.CitationCheckerPort
 }
@@ -29,31 +30,31 @@ type RetrieveCoreDeps struct {
 // 现有 kb.Retrieve 继续作为 compatibility adapter 运行，
 // 后续迭代逐步将 kb.Retrieve 内部逻辑委托到此服务。
 type RetrieveCoreService struct {
-	denseRetriever   domain.RetrieverPort
-	sparseRetriever  domain.SparseRetrieverPort
-	reranker         domain.RerankerPort
-	queryRewriter    domain.QueryRewriterPort
-	fusionPolicy     domain.FusionPolicy
-	topKPolicy       domain.TopKPolicy
-	evidencePolicy   domain.EvidencePolicy
-	cache            domain.CachePort
-	parentChild      domain.ParentChildPort
-	citationChecker  domain.CitationCheckerPort
+	denseRetriever  domain.RetrieverPort
+	sparseRetriever domain.SparseRetrieverPort
+	reranker        domain.RerankerPort
+	queryRewriter   domain.QueryRewriterPort
+	fusionPolicy    domain.FusionPolicy
+	topKPolicy      domain.TopKPolicy
+	evidencePolicy  domain.EvidencePolicy
+
+	parentChild     domain.ParentChildPort
+	citationChecker domain.CitationCheckerPort
 }
 
 // NewRetrieveCoreService 创建检索核心服务。
 func NewRetrieveCoreService(deps RetrieveCoreDeps) *RetrieveCoreService {
 	return &RetrieveCoreService{
-		denseRetriever:   deps.DenseRetriever,
-		sparseRetriever:  deps.SparseRetriever,
-		reranker:         deps.Reranker,
-		queryRewriter:    deps.QueryRewriter,
-		fusionPolicy:     deps.FusionPolicy,
-		topKPolicy:       deps.TopKPolicy,
-		evidencePolicy:   deps.EvidencePolicy,
-		cache:            deps.Cache,
-		parentChild:      deps.ParentChild,
-		citationChecker:  deps.CitationChecker,
+		denseRetriever:  deps.DenseRetriever,
+		sparseRetriever: deps.SparseRetriever,
+		reranker:        deps.Reranker,
+		queryRewriter:   deps.QueryRewriter,
+		fusionPolicy:    deps.FusionPolicy,
+		topKPolicy:      deps.TopKPolicy,
+		evidencePolicy:  deps.EvidencePolicy,
+
+		parentChild:     deps.ParentChild,
+		citationChecker: deps.CitationChecker,
 	}
 }
 
@@ -69,11 +70,23 @@ func NewRetrieveCoreService(deps RetrieveCoreDeps) *RetrieveCoreService {
 //
 // 注意：semantic cache 的短路和回填由 CacheDecorator 负责，不在此方法内。
 func (s *RetrieveCoreService) Retrieve(ctx context.Context, intent domain.RetrieveIntent) (domain.RetrieveOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.RetrieveOutcome{}, err
+	}
 	intent = s.applyRewrite(ctx, intent)
 
+	if err := ctx.Err(); err != nil {
+		return domain.RetrieveOutcome{}, err
+	}
 	decision := s.decideTopK(intent)
 	dense, sparse, denseErr, sparseErr := s.retrieveParallel(ctx, intent)
 
+	if err := ctx.Err(); err != nil {
+		return domain.RetrieveOutcome{}, err
+	}
+	if errors.Is(denseErr, context.Canceled) || errors.Is(sparseErr, context.Canceled) {
+		return domain.RetrieveOutcome{}, context.Canceled
+	}
 	if denseErr != nil && sparseErr != nil {
 		return domain.RetrieveOutcome{
 			Decision:    decision,
@@ -98,9 +111,21 @@ func (s *RetrieveCoreService) Retrieve(ctx context.Context, intent domain.Retrie
 		}, nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return domain.RetrieveOutcome{}, err
+	}
 	candidates, rerankMeta := s.rerank(ctx, intent, candidates)
+	if err := ctx.Err(); err != nil {
+		return domain.RetrieveOutcome{}, err
+	}
 	candidates = s.fillParentChild(ctx, candidates)
+	if err := ctx.Err(); err != nil {
+		return domain.RetrieveOutcome{}, err
+	}
 	candidates = s.checkCitations(ctx, intent, candidates)
+	if err := ctx.Err(); err != nil {
+		return domain.RetrieveOutcome{}, err
+	}
 	evidence := s.evaluateEvidence(intent, candidates, decision)
 
 	emptyReason := domain.EmptyReasonNone
@@ -114,12 +139,12 @@ func (s *RetrieveCoreService) Retrieve(ctx context.Context, intent domain.Retrie
 		EvidenceGate: evidence,
 		EmptyReason:  emptyReason,
 		Metrics: domain.RetrieveMetrics{
-			DenseHits:   len(dense),
-			SparseHits:  len(sparse),
-			HitCount:    len(dense) + len(sparse),
-			FinalTopK:   len(candidates),
-			RerankMs:    0,
-			Strategy:    rerankMeta.Model,
+			DenseHits:  len(dense),
+			SparseHits: len(sparse),
+			HitCount:   len(dense) + len(sparse),
+			FinalTopK:  len(candidates),
+			RerankMs:   0,
+			Strategy:   rerankMeta.Model,
 		},
 	}, nil
 }
@@ -158,11 +183,21 @@ func (s *RetrieveCoreService) decideTopK(intent domain.RetrieveIntent) domain.Re
 
 // retrieveParallel 并行执行 dense 和 sparse 检索。
 func (s *RetrieveCoreService) retrieveParallel(ctx context.Context, intent domain.RetrieveIntent) (dense, sparse []domain.CandidateDoc, denseErr, sparseErr error) {
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err(), ctx.Err()
+	}
 	var wg sync.WaitGroup
+	done := make(chan struct{}, 2)
+	defer wg.Wait()
 	wg.Add(2)
 
 	go func() {
 		defer wg.Done()
+		defer func() { done <- struct{}{} }()
+		if ctx.Err() != nil {
+			denseErr = ctx.Err()
+			return
+		}
 		if s.denseRetriever == nil {
 			denseErr = fmt.Errorf("dense retriever is nil")
 			return
@@ -172,6 +207,11 @@ func (s *RetrieveCoreService) retrieveParallel(ctx context.Context, intent domai
 
 	go func() {
 		defer wg.Done()
+		defer func() { done <- struct{}{} }()
+		if ctx.Err() != nil {
+			sparseErr = ctx.Err()
+			return
+		}
 		if s.sparseRetriever == nil {
 			sparseErr = fmt.Errorf("sparse retriever is nil")
 			return
@@ -179,7 +219,14 @@ func (s *RetrieveCoreService) retrieveParallel(ctx context.Context, intent domai
 		sparse, sparseErr = s.sparseRetriever.RetrieveSparse(ctx, intent.SparseQuery, intent)
 	}()
 
-	wg.Wait()
+	for range 2 {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return nil, nil, ctx.Err(), ctx.Err()
+		case <-done:
+		}
+	}
 	return
 }
 

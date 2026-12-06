@@ -313,3 +313,27 @@ func TestFuseRouteCandidatesRRFAnnotatesRanksAndContrib(t *testing.T) {
 		t.Fatalf("expected route_rrf_contrib map, got %T", doc.MetaData["route_rrf_contrib"])
 	}
 }
+
+func TestTreeRRFCrossChapterAndOverlap(t *testing.T) {
+	doc := func(id string, i int) *schema.Document {
+		return &schema.Document{ID: id, Content: id, MetaData: map[string]any{"document_id": 9, "chunk_index": i, "chunk_id": id, "score": 1.0}}
+	}
+	chapter, annex := doc("第三章", 2), doc("附录B", 14)
+	annex.MetaData["tree_node_key"] = "B"
+	repeated := doc("新版本同章", 2)
+	repeated.MetaData["tree_node_key"] = "3"
+	cfg := FusionConfig{FusionStrategy: "minmax_v1", RRFK: 60, RRFDenseWeight: 0.55, RRFSparseWeight: 0.45}
+	dense, sparse := []*schema.Document{chapter}, []*schema.Document{chapter}
+	result := DeduplicateFusedDocuments(fuseWithTree(dense, sparse, []*schema.Document{annex, repeated}, 0.9, cfg))
+	if len(result) != 2 || readMetadataString(result[0], "tree_node_key") != "3" || readMetadataString(result[1], "tree_node_key") != "B" {
+		t.Fatal(result)
+	}
+	scores := getRouteContrib(result[0].MetaData)
+	if len(scores) != 3 || !nearlyEqual(readDocScore(result[0]), scores["dense"]+scores["sparse"]+scores["tree_nav"]) {
+		t.Fatal(scores, result[0].MetaData)
+	}
+	fallback := DeduplicateFusedDocuments(fuseWithTree(dense, sparse, nil, 0.9, cfg))
+	if len(fallback) != 1 || readMetadataString(fallback[0], "fusion_strategy") != "minmax_v1" {
+		t.Fatal(fallback)
+	}
+}

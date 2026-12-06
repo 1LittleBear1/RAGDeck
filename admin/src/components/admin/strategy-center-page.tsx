@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ReloadOutlined, RollbackOutlined, SettingOutlined } from '@ant-design/icons';
+import {
+  InfoCircleOutlined,
+  ReloadOutlined,
+  RollbackOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import {
   Alert,
   Button,
@@ -52,6 +57,114 @@ const strategyStatuses: StrategyFlagStatus[] = [
   'rolling_back',
   'error',
 ];
+
+/** 单个底层检索策略的中文展示与人话说明元数据。 */
+type StrategyDisplayMeta = {
+  title: string;
+  stage: string;
+  stageColor: string;
+  summary: string;
+  onEffect: string;
+  offFallback: string;
+  rolloutNote: string;
+  supportsRatioSampling?: boolean;
+};
+
+/** Phase 3 受管检索能力开关的中文语义与降级说明映射表。 */
+const STRATEGY_FLAG_META: Record<string, StrategyDisplayMeta> = {
+  RAG_ENABLE_PARENT_CHILD_RETRIEVAL: {
+    title: '父子片上下文补全',
+    stage: '召回后处理',
+    stageColor: 'purple',
+    summary: '命中细粒度子切片后自动回填所属父段落，避免回答断章取义。',
+    onEffect: '用小块精准命中、大块完整交付给大模型，显著减少上下文截断问题。',
+    offFallback: '直接返回命中的原始切片，不做父段落补全。',
+    rolloutNote: '全局布尔即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+  },
+  RAG_ENABLE_STRATEGIC_TOPK: {
+    title: '策略化动态 TopK',
+    stage: '召回后处理',
+    stageColor: 'purple',
+    summary: '按问题复杂度与 Token 预算动态伸缩返回片段数，平衡效果与上下文成本。',
+    onEffect: '在最小/最大 TopK 边界内按预算自适应截断，减少低相关噪声片段。',
+    offFallback: '退回基础 TopK 截断逻辑，不启用策略化动态裁剪。',
+    rolloutNote: '全局布尔即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+  },
+  RAG_ENABLE_EVIDENCE_REFUSAL: {
+    title: '证据不足拒答门控',
+    stage: '结果守门',
+    stageColor: 'cyan',
+    summary: '当相关性、证据密度或引用覆盖率不达标时直接拒答，降低模型幻觉风险。',
+    onEffect: '证据不足时主动触发安全拒答，优先保障严谨场景下的回答可信度。',
+    offFallback: '关闭全局拒答门控，即使证据偏弱也会交给下游继续生成回答。',
+    rolloutNote: '全局布尔即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+  },
+  RAG_ENABLE_CITATION_CONSISTENCY: {
+    title: '引用一致性校验',
+    stage: '结果守门',
+    stageColor: 'cyan',
+    summary: '核验召回片段与问题、引用之间的一致性，过滤低支撑度的噪声证据。',
+    onEffect: '输出前检查证据支撑度并过滤弱相关片段，提升回答可追溯性。',
+    offFallback: '跳过引用一致性检查，直接透传重排后的候选片段。',
+    rolloutNote: '全局布尔即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+  },
+  RAG_ENABLE_DOMAIN_TERMS: {
+    title: '领域词典扩展',
+    stage: '查询改写',
+    stageColor: 'blue',
+    summary: '检索前把行业缩写与同义词补全为标准检索词，提升专有名词召回率。',
+    onEffect: '命中领域词表时自动补充标准术语与同义词，减少口语化提问漏召回。',
+    offFallback: '仅按用户原始问法检索，不做领域词表扩展。',
+    rolloutNote: '全局布尔即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+  },
+  RAG_ENABLE_ROUTE_SPECIFIC_REWRITE: {
+    title: '分路差异化改写',
+    stage: '查询改写',
+    stageColor: 'blue',
+    summary: '为向量检索与关键词检索分别生成更适配的查询语句，减少双路干扰。',
+    onEffect: '向量路保留完整语义、关键词路突出核心词，提升混合召回稳定性。',
+    offFallback: '向量与关键词两路共用同一条查询语句。',
+    rolloutNote: '全局布尔即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+  },
+  RAG_ENABLE_MODEL_ASSISTED_REWRITE: {
+    title: '模型辅助改写',
+    stage: '查询改写',
+    stageColor: 'blue',
+    summary: '调用大模型重写复杂问句；属高风险能力，后端要求先走影子或灰度验证。',
+    onEffect: '对长难句与隐含意图做语义重写，提升复杂问法召回，但会增加延迟与模型成本。',
+    offFallback: '仅走规则与词典改写，不额外调用改写大模型。',
+    rolloutNote: '支持按灰度比例控制影子/放量采样（实时热生效，重启后恢复配置文件默认值）。',
+    supportsRatioSampling: true,
+  },
+};
+
+/** 获取策略的人话展示元数据，未知策略按后端返回值兜底。 */
+function getStrategyMeta(flag?: StrategyFlag | null): StrategyDisplayMeta {
+  if (!flag) {
+    return {
+      title: '未选择策略',
+      stage: '底层检索',
+      stageColor: 'default',
+      summary: '请在左侧选择一个底层检索能力开关查看详情。',
+      onEffect: '启用后按当前配置参与线上检索链路。',
+      offFallback: '关闭后跳过该增强步骤，退回基础检索链路。',
+      rolloutNote: '全局即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+    };
+  }
+  const matched = STRATEGY_FLAG_META[flag.flag_key];
+  if (matched) {
+    return matched;
+  }
+  return {
+    title: flag.label || flag.flag_key,
+    stage: '底层检索',
+    stageColor: 'default',
+    summary: '控制对应底层检索增强能力的全局放行与应急回退。',
+    onEffect: '启用后参与全局检索流水线。',
+    offFallback: '关闭后跳过该增强步骤，退回基础检索链路。',
+    rolloutNote: '全局即时热生效（仅保存在当前服务内存，重启后恢复配置文件默认值）。',
+  };
+}
 
 function normalizeError(error: unknown, fallback: string): string {
   if (
@@ -200,11 +313,17 @@ export function StrategyCenterPage() {
   const [rollbackAll, setRollbackAll] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [lastRollbackResult, setLastRollbackResult] = useState<StrategyRollbackResult | null>(null);
+  const [guideExpanded, setGuideExpanded] = useState(true);
+
+  const watchedEnabled = Form.useWatch('enabled', editForm);
+  const watchedStatus = Form.useWatch('status', editForm);
 
   const selectedFlag = useMemo(
     () => flags.find((item) => item.flag_key === selectedFlagKey) ?? null,
     [flags, selectedFlagKey]
   );
+
+  const selectedFlagMeta = useMemo(() => getStrategyMeta(selectedFlag), [selectedFlag]);
 
   const enabledCount = useMemo(() => flags.filter((item) => item.enabled).length, [flags]);
   const canaryCount = useMemo(() => flags.filter((item) => item.status === 'canary').length, [flags]);
@@ -217,44 +336,59 @@ export function StrategyCenterPage() {
   const flagColumns = useMemo<ColumnsType<StrategyFlag>>(
     () => [
       {
-        title: '策略',
+        title: '策略能力',
         dataIndex: 'label',
         key: 'label',
-        width: 220,
-        render: (_, record) => (
-          <Space direction="vertical" size={2} className="min-w-0">
-            <Text
-              strong
-              ellipsis={{ tooltip: record.label || record.flag_key }}
-              className="block min-w-0 leading-tight"
-            >
-              {record.label || record.flag_key}
-            </Text>
-            <Text type="secondary" className="block text-xs leading-tight" ellipsis>
-              {record.flag_key}
-            </Text>
-          </Space>
-        ),
+        width: 260,
+        render: (_, record) => {
+          const meta = getStrategyMeta(record);
+          return (
+            <Space direction="vertical" size={2} className="min-w-0">
+              <Space size={6} wrap>
+                <Text
+                  strong
+                  ellipsis={{ tooltip: `${meta.title}（${record.label || record.flag_key}）` }}
+                  className="min-w-0 leading-tight"
+                >
+                  {meta.title}
+                </Text>
+                <Tag color={meta.stageColor} className="m-0">
+                  {meta.stage}
+                </Tag>
+              </Space>
+              <Text
+                type="secondary"
+                className="block text-xs leading-tight"
+                ellipsis={{ tooltip: meta.summary }}
+              >
+                {meta.summary}
+              </Text>
+              <Text type="secondary" className="block text-[11px] leading-tight opacity-75" ellipsis>
+                {record.label || record.flag_key}
+              </Text>
+            </Space>
+          );
+        },
       },
       {
         title: '状态',
         dataIndex: 'status',
         key: 'status',
-        width: 110,
+        width: 100,
         render: (value?: string) => <Tag color={statusColor(value)}>{formatStrategyStatus(value)}</Tag>,
       },
       {
         title: '灰度',
         dataIndex: 'rollout_percentage',
         key: 'rollout_percentage',
-        width: 90,
+        width: 80,
         render: (value?: number) => (value === undefined ? <Tag color="warning">字段暂缺</Tag> : `${value}%`),
       },
       {
         title: '风险',
         dataIndex: 'risk_level',
         key: 'risk_level',
-        width: 90,
+        width: 85,
         render: (value?: string) => <Tag color={riskTagColor(value)}>{formatRiskLevel(value)}</Tag>,
       },
     ],
@@ -501,22 +635,30 @@ export function StrategyCenterPage() {
   const highRiskDirectEnable =
     selectedFlag?.risk_level === 'high' &&
     !selectedFlag?.enabled &&
-    editForm.getFieldValue('enabled') &&
-    editForm.getFieldValue('status') !== 'shadow' &&
-    editForm.getFieldValue('status') !== 'canary';
+    Boolean(watchedEnabled) &&
+    watchedStatus !== 'shadow' &&
+    watchedStatus !== 'canary';
 
   return (
     <div className="admin-page">
       {contextHolder}
 
       <PageHeader
-        title="策略管理"
-        subtitle="查看检索策略的状态、影响、版本和操作记录，并在确认风险后进行灰度或回退。"
+        title="全局检索能力开关与应急回退"
+        subtitle="控制底层检索流水线的全局功能总闸、灰度放量与一键止血回退；不影响单次提问时的 Agent 动态路线规划。"
         extra={
           <>
             <Link href="/evaluation/runs">
               <Button>查看评测任务</Button>
             </Link>
+            <Button
+              danger
+              icon={<RollbackOutlined />}
+              disabled={flags.length === 0}
+              onClick={() => openRollbackModal(true)}
+            >
+              一键回退稳定基线
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={() => void loadFlags()}>
               刷新
             </Button>
@@ -524,26 +666,84 @@ export function StrategyCenterPage() {
         }
       />
 
+      <Card
+        size="small"
+        className="admin-section-card"
+        title={
+          <Space size={8}>
+            <InfoCircleOutlined />
+            <span>这个页面管什么？与 Agent 自动选策略有什么区别？</span>
+          </Space>
+        }
+        extra={
+          <Button type="link" size="small" onClick={() => setGuideExpanded((prev) => !prev)}>
+            {guideExpanded ? '收起说明' : '展开说明'}
+          </Button>
+        }
+      >
+        {guideExpanded ? (
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+              <Space size={6} className="mb-1">
+                <Tag color="blue" className="m-0">
+                  1. 全局总闸（本页）
+                </Tag>
+                <Text strong>运维电闸与熔断器</Text>
+              </Space>
+              <Paragraph type="secondary" className="!mb-0 text-xs leading-relaxed">
+                控制底层 7 项检索增强能力全局允不允许通电；线上延迟飙升或误杀异常时，可在这里 1 秒关闸或一键退回稳定基线止血。
+              </Paragraph>
+            </div>
+            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+              <Space size={6} className="mb-1">
+                <Tag color="purple" className="m-0">
+                  2. 场景档位（Profile）
+                </Tag>
+                <Text strong>知识库默认参数</Text>
+              </Space>
+              <Paragraph type="secondary" className="!mb-0 text-xs leading-relaxed">
+                按业务场景预设常规、严谨制度、深度研读三档配置，决定向量/关键词权重、TopK 范围、Token 预算与拒答门槛。
+              </Paragraph>
+            </div>
+            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+              <Space size={6} className="mb-1">
+                <Tag color="green" className="m-0">
+                  3. 单次提问（Agent）
+                </Tag>
+                <Text strong>临场路线规划</Text>
+              </Space>
+              <Paragraph type="secondary" className="!mb-0 text-xs leading-relaxed">
+                针对当前这一问动态决定是否拆子问题、扩邻居窗口、走文档树导航或多跳重查；每次子检索底层依然受本页总闸约束。
+              </Paragraph>
+            </div>
+          </div>
+        ) : (
+          <Text type="secondary" className="text-xs">
+            本页负责底层检索增强能力的全局热开关与应急熔断，与单次提问时的 Agent 多跳路线规划属于上下层协作关系。
+          </Text>
+        )}
+      </Card>
+
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <MetricCard
-          label="启用策略数"
+          label="已放行能力数"
           value={<Statistic value={enabledCount} prefix={<SettingOutlined />} />}
-          helper="当前处于启用状态的策略总数"
+          helper="当前在全局检索流水线中已开启的增强能力总数"
         />
         <MetricCard
-          label="小流量试用策略数"
+          label="小流量灰度能力数"
           value={<Statistic value={canaryCount} />}
-          helper="正在小范围放量观察的策略数量"
+          helper="正在小范围放量观察的底层能力数量"
         />
         <MetricCard
-          label="异常策略数"
+          label="异常告警能力数"
           value={<Statistic value={errorCount} />}
-          helper="需要优先检查的异常策略数量"
+          helper="需要优先排查或关闸止血的能力数量"
         />
         <MetricCard
           label="最近回退次数"
           value={<Statistic value={rollbackCount} prefix={<RollbackOutlined />} />}
-          helper="近期执行过的策略回退次数"
+          helper="近期执行过的应急回退或基线恢复次数"
         />
       </div>
 
@@ -560,8 +760,12 @@ export function StrategyCenterPage() {
         />
       ) : null}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(440px,520px)_minmax(0,1fr)]">
-        <Card title="策略开关" className="admin-section-card">
+      <div className="grid gap-6 xl:grid-cols-[minmax(460px,560px)_minmax(0,1fr)]">
+        <Card
+          title="底层检索能力总闸"
+          extra={<Text type="secondary" className="text-xs">点击行查看降级行为与影响</Text>}
+          className="admin-section-card"
+        >
           {flagsLoading ? (
             <div className="flex justify-center py-10">
               <Spin />
@@ -603,14 +807,21 @@ export function StrategyCenterPage() {
             <Card className="admin-section-card">
               <ActionEmpty
                 title="请选择一个策略查看详情"
-                description="选择后可以查看影响分析、门禁摘要、版本记录和操作日志。"
+                description="选择后可以查看该能力的作用与降级说明、影响分析、门禁摘要、版本记录和操作日志。"
                 action={<Button onClick={() => void loadFlags()}>刷新策略列表</Button>}
               />
             </Card>
           ) : (
             <>
               <Card
-                title={selectedFlag.label || selectedFlag.flag_key}
+                title={
+                  <Space size={8} wrap>
+                    <span>{selectedFlagMeta.title}</span>
+                    <Tag color={selectedFlagMeta.stageColor} className="m-0">
+                      {selectedFlagMeta.stage}
+                    </Tag>
+                  </Space>
+                }
                 extra={
                   <Space wrap>
                     <Select
@@ -619,8 +830,10 @@ export function StrategyCenterPage() {
                       onChange={(value) => setSelectedRange(value)}
                       style={{ width: 120 }}
                     />
-                    <Button onClick={openEditModal}>修改策略</Button>
-                    <Button onClick={() => openRollbackModal(false)}>回滚当前策略</Button>
+                    <Button type="primary" onClick={openEditModal}>
+                      调整开关与状态
+                    </Button>
+                    <Button onClick={() => openRollbackModal(false)}>回滚当前能力</Button>
                     <Button danger onClick={() => openRollbackModal(true)}>
                       回退到稳定检索策略
                     </Button>
@@ -628,30 +841,55 @@ export function StrategyCenterPage() {
                 }
                 className="admin-section-card"
               >
-                <Descriptions column={2} size="small" bordered>
-                  <Descriptions.Item label="策略标识">{selectedFlag.flag_key}</Descriptions.Item>
-                  <Descriptions.Item label="策略名称">{renderValue(selectedFlag.label)}</Descriptions.Item>
-                  <Descriptions.Item label="当前状态">
-                    <Tag color={statusColor(selectedFlag.status)}>
-                      {formatStrategyStatus(selectedFlag.status)}
-                    </Tag>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="是否启用">{renderValue(selectedFlag.enabled)}</Descriptions.Item>
-                  <Descriptions.Item label="灰度比例">
-                    {renderValue(selectedFlag.rollout_percentage)}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="策略版本">
-                    {renderValue(selectedFlag.strategy_version)}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="风险等级">
-                    <Tag color={riskTagColor(selectedFlag.risk_level)}>
-                      {formatRiskLevel(selectedFlag.risk_level)}
-                    </Tag>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="最近更新时间">
-                    {renderValue(selectedFlag.updated_at)}
-                  </Descriptions.Item>
-                </Descriptions>
+                <Space direction="vertical" size="middle" className="w-full">
+                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+                    <Space direction="vertical" size={6} className="w-full">
+                      <Text strong>{selectedFlagMeta.summary}</Text>
+                      <div className="grid gap-2 text-xs md:grid-cols-2">
+                        <div>
+                          <Text type="secondary">开启后效果：</Text>
+                          <Text>{selectedFlagMeta.onEffect}</Text>
+                        </div>
+                        <div>
+                          <Text type="secondary">关闭 / 回退后降级：</Text>
+                          <Text>{selectedFlagMeta.offFallback}</Text>
+                        </div>
+                      </div>
+                      <Text type="secondary" className="text-xs">
+                        生效范围：{selectedFlagMeta.rolloutNote}
+                      </Text>
+                    </Space>
+                  </div>
+
+                  <Descriptions column={2} size="small" bordered>
+                    <Descriptions.Item label="策略标识">{selectedFlag.flag_key}</Descriptions.Item>
+                    <Descriptions.Item label="后端策略原名">{renderValue(selectedFlag.label)}</Descriptions.Item>
+                    <Descriptions.Item label="当前状态">
+                      <Tag color={statusColor(selectedFlag.status)}>
+                        {formatStrategyStatus(selectedFlag.status)}
+                      </Tag>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="是否启用">{renderValue(selectedFlag.enabled)}</Descriptions.Item>
+                    <Descriptions.Item label="灰度比例">
+                      {selectedFlag.rollout_percentage === undefined
+                        ? renderValue(selectedFlag.rollout_percentage)
+                        : `${selectedFlag.rollout_percentage}%（${
+                            selectedFlagMeta.supportsRatioSampling ? '流量采样' : '发布记录'
+                          }）`}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="策略版本">
+                      {renderValue(selectedFlag.strategy_version)}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="风险等级">
+                      <Tag color={riskTagColor(selectedFlag.risk_level)}>
+                        {formatRiskLevel(selectedFlag.risk_level)}
+                      </Tag>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="最近更新时间">
+                      {renderValue(selectedFlag.updated_at)}
+                    </Descriptions.Item>
+                  </Descriptions>
+                </Space>
               </Card>
 
               <div className="grid gap-4 xl:grid-cols-2">
@@ -807,19 +1045,25 @@ export function StrategyCenterPage() {
       </div>
 
       <Modal
-        title="修改策略"
+        title={`调整策略：${selectedFlagMeta.title}`}
         open={editOpen}
         confirmLoading={actionLoading}
         onCancel={() => setEditOpen(false)}
         onOk={() => void submitEdit()}
       >
         <Space direction="vertical" size="middle" className="w-full">
+          <Alert
+            type="info"
+            showIcon
+            message="全局即时热生效说明"
+            description={selectedFlagMeta.rolloutNote}
+          />
           {selectedFlag?.risk_level === 'high' ? (
             <Alert
               type="warning"
               showIcon
               message="高风险策略"
-              description="从停用直接切到启用前，建议先走影子模式或灰度发布，避免一次性全量放开。"
+              description="从停用直接切到启用前，后端强制要求先走影子模式或灰度发布，避免一次性全量放开。"
             />
           ) : null}
           {highRiskDirectEnable ? (
@@ -834,8 +1078,8 @@ export function StrategyCenterPage() {
             <Form.Item label="是否启用" name="enabled" rules={[{ required: true }]}>
               <Select
                 options={[
-                  { label: '是', value: true },
-                  { label: '否', value: false },
+                  { label: '是（允许参与全局检索）', value: true },
+                  { label: '否（关闭并降级）', value: false },
                 ]}
               />
             </Form.Item>
@@ -847,7 +1091,16 @@ export function StrategyCenterPage() {
                 }))}
               />
             </Form.Item>
-            <Form.Item label="灰度比例" name="rollout_percentage" rules={[{ required: true }]}>
+            <Form.Item
+              label="灰度比例（%）"
+              name="rollout_percentage"
+              rules={[{ required: true }]}
+              extra={
+                selectedFlagMeta.supportsRatioSampling
+                  ? '控制模型辅助改写的影子/灰度采样比例（0-100%）。'
+                  : '当前该能力按全局布尔开关热生效，此处比例仅用于发布阶段记录与审计追踪。'
+              }
+            >
               <InputNumber min={0} max={100} className="w-full" />
             </Form.Item>
             <Form.Item
@@ -855,14 +1108,14 @@ export function StrategyCenterPage() {
               name="reason"
               rules={[{ required: true, message: '请填写调整原因' }]}
             >
-              <Input.TextArea rows={4} placeholder="说明这次策略调整的原因" />
+              <Input.TextArea rows={4} placeholder="说明这次策略调整的原因，例如延迟优化或灰测放量" />
             </Form.Item>
           </Form>
         </Space>
       </Modal>
 
       <Modal
-        title={rollbackAll ? '回退到 Phase 2 基线策略' : '回滚当前策略'}
+        title={rollbackAll ? '一键回退到稳定检索基线' : `回滚当前能力：${selectedFlagMeta.title}`}
         open={rollbackOpen}
         confirmLoading={actionLoading}
         onCancel={() => setRollbackOpen(false)}
@@ -872,11 +1125,11 @@ export function StrategyCenterPage() {
           <Alert
             type="warning"
             showIcon
-            message={rollbackAll ? '将按后端冻结顺序做全量回滚' : '将仅回滚当前策略'}
+            message={rollbackAll ? '将按后端安全顺序关闭全部高级增强开关' : '将仅关闭并回滚当前能力开关'}
             description={
               rollbackAll
-                ? '影响范围：全部高级检索策略开关，目标版本为当前稳定基线。'
-                : `影响范围：${selectedFlag?.label || selectedFlag?.flag_key || '当前策略'}。`
+                ? '影响范围：全部 7 项 Phase 3 高级检索开关，将立即回退到稳定的双路融合 + 重排基线链路，用于线上延迟飙升或质量异常时快速止血。'
+                : `影响范围：${selectedFlagMeta.title}（${selectedFlag?.flag_key || '当前策略'}）。关闭后将降级为：${selectedFlagMeta.offFallback}`
             }
           />
           <Form form={rollbackForm} layout="vertical">
@@ -885,7 +1138,7 @@ export function StrategyCenterPage() {
               name="reason"
               rules={[{ required: true, message: '请填写回滚原因' }]}
             >
-              <Input.TextArea rows={4} placeholder="说明回滚原因，例如延迟回退或质量异常" />
+              <Input.TextArea rows={4} placeholder="说明回滚原因，例如 P95 延迟飙升或拒答误杀异常" />
             </Form.Item>
           </Form>
         </Space>

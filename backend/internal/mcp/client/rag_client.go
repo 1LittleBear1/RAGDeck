@@ -63,11 +63,12 @@ type Source struct {
 
 // UpstreamError 上游 RAG 服务返回的错误，包含状态码、错误码、是否可重试等信息。
 type UpstreamError struct {
-	StatusCode int
-	Code       string
-	Message    string
-	RequestID  string
-	Retryable  bool
+	BusinessCode string
+	StatusCode   int
+	Code         string
+	Message      string
+	RequestID    string
+	Retryable    bool
 }
 
 // Error 返回格式化的错误信息，包含错误码、消息和请求 ID。
@@ -80,7 +81,7 @@ func (e *UpstreamError) Error() string {
 
 // Client RAG 检索服务的 HTTP 客户端，封装检索请求的构建、发送和响应解析。
 type Client struct {
-	endpoint      string
+	baseURL       string
 	authorization string
 	httpClient    *http.Client
 }
@@ -103,7 +104,7 @@ func NewWithAuthorization(baseURL, authorization string, timeout time.Duration) 
 		return nil, fmt.Errorf("timeout must be positive")
 	}
 	return &Client{
-		endpoint:      strings.TrimRight(baseURL, "/") + "/v1/retrieve",
+		baseURL:       strings.TrimRight(baseURL, "/"),
 		authorization: strings.TrimSpace(authorization),
 		httpClient:    &http.Client{Timeout: timeout},
 	}, nil
@@ -113,90 +114,8 @@ func NewWithAuthorization(baseURL, authorization string, timeout time.Duration) 
 // 入参：ctx 为上下文（支持超时取消），req 为检索请求参数。
 // 返回值：检索响应；网络错误、超时、上游错误或响应体过大时返回 *UpstreamError。
 func (c *Client) Retrieve(ctx context.Context, req RetrieveRequest) (*RetrieveResponse, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal retrieve request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create retrieve request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-	if c.authorization != "" {
-		httpReq.Header.Set("Authorization", c.authorization)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return nil, &UpstreamError{
-				Code:      "backend_timeout",
-				Message:   "RAG retrieval timed out",
-				Retryable: true,
-			}
-		}
-		return nil, &UpstreamError{
-			Code:      "backend_unavailable",
-			Message:   "RAG service is unavailable",
-			Retryable: true,
-		}
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read retrieve response: %w", err)
-	}
-	if len(respBody) > maxResponseBodyBytes {
-		return nil, &UpstreamError{
-			StatusCode: resp.StatusCode,
-			Code:       "backend_error",
-			Message:    "RAG response exceeded the size limit",
-			Retryable:  true,
-		}
-	}
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, decodeUpstreamError(resp.StatusCode, respBody)
-	}
-
-	result, err := decodeRetrieveResponse(respBody)
-	if err != nil {
-		return nil, &UpstreamError{
-			StatusCode: resp.StatusCode,
-			Code:       "backend_error",
-			Message:    "RAG service returned an invalid response",
-			Retryable:  true,
-		}
-	}
-	return result, nil
-}
-
-type responseEnvelope struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
-}
-
-// decodeRetrieveResponse 解析 RAG 服务的 JSON 响应，支持信封格式（code/message/data）和裸格式。
-func decodeRetrieveResponse(body []byte) (*RetrieveResponse, error) {
-	var envelope responseEnvelope
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, err
-	}
-
-	payload := body
-	if envelope.Data != nil {
-		if envelope.Code != 0 && envelope.Code != http.StatusOK {
-			return nil, fmt.Errorf("RAG API returned code %d", envelope.Code)
-		}
-		payload = envelope.Data
-	}
-
 	var result RetrieveResponse
-	if err := json.Unmarshal(payload, &result); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/retrieve", req, &result); err != nil {
 		return nil, err
 	}
 	if result.Items == nil {
@@ -205,16 +124,112 @@ func decodeRetrieveResponse(body []byte) (*RetrieveResponse, error) {
 	return &result, nil
 }
 
+func (c *Client) doJSON(ctx context.Context, method, path string, request, out any) (resultErr error) {
+	var body io.Reader
+	if request != nil {
+		data, err := json.Marshal(request)
+		if err != nil {
+			return fmt.Errorf("marshal RAG request: %w", err)
+		}
+		body = bytes.NewReader(data)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return fmt.Errorf("create RAG request: %w", err)
+	}
+	if request != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	if c.authorization != "" {
+		httpReq.Header.Set("Authorization", c.authorization)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return &UpstreamError{
+				Code:      "backend_timeout",
+				Message:   "RAG request timed out",
+				Retryable: true,
+			}
+		}
+		return &UpstreamError{
+			Code:      "backend_unavailable",
+			Message:   "RAG service is unavailable",
+			Retryable: true,
+		}
+	}
+	defer func() {
+		if err := resp.Body.Close(); resultErr == nil && err != nil {
+			resultErr = err
+		}
+	}()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("read RAG response: %w", err)
+	}
+	if len(respBody) > maxResponseBodyBytes {
+		return &UpstreamError{
+			StatusCode: resp.StatusCode,
+			Code:       "backend_error",
+			Message:    "RAG response exceeded the size limit",
+			Retryable:  true,
+		}
+	}
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return decodeUpstreamError(resp.StatusCode, respBody)
+	}
+
+	if err := decodeResponse(respBody, out, path == "/v1/retrieve"); err != nil {
+		return &UpstreamError{StatusCode: resp.StatusCode, Code: "backend_error", Message: "RAG service returned an invalid response", Retryable: true}
+	}
+	return nil
+}
+
+type responseEnvelope struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// decodeResponse 解开统一信封，检索接口同时兼容历史裸响应。
+func decodeResponse(body []byte, out any, allowBare bool) error {
+	var envelope responseEnvelope
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return err
+	}
+	if envelope.Data == nil {
+		if !allowBare {
+			return errors.New("missing RAG response data")
+		}
+		return json.Unmarshal(body, out)
+	}
+	if envelope.Code != 0 && envelope.Code != http.StatusOK {
+		return fmt.Errorf("RAG API returned code %d", envelope.Code)
+	}
+	if bytes.Equal(envelope.Data, []byte("null")) {
+		return errors.New("empty RAG response data")
+	}
+	return json.Unmarshal(envelope.Data, out)
+}
+
 // decodeUpstreamError 从 HTTP 错误响应体中解析 UpstreamError，提取错误消息和请求 ID。
 func decodeUpstreamError(statusCode int, body []byte) *UpstreamError {
 	var envelope struct {
 		Message   string `json:"message"`
 		RequestID string `json:"request_id"`
 		Data      struct {
+			ErrorCode string `json:"error_code"`
 			RequestID string `json:"request_id"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(body, &envelope)
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		code, retryable := mapStatus(statusCode)
+		return &UpstreamError{StatusCode: statusCode, Code: code, Message: http.StatusText(statusCode), Retryable: retryable}
+	}
 
 	message := strings.TrimSpace(envelope.Message)
 	if message == "" {
@@ -227,11 +242,12 @@ func decodeUpstreamError(statusCode int, body []byte) *UpstreamError {
 
 	code, retryable := mapStatus(statusCode)
 	return &UpstreamError{
-		StatusCode: statusCode,
-		Code:       code,
-		Message:    message,
-		RequestID:  requestID,
-		Retryable:  retryable,
+		StatusCode:   statusCode,
+		BusinessCode: envelope.Data.ErrorCode,
+		Code:         code,
+		Message:      message,
+		RequestID:    requestID,
+		Retryable:    retryable,
 	}
 }
 
@@ -243,6 +259,14 @@ func mapStatus(statusCode int) (string, bool) {
 		return "unauthorized", false
 	case http.StatusForbidden:
 		return "forbidden", false
+	case http.StatusConflict:
+		return "conflict", false
+	case http.StatusRequestEntityTooLarge:
+		return "payload_too_large", false
+	case http.StatusUnprocessableEntity:
+		return "unprocessable_entity", false
+	case http.StatusBadGateway:
+		return "bad_gateway", true
 	case http.StatusNotFound:
 		return "not_found", false
 	case http.StatusTooManyRequests:

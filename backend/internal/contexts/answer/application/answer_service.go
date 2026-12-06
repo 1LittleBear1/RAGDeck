@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	authpkg "interview-agents/internal/auth"
+	d "interview-agents/internal/contexts/answer/domain"
+	retrievaldomain "interview-agents/internal/contexts/retrieval/domain"
 	"io"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -87,12 +92,18 @@ func RequestIDOf(err error) string {
 	return ""
 }
 
-// Request 是第一版无持久化知识问答请求。
+// Request 是知识问答的输入和可选检索观察器。
 type Request struct {
-	RequestID      string
-	ConversationID string
-	Query          string
-	KBIDs          []uint64
+	StepObserver    func(retrievaldomain.AgenticStepTrace)
+	RetrievalMode   string
+	StrategyProfile string
+	MetadataFilter  map[string]any
+	Profile         retrievaldomain.StrategyProfileSpec
+	CompiledFilter  retrievaldomain.CompiledMetadataFilter
+	RequestID       string
+	ConversationID  string
+	Query           string
+	KBIDs           []uint64
 }
 
 // Citation 是回答可以引用的最小真实证据。
@@ -110,18 +121,21 @@ type Citation struct {
 
 // Evidence 是检索层返回给回答编排的证据事实。
 type Evidence struct {
-	RequestID    string
-	Citations    []Citation
-	Insufficient bool
+	AgenticMetrics retrievaldomain.AgenticMetrics
+	RequestID      string
+	Citations      []Citation
+	Insufficient   bool
 }
 
 // GenerationRequest 是生成器消费的显式输入，不隐藏证据来源。
 type GenerationRequest struct {
-	ConversationID string
-	Query          string
-	KBIDs          []uint64
-	RequestID      string
-	Citations      []Citation
+	StrategyProfile    string
+	KBContextSummaries []d.KBPrefixSummary
+	ConversationID     string
+	Query              string
+	KBIDs              []uint64
+	RequestID          string
+	Citations          []Citation
 }
 
 // KBAuthorizer 在检索前按当前上下文身份重新校验知识库权限。
@@ -169,9 +183,16 @@ type CitationsEvent struct {
 }
 
 type CompletedEvent struct {
-	RequestID    string
-	MessageID    string
-	AnswerStatus AnswerStatus
+	RequestID             string        `json:"request_id"`
+	MessageID             string        `json:"message_id"`
+	AnswerStatus          AnswerStatus  `json:"answer_status"`
+	FinishReason          string        `json:"finish_reason,omitempty"`
+	StopReason            string        `json:"stop_reason,omitempty"`
+	RetrievalMs           int64         `json:"retrieval_ms,omitempty"`
+	GenerationMs          int64         `json:"generation_ms,omitempty"`
+	TotalMs               int64         `json:"total_ms,omitempty"`
+	Usage                 *d.TokenUsage `json:"usage,omitempty"`
+	StaticPrefixEstTokens int           `json:"static_prefix_est_tokens,omitempty"`
 }
 
 type ErrorEvent struct {
@@ -192,10 +213,13 @@ type Sink interface {
 }
 
 type AnswerService struct {
-	authorizer  KBAuthorizer
-	retriever   Retriever
-	generator   Generator
-	idGenerator IDGenerator
+	sessions     ChatSessionStore
+	previewRunes int
+	options      StreamOptions
+	authorizer   KBAuthorizer
+	retriever    Retriever
+	generator    Generator
+	idGenerator  IDGenerator
 }
 
 func NewAnswerService(
@@ -203,8 +227,13 @@ func NewAnswerService(
 	retriever Retriever,
 	generator Generator,
 	idGenerator IDGenerator,
+	options ...StreamOptions,
 ) *AnswerService {
-	return &AnswerService{
+	var opt StreamOptions
+	if len(options) > 0 {
+		opt = options[0]
+	}
+	return &AnswerService{options: opt,
 		authorizer:  authorizer,
 		retriever:   retriever,
 		generator:   generator,
@@ -213,7 +242,11 @@ func NewAnswerService(
 }
 
 // Answer 按授权、检索、生成、终态的顺序执行一次回答。
-func (s *AnswerService) Answer(ctx context.Context, request Request, sink Sink) error {
+func (s *AnswerService) Answer(ctx context.Context, request Request, sink Sink) (result error) {
+	start := time.Now()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	normalized, err := normalizeRequest(request)
 	if err != nil {
 		return err
@@ -222,7 +255,15 @@ func (s *AnswerService) Answer(ctx context.Context, request Request, sink Sink) 
 		return NewAnswerError(ErrorCodeServiceUnavailable, "知识问答服务依赖未就绪", nil)
 	}
 
-	if err := s.authorizer.Authorize(ctx, normalized.KBIDs); err != nil {
+	var summaries []d.KBPrefixSummary
+	if a, ok := s.authorizer.(interface {
+		AuthorizeSummaries(context.Context, []uint64) ([]d.KBPrefixSummary, error)
+	}); ok {
+		summaries, err = a.AuthorizeSummaries(ctx, normalized.KBIDs)
+	} else {
+		err = s.authorizer.Authorize(ctx, normalized.KBIDs)
+	}
+	if err != nil {
 		return classifyPreStreamError(err, ErrorCodeServiceUnavailable, "知识库授权失败")
 	}
 
@@ -231,39 +272,133 @@ func (s *AnswerService) Answer(ctx context.Context, request Request, sink Sink) 
 		return NewAnswerError(ErrorCodeServiceUnavailable, "无法生成唯一请求标识", nil)
 	}
 	normalized.RequestID = requestID
-	evidence, err := s.retriever.Retrieve(ctx, normalized)
+	mode, _, err := retrievaldomain.ResolveRetrievalMode(normalized.Profile, normalized.RetrievalMode)
 	if err != nil {
-		return withRequestID(classifyPreStreamError(err, ErrorCodeRetrievalFailed, "证据检索失败"), requestID)
+		return err
 	}
-	if evidenceRequestID := strings.TrimSpace(evidence.RequestID); evidenceRequestID != "" && evidenceRequestID != requestID {
-		return withRequestID(NewAnswerError(ErrorCodeServiceUnavailable, "检索请求标识与回答请求不一致", nil), requestID)
+	run := answerRun{start: start, trajectory: d.AnswerTrajectory{
+		RequestID: requestID, ConversationID: normalized.ConversationID,
+		KBIDs: normalized.KBIDs, StrategyProfile: normalized.Profile.Name,
+		RequestedMode: normalized.RetrievalMode, EffectiveMode: mode,
+		QueryPreview: d.SanitizePreview(normalized.Query, 256), CreatedAt: start,
+	}}
+	if id, ok := authpkg.GetIdentityOk(ctx); ok {
+		run.trajectory.TenantID = id.TenantID
+		run.trajectory.UserID = uint64(id.UserID)
 	}
-	messageID := strings.TrimSpace(s.idGenerator.NewID())
-	if requestID == "" || messageID == "" || requestID == messageID {
-		return withRequestID(NewAnswerError(ErrorCodeServiceUnavailable, "无法生成唯一回答标识", nil), requestID)
+	defer func() { run.persist(ctx, s.options, result) }()
+	var transcript []byte
+	persistTurn := s.sessions != nil && normalized.ConversationID != ""
+	if persistTurn {
+		if err := s.beginTurn(ctx, normalized); err != nil {
+			return err
+		}
+		defer func() { s.finishTurn(ctx, &run, string(transcript), result) }()
 	}
-
-	started := StartedEvent{
-		RequestID:      requestID,
-		MessageID:      messageID,
-		ConversationID: normalized.ConversationID,
+	var messageID string
+	started := StartedEvent{RequestID: requestID, ConversationID: normalized.ConversationID}
+	prepareMessage := func() error {
+		messageID = strings.TrimSpace(s.idGenerator.NewID())
+		if messageID == "" || requestID == messageID {
+			return withRequestID(NewAnswerError(ErrorCodeServiceUnavailable, "无法生成唯一回答标识", nil), requestID)
+		}
+		run.trajectory.MessageID = messageID
+		started.MessageID = messageID
+		return nil
 	}
-	if evidence.Insufficient {
+	steps, early := sink.(StepSink)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if early {
+		if err := prepareMessage(); err != nil {
+			return err
+		}
 		if err := sink.Started(ctx, started); err != nil {
 			return sinkError("发送 answer.started 失败", err)
 		}
-		if err := sink.Completed(ctx, CompletedEvent{
-			RequestID: requestID, MessageID: messageID, AnswerStatus: AnswerStatusInsufficientEvidence,
-		}); err != nil {
+		if err := steps.Meta(ctx, MetaEvent{requestID, messageID, normalized.Profile.Name, mode}); err != nil {
+			return sinkError("发送 meta 失败", err)
+		}
+	}
+	fail := func(cause *AnswerError) error {
+		cause = withRequestID(cause, requestID)
+		if early && ctx.Err() == nil {
+			return s.emitStreamError(ctx, sink, requestID, messageID, cause)
+		}
+		return cause
+	}
+	var observeErr error
+	retrieveCtx, stopRetrieve := context.WithCancel(ctx)
+	if early || persistTurn || (s.options.Enabled && s.options.Repository != nil) {
+		normalized.StepObserver = func(step retrievaldomain.AgenticStepTrace) {
+			if request.StepObserver != nil {
+				request.StepObserver(step)
+			}
+			if observeErr == nil {
+				observeErr = run.observe(ctx, steps, step)
+				if observeErr != nil {
+					stopRetrieve()
+				}
+			}
+		}
+	}
+	retrieveStart := time.Now()
+	evidence, err := s.retriever.Retrieve(retrieveCtx, normalized)
+	stopRetrieve()
+	run.trajectory.RetrievalMs = time.Since(retrieveStart).Milliseconds()
+	if evidence.AgenticMetrics.EffectiveMode != "" {
+		run.trajectory.EffectiveMode = evidence.AgenticMetrics.EffectiveMode
+	}
+	run.trajectory.StopReason = evidence.AgenticMetrics.StopReason
+	if observeErr != nil {
+		return sinkError("发送检索步骤失败", observeErr)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if err != nil {
+		return fail(classifyPreStreamError(err, ErrorCodeRetrievalFailed, "证据检索失败"))
+	}
+	if id := strings.TrimSpace(evidence.RequestID); id != "" && id != requestID {
+		return fail(NewAnswerError(ErrorCodeServiceUnavailable, "检索请求标识与回答请求不一致", nil))
+	}
+	if !early {
+		if err := prepareMessage(); err != nil {
+			return err
+		}
+	}
+	run.citations = evidence.Citations
+	startLegacy := func() error {
+		if early {
+			return nil
+		}
+		return sink.Started(ctx, started)
+	}
+	if evidence.Insufficient {
+		if err := startLegacy(); err != nil {
+			return sinkError("发送 answer.started 失败", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := sink.Completed(ctx, run.complete(AnswerStatusInsufficientEvidence)); err != nil {
 			return sinkError("发送 answer.completed 失败", err)
 		}
 		return nil
 	}
 
 	if s.generator == nil {
-		return withRequestID(NewAnswerError(ErrorCodeServiceUnavailable, "回答生成器未就绪", nil), requestID)
+		return fail(NewAnswerError(ErrorCodeServiceUnavailable, "回答生成器未就绪", nil))
 	}
-	reader, err := s.generator.Stream(ctx, GenerationRequest{
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	generationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	run.generation = time.Now()
+	reader, err := s.generator.Stream(generationCtx, GenerationRequest{StrategyProfile: normalized.Profile.Name, KBContextSummaries: summaries,
 		ConversationID: normalized.ConversationID,
 		Query:          normalized.Query,
 		KBIDs:          append([]uint64(nil), normalized.KBIDs...),
@@ -271,27 +406,56 @@ func (s *AnswerService) Answer(ctx context.Context, request Request, sink Sink) 
 		Citations:      append([]Citation(nil), evidence.Citations...),
 	})
 	if err != nil {
-		return withRequestID(classifyPreStreamError(err, ErrorCodeGenerationFailed, "回答生成失败"), requestID)
+		return fail(classifyPreStreamError(err, ErrorCodeGenerationFailed, "回答生成失败"))
 	}
 	if reader == nil {
-		return withRequestID(NewAnswerError(ErrorCodeGenerationFailed, "回答生成器返回了空流", nil), requestID)
+		return fail(NewAnswerError(ErrorCodeGenerationFailed, "回答生成器返回了空流", nil))
 	}
 
-	if err := sink.Started(ctx, started); err != nil {
-		if closeErr := reader.Close(); closeErr != nil {
+	run.usage, _ = reader.(UsageReader)
+	if p, ok := reader.(interface{ StaticPrefixEstTokens() int }); ok {
+		run.trajectory.StaticPrefixEstTokens = p.StaticPrefixEstTokens()
+	}
+	var readerCloseErr error
+	closeReader := sync.OnceFunc(func() { cancel(); readerCloseErr = reader.Close() })
+	closeStream := func() error { closeReader(); return readerCloseErr }
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(closed)
+		closeReader()
+	})
+	defer func() {
+		if !stop() {
+			<-closed
+		}
+	}()
+	if ctx.Err() != nil {
+		return errors.Join(ctx.Err(), closeStream())
+	}
+	if err := startLegacy(); err != nil {
+		if closeErr := closeStream(); closeErr != nil {
 			return sinkError("发送 answer.started 且关闭生成流失败", errors.Join(err, closeErr))
 		}
 		return sinkError("发送 answer.started 失败", err)
 	}
 
 	for {
+		if ctx.Err() != nil {
+			return errors.Join(ctx.Err(), closeStream())
+		}
 		delta, nextErr := reader.Next()
+		if ctx.Err() != nil {
+			return errors.Join(ctx.Err(), closeStream())
+		}
 		if nextErr == nil {
 			if delta == "" {
 				continue
 			}
+			if persistTurn {
+				transcript = append(transcript, delta...)
+			}
 			if err := sink.Delta(ctx, DeltaEvent{RequestID: requestID, MessageID: messageID, Text: delta}); err != nil {
-				if closeErr := reader.Close(); closeErr != nil {
+				if closeErr := closeStream(); closeErr != nil {
 					return sinkError("发送 answer.delta 且关闭生成流失败", errors.Join(err, closeErr))
 				}
 				return sinkError("发送 answer.delta 失败", err)
@@ -300,18 +464,21 @@ func (s *AnswerService) Answer(ctx context.Context, request Request, sink Sink) 
 		}
 
 		if errors.Is(nextErr, io.EOF) {
-			if closeErr := reader.Close(); closeErr != nil {
+			if closeErr := closeStream(); closeErr != nil {
 				return s.emitStreamError(ctx, sink, requestID, messageID, closeErr)
 			}
 			break
 		}
 
-		if closeErr := reader.Close(); closeErr != nil {
+		if closeErr := closeStream(); closeErr != nil {
 			nextErr = errors.Join(nextErr, closeErr)
 		}
 		return s.emitStreamError(ctx, sink, requestID, messageID, nextErr)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := sink.Citations(ctx, CitationsEvent{
 		RequestID: requestID,
 		MessageID: messageID,
@@ -319,9 +486,10 @@ func (s *AnswerService) Answer(ctx context.Context, request Request, sink Sink) 
 	}); err != nil {
 		return sinkError("发送 answer.citations 失败", err)
 	}
-	if err := sink.Completed(ctx, CompletedEvent{
-		RequestID: requestID, MessageID: messageID, AnswerStatus: AnswerStatusGrounded,
-	}); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := sink.Completed(ctx, run.complete(AnswerStatusGrounded)); err != nil {
 		return sinkError("发送 answer.completed 失败", err)
 	}
 	return nil
@@ -334,6 +502,9 @@ func (s *AnswerService) emitStreamError(
 	messageID string,
 	cause error,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	classified := classifyStreamError(cause)
 	if err := sink.Error(ctx, ErrorEvent{
 		RequestID: requestID,
@@ -378,6 +549,14 @@ func normalizeRequest(request Request) (Request, error) {
 	if len(kbIDs) > maxKnowledgeBaseCount {
 		return Request{}, NewAnswerError(ErrorCodeInvalidRequest, "kb_ids 去重后不能超过 10 个知识库", nil)
 	}
+	profile, filter, err := retrievaldomain.ResolveSearchPolicy(request.StrategyProfile, request.MetadataFilter)
+	if err != nil {
+		return Request{}, NewAnswerError(ErrorCodeInvalidRequest, err.Error(), err)
+	}
+	if _, _, err := retrievaldomain.ResolveRetrievalMode(profile, request.RetrievalMode); err != nil {
+		return Request{}, NewAnswerError(ErrorCodeInvalidRequest, err.Error(), err)
+	}
+	request.Profile, request.CompiledFilter = profile, filter
 	request.KBIDs = kbIDs
 	return request, nil
 }

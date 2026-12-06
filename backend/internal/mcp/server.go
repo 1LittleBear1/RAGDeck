@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
 	ragclient "interview-agents/internal/mcp/client"
@@ -11,10 +13,10 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const serverVersion = "0.2.0"
+const serverVersion = "0.4.0"
 
 // NewServer 使用给定的 RetrieverFactory 创建 MCP Server 实例。
-// 注册 retrieve_knowledge 工具及其处理器。
+// 六种工具和四类资源固定注册，每次调用使用当前请求的认证信息。
 // 入参：retrieverFactory 为检索器工厂，必填。
 // 返回值：配置好的 MCP Server 实例；retrieverFactory 为 nil 时返回 error。
 func NewServer(retrieverFactory handler.RetrieverFactory) (*mcpsdk.Server, error) {
@@ -29,15 +31,26 @@ func NewServer(retrieverFactory handler.RetrieverFactory) (*mcpsdk.Server, error
 			Version: serverVersion,
 		},
 		&mcpsdk.ServerOptions{
-			Capabilities: &mcpsdk.ServerCapabilities{},
+			GetSessionID: func() string { return "" },
+			Capabilities: &mcpsdk.ServerCapabilities{Resources: &mcpsdk.ResourceCapabilities{}},
 		},
 	)
+	server.AddReceivingMiddleware(handler.NormalizeSchemaErrors, handler.NormalizeRetrieveProfile)
 	retrieveHandler := handler.NewRetrieveHandler(retrieverFactory)
-	mcpsdk.AddTool[handler.RetrieveKnowledgeInput, handler.RetrieveKnowledgeOutput](
-		server,
-		tools.RetrieveKnowledge(),
-		retrieveHandler.Handle,
-	)
+	// 保留 SDK 的输入 Schema 校验，结构化输出使用原始精度。
+	mcpsdk.AddTool(server, tools.RetrieveKnowledge(), func(ctx context.Context, req *mcpsdk.CallToolRequest, _ any) (*mcpsdk.CallToolResult, any, error) {
+		res, out, err := retrieveHandler.Handle(ctx, req, handler.RetrieveKnowledgeInput{})
+		if err == nil && !res.IsError {
+			res.StructuredContent = out
+		}
+		return res, nil, err
+	})
+	mcpsdk.AddTool(server, tools.ListKnowledgeBases(), handler.ListKnowledgeBases(retrieverFactory))
+	mcpsdk.AddTool(server, tools.GetDocumentOutline(), handler.GetDocumentOutline(retrieverFactory))
+	mcpsdk.AddTool(server, tools.ReadChunkContext(), handler.ReadChunkContext(retrieverFactory))
+	mcpsdk.AddTool(server, tools.IngestNoteOrURL(), handler.IngestNoteOrURL(retrieverFactory))
+	mcpsdk.AddTool(server, tools.ManageIngestTask(), handler.ManageIngestTask(retrieverFactory))
+	handler.RegisterResources(server, retrieverFactory)
 	return server, nil
 }
 
@@ -52,18 +65,26 @@ func NewServerFromConfig(cfg Config) (*mcpsdk.Server, error) {
 // NewRetrieverFactoryFromConfig 根据配置创建 RetrieverFactory。
 // 工厂函数从请求头提取 Authorization，stdio 模式使用配置中的 RAGAccessToken 作为后备。
 func NewRetrieverFactoryFromConfig(cfg Config) handler.RetrieverFactory {
-	return handler.RetrieverFactoryFunc(func(req *mcpsdk.CallToolRequest) (handler.Retriever, error) {
-		authorization := strings.TrimSpace(cfg.StdioAuthorizationHeader())
-		if req != nil && req.Extra != nil && req.Extra.Header != nil {
-			if header := strings.TrimSpace(req.Extra.Header.Get("Authorization")); header != "" {
-				authorization = header
-			}
-		}
-		if authorization == "" {
-			return nil, fmt.Errorf("unauthorized: Authorization header is required")
-		}
-		return ragclient.NewWithAuthorization(cfg.RAGBaseURL, authorization, cfg.Timeout)
-	})
+	return requestBackendFactory{cfg}
+}
+
+type requestBackendFactory struct{ cfg Config }
+
+func (f requestBackendFactory) RetrieverFor(req *mcpsdk.CallToolRequest) (handler.Retriever, error) {
+	if req != nil && req.Extra != nil {
+		return f.BackendForHeader(req.Extra.Header)
+	}
+	return f.BackendForHeader(nil)
+}
+func (f requestBackendFactory) BackendForHeader(header http.Header) (handler.Backend, error) {
+	authorization := strings.TrimSpace(header.Get("Authorization"))
+	if authorization == "" && f.cfg.Transport == "stdio" {
+		authorization = f.cfg.StdioAuthorizationHeader()
+	}
+	if authorization == "" {
+		return nil, fmt.Errorf("unauthorized: Authorization header is required")
+	}
+	return ragclient.NewWithAuthorization(f.cfg.RAGBaseURL, authorization, f.cfg.Timeout)
 }
 
 // StdioAuthorizationHeader 返回 stdio 传输模式下的 Authorization 头值。

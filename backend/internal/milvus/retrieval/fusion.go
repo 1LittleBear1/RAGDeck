@@ -107,10 +107,10 @@ func fuseMinMaxCandidates(denseDocs, sparseDocs []*schema.Document, cfg FusionCo
 			annotatedDoc.MetaData["route_score"] = rawScore
 
 			results = append(results, &FusedDocument{
-				Doc:          annotatedDoc,
-				Key:          key,
-				Score:        weightedScore,
-				PrimaryRoute: input.route,
+				Doc:            annotatedDoc,
+				Key:            key,
+				Score:          weightedScore,
+				PrimaryRoute:   input.route,
 				FusionStrategy: "minmax_v1",
 				RouteContrib: map[string]float64{
 					input.route: weightedScore,
@@ -118,7 +118,7 @@ func fuseMinMaxCandidates(denseDocs, sparseDocs []*schema.Document, cfg FusionCo
 				RouteRawScores: map[string]float64{
 					input.route: rawScore,
 				},
-				RouteRanks: map[string]int{},
+				RouteRanks:      map[string]int{},
 				RouteRRFContrib: map[string]float64{},
 				Contributions: []RouteContribution{
 					{
@@ -143,6 +143,9 @@ func fuseMinMaxCandidates(denseDocs, sparseDocs []*schema.Document, cfg FusionCo
 }
 
 func fuseRRFCandidates(denseDocs, sparseDocs []*schema.Document, cfg FusionConfig) []*FusedDocument {
+	return rankedRRFCandidates(denseDocs, sparseDocs, nil, 0, cfg)
+}
+func rankedRRFCandidates(denseDocs, sparseDocs, treeDocs []*schema.Document, treeWeight float64, cfg FusionConfig) []*FusedDocument {
 	cfg = normalizeRRFConfig(cfg)
 	inputs := []struct {
 		route  string
@@ -151,6 +154,7 @@ func fuseRRFCandidates(denseDocs, sparseDocs []*schema.Document, cfg FusionConfi
 	}{
 		{route: routeDense, weight: cfg.RRFDenseWeight, docs: denseDocs},
 		{route: routeSparse, weight: cfg.RRFSparseWeight, docs: sparseDocs},
+		{route: "tree_nav", weight: treeWeight, docs: treeDocs},
 	}
 
 	results := make([]*FusedDocument, 0, len(denseDocs)+len(sparseDocs))
@@ -189,10 +193,10 @@ func fuseRRFCandidates(denseDocs, sparseDocs []*schema.Document, cfg FusionConfi
 			annotatedDoc.MetaData["route_rrf_contrib"] = map[string]interface{}{input.route: rrfScore}
 
 			results = append(results, &FusedDocument{
-				Doc:          annotatedDoc,
-				Key:          key,
-				Score:        rrfScore,
-				PrimaryRoute: input.route,
+				Doc:            annotatedDoc,
+				Key:            key,
+				Score:          rrfScore,
+				PrimaryRoute:   input.route,
 				FusionStrategy: "rrf_v1",
 				RouteContrib: map[string]float64{
 					input.route: rrfScore,
@@ -411,4 +415,87 @@ func readCollectionFromDoc(doc *schema.Document) string {
 
 func nearlyEqual(a, b float64) bool {
 	return math.Abs(a-b) <= 1e-9
+}
+
+// 有树证据时按当前版本切片坐标合并每路最高贡献，交给统一重排。
+func fuseWithTree(dense, sparse, tree []*schema.Document, weight float64, cfg FusionConfig) []*FusedDocument {
+	if len(tree) == 0 {
+		return FuseRouteCandidates(dense, sparse, cfg)
+	}
+	candidates := rankedRRFCandidates(dense, sparse, tree, weight, cfg)
+	aliases := map[string]string{}
+	for _, doc := range tree {
+		key := treeCoordinate(doc)
+		if key != "" {
+			if physical := treePhysicalKey(doc); physical != "" {
+				aliases[physical] = key
+			}
+			if id := readMetadataString(doc, "milvus_id"); id != "" {
+				aliases[readMetadataString(doc, "document_id")+":"+id] = key
+			}
+		}
+	}
+	merged := map[string]*FusedDocument{}
+	for _, c := range candidates {
+		key := aliases[treePhysicalKey(c.Doc)]
+		if key == "" {
+			key = treeCoordinate(c.Doc)
+		}
+		if key == "" {
+			key = treePhysicalKey(c.Doc)
+		}
+		if key == "" {
+			key = c.Key
+		}
+		c.Key = key
+		item := merged[key]
+		if item == nil {
+			merged[key] = c
+			continue
+		}
+		mergeFloatMaps(item.RouteContrib, c.RouteContrib)
+		mergeFloatMaps(item.RouteRawScores, c.RouteRawScores)
+		mergeIntMaps(item.RouteRanks, c.RouteRanks)
+		mergeFloatMaps(item.RouteRRFContrib, c.RouteRRFContrib)
+		if c.PrimaryRoute == "tree_nav" {
+			for k, v := range c.Doc.MetaData {
+				if strings.HasPrefix(k, "tree_") || k == "retrieval_channel" {
+					item.Doc.MetaData[k] = v
+				}
+			}
+		}
+	}
+	out := make([]*FusedDocument, 0, len(merged))
+	for _, c := range merged {
+		c.Score = c.RouteRRFContrib[routeDense] + c.RouteRRFContrib[routeSparse] + c.RouteRRFContrib["tree_nav"]
+		c.Doc.MetaData["score"] = c.Score
+		c.Doc.MetaData["rrf_score"] = c.Score
+		out = append(out, c)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score == out[j].Score {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Score > out[j].Score
+	})
+	return out
+}
+func treeCoordinate(doc *schema.Document) string {
+	id, idx := readMetadataString(doc, "document_id"), readMetadataString(doc, "chunk_index")
+	if id == "" || idx == "" {
+		return ""
+	}
+	return id + ":index:" + idx
+}
+
+func treePhysicalKey(doc *schema.Document) string {
+	id := readMetadataString(doc, "document_id")
+	chunk := readMetadataString(doc, "chunk_id")
+	if chunk == "" {
+		chunk = doc.ID
+	}
+	if id == "" || chunk == "" {
+		return ""
+	}
+	return id + ":" + chunk
 }

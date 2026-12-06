@@ -32,6 +32,7 @@ const FORBIDDEN_PATTERNS = [
   /\bP4\b/,
   /Feature Flags/,
   /Contract gap/,
+  /阻塞验收/,
 ];
 
 const MISLEADING_PATTERNS = [
@@ -41,11 +42,23 @@ const MISLEADING_PATTERNS = [
   /(?:刷新|离开页面|下次登录)后(?:仍可|可以)(?:查看|恢复)(?:完整 )?(?:API Key|Key|密钥)/i,
 ];
 
+/** 日常用户侧页面禁止回流旧版 GPT 官话与开发自白文案。 */
+const DAILY_JARGON_PATTERNS = [
+  /RetrievalOps/,
+  /后端会继续校验密码强度/,
+  /这一步不会把 token 或 API Key 写入页面 URL/,
+  /按四步完成知识库准备；当前只标记真实完成状态/,
+  /第一版不会持久化对话/,
+];
+
 const COPY_GUARD_PATHS = [
   path.join(SOURCE_ROOT, 'components', 'auth'),
   path.join(SOURCE_ROOT, 'components', 'workspace'),
   path.join(SOURCE_ROOT, 'components', 'knowledge'),
   path.join(SOURCE_ROOT, 'components', 'integrations'),
+  path.join(SOURCE_ROOT, 'components', 'settings'),
+  path.join(SOURCE_ROOT, 'components', 'share'),
+  path.join(SOURCE_ROOT, 'components', 'theme'),
   path.join(SOURCE_ROOT, 'app', '(auth)'),
 ];
 
@@ -70,7 +83,7 @@ function readTargetFiles() {
 }
 
 describe('admin UI copy guard', () => {
-  it('does not expose internal stage vocabulary in key admin pages', () => {
+  it('does not expose internal stage or acceptance vocabulary in key admin pages', () => {
     const violations = readTargetFiles().flatMap(({ fileName, content }) =>
       FORBIDDEN_PATTERNS.filter((pattern) => pattern.test(content)).map((pattern) => ({
         fileName,
@@ -85,6 +98,18 @@ describe('admin UI copy guard', () => {
     const violations = COPY_GUARD_PATHS.flatMap(collectSourceFiles).flatMap((absolutePath) => {
       const content = fs.readFileSync(absolutePath, 'utf8');
       return MISLEADING_PATTERNS.filter((pattern) => pattern.test(content)).map((pattern) => ({
+        fileName: path.relative(SOURCE_ROOT, absolutePath),
+        pattern: pattern.toString(),
+      }));
+    });
+
+    expect(violations).toEqual([]);
+  });
+
+  it('does not regress to developer jargon or GPT boilerplate in daily user-facing pages', () => {
+    const violations = COPY_GUARD_PATHS.flatMap(collectSourceFiles).flatMap((absolutePath) => {
+      const content = fs.readFileSync(absolutePath, 'utf8');
+      return DAILY_JARGON_PATTERNS.filter((pattern) => pattern.test(content)).map((pattern) => ({
         fileName: path.relative(SOURCE_ROOT, absolutePath),
         pattern: pattern.toString(),
       }));

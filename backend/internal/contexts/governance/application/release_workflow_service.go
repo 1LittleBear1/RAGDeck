@@ -10,10 +10,10 @@ import (
 )
 
 type ReleaseWorkflowService struct {
-	repo domain.ReleaseWorkflowRepository
+	repo ReleaseWorkflowRepository
 }
 
-func NewReleaseWorkflowService(repo domain.ReleaseWorkflowRepository) *ReleaseWorkflowService {
+func NewReleaseWorkflowService(repo ReleaseWorkflowRepository) *ReleaseWorkflowService {
 	return &ReleaseWorkflowService{repo: repo}
 }
 
@@ -98,4 +98,11 @@ func (s *ReleaseWorkflowService) Rollback(ctx context.Context, tenantID, release
 
 func operation(r *model.KBReleaseRequest, from, to, reason string, operator uint, target string) *model.KBReleaseOperation {
 	return &model.KBReleaseOperation{TenantID: r.TenantID, ReleaseID: r.ID, FromStatus: from, ToStatus: to, Reason: strings.TrimSpace(reason), OperatorID: operator, TargetVersion: target}
+}
+
+// ReleaseWorkflowRepository 定义发布聚合的事务持久化端口。
+type ReleaseWorkflowRepository interface {
+	Create(context.Context, *model.KBReleaseRequest, *model.KBReleaseOperation) error
+	Get(context.Context, uint64, uint64) (*model.KBReleaseRequest, error)
+	Transition(context.Context, *model.KBReleaseRequest, *model.KBReleaseOperation, *model.KBReleaseObservation) error
 }

@@ -2,7 +2,6 @@ package kb
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -97,7 +96,6 @@ func ExportEvalReport(ctx context.Context, c *app.RequestContext) {
 }
 
 // 确保 json 包被使用（ExportEvalReport 中间接使用 c.JSON）。
-var _ = json.Marshal
 
 // stringSliceContains 检查字符串切片中是否包含目标字符串（忽略大小写）。
 // 保留此函数以兼容 handler_strategy_insights_test.go 中的测试断言。

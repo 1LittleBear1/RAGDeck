@@ -9,13 +9,14 @@ import (
 var (
 	registerOnce sync.Once
 
-	toolCallTotal *prometheus.CounterVec
-	toolCallDuration *prometheus.HistogramVec
-	toolCallItems prometheus.Histogram
+	resourceReadDuration *prometheus.HistogramVec
+	toolCallTotal        *prometheus.CounterVec
+	toolCallDuration     *prometheus.HistogramVec
+	toolCallItems        prometheus.Histogram
 
-	upstreamErrorTotal *prometheus.CounterVec
-	authMissingTotal   prometheus.Counter
-	forbiddenTotal     prometheus.Counter
+	upstreamErrorTotal  *prometheus.CounterVec
+	authMissingTotal    prometheus.Counter
+	forbiddenTotal      prometheus.Counter
 	backendTimeoutTotal prometheus.Counter
 )
 
@@ -69,7 +70,9 @@ func register() {
 				Help: "Total number of upstream backend timeouts returned via MCP.",
 			},
 		)
+		resourceReadDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "mcp_resource_read_duration_ms", Help: "MCP resource reads and latency in milliseconds.", Buckets: []float64{5, 25, 100, 500, 1000, 5000, 10000}}, []string{"resource", "status", "error_code"})
 		prometheus.MustRegister(
+			resourceReadDuration,
 			toolCallTotal,
 			toolCallDuration,
 			toolCallItems,
@@ -99,6 +102,12 @@ func ObserveToolCall(tool, status, errorCode string, durationMs float64, resultC
 	if resultCount >= 0 {
 		toolCallItems.Observe(float64(resultCount))
 	}
+}
+
+// ObserveResourceRead 按资源类型记录耗时与次数，标签不包含 URI 或任务标识。
+func ObserveResourceRead(name, status, code string, ms float64) {
+	register()
+	resourceReadDuration.WithLabelValues(name, status, code).Observe(ms)
 }
 
 // IncUpstreamError 按错误码递增上游错误计数器。

@@ -1,0 +1,2 @@
+docs/*.md text eol=lf
+reports/** text eol=lf

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrategyCenterPage } from '@/components/admin/strategy-center-page';
 import type {
   StrategyFlag,
@@ -84,7 +84,7 @@ const sampleGates: StrategyGateSummary = {
 };
 
 const sampleVersions: StrategyVersion[] = [
-  { version_id: 'v1', flag_key: 'RAG_ENABLE_PARENT_CHILD_RETRIEVAL', label: 'Initial version', created_at: '2026-01-01T00:00:00Z', created_by: 1, gate_status: 'passed' },
+  { version_id: 'v1', flag_key: 'RAG_ENABLE_PARENT_CHILD_RETRIEVAL', label: 'Initial version', created_at: '2026-01-01T00:00:00Z', created_by: 'user:1', gate_status: 'passed' },
 ];
 
 const sampleOperations: StrategyOperationLog[] = [
@@ -231,6 +231,64 @@ describe('StrategyCenterPage', () => {
     await waitFor(() => {
       const elements = screen.queryAllByText(/avg_context_tokens_delta/);
       expect(elements.length).toBeGreaterThanOrEqual(1);
+    }, WAIT_OPTS);
+  });
+
+  it('renders three-layer positioning guide and supports collapsing', async () => {
+    mockFullLoad();
+    render(<StrategyCenterPage />);
+    await waitFor(() => {
+      expect(screen.getByText('全局检索能力开关与应急回退')).toBeInTheDocument();
+      expect(screen.getByText('1. 全局总闸（本页）')).toBeInTheDocument();
+      expect(screen.getByText('2. 场景档位（Profile）')).toBeInTheDocument();
+      expect(screen.getByText('3. 单次提问（Agent）')).toBeInTheDocument();
+    }, WAIT_OPTS);
+
+    fireEvent.click(screen.getByRole('button', { name: '收起说明' }));
+    expect(screen.queryByText('1. 全局总闸（本页）')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '展开说明' })).toBeInTheDocument();
+  });
+
+  it('renders Chinese strategy titles, stage tags, and fallback description', async () => {
+    mockFullLoad();
+    render(<StrategyCenterPage />);
+    await waitFor(() => {
+      expect(screen.getAllByText('父子片上下文补全').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('策略化动态 TopK').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('证据不足拒答门控').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('召回后处理').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('结果守门').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText('直接返回命中的原始切片，不做父段落补全。')).toBeInTheDocument();
+    }, WAIT_OPTS);
+  });
+
+  it('opens emergency baseline rollback modal from top header button', async () => {
+    mockFullLoad();
+    render(<StrategyCenterPage />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /一键回退稳定基线/ })).toBeEnabled();
+    }, WAIT_OPTS);
+
+    fireEvent.click(screen.getByRole('button', { name: /一键回退稳定基线/ }));
+    await waitFor(() => {
+      expect(screen.getByText('一键回退到稳定检索基线')).toBeInTheDocument();
+      expect(screen.getByText(/全部 7 项 Phase 3 高级检索开关/)).toBeInTheDocument();
+    }, WAIT_OPTS);
+  });
+
+  it('shows global hot-reload scope notice in edit strategy modal', async () => {
+    mockFullLoad();
+    render(<StrategyCenterPage />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '调整开关与状态' })).toBeInTheDocument();
+    }, WAIT_OPTS);
+
+    fireEvent.click(screen.getByRole('button', { name: '调整开关与状态' }));
+    await waitFor(() => {
+      expect(screen.getByText('全局即时热生效说明')).toBeInTheDocument();
+      expect(
+        screen.getByText('当前该能力按全局布尔开关热生效，此处比例仅用于发布阶段记录与审计追踪。')
+      ).toBeInTheDocument();
     }, WAIT_OPTS);
   });
 });

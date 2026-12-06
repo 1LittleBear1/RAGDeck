@@ -21,17 +21,25 @@ type CreateKBCommand struct {
 // UploadDocumentCommand 上传文档命令。
 // Content 是文件内容字节，FileName 是原始文件名，FileType 是文件类型。
 type UploadDocumentCommand struct {
-	KBID      uint64
-	FileName  string
-	FileType  string
-	Content   []byte
-	Hash      string
-	Scope     domain.ActorScope
-	Reason    string
+	SourceType    string
+	SourceURL     string
+	SourceURLHash string
+
+	DocumentID  uint64
+	ContentType string
+	KBID        uint64
+	FileName    string
+	FileType    string
+	Content     []byte
+	Hash        string
+	Scope       domain.ActorScope
+	Reason      string
 }
 
 // UploadDocumentResult 上传文档结果。
 type UploadDocumentResult struct {
+	Version    uint32
+	Updated    bool
 	DocumentID uint64
 	JobID      uint64
 	Status     string

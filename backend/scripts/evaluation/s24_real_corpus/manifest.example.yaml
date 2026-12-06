@@ -1,0 +1,66 @@
+# 将入口替换为所选版本的下载地址，分别校验原件与解析原文。
+kind: real
+sources:
+  - path: "raw/法规.pdf"
+    text: "raw/法规.md"
+    sha256: "填写原件的64位SHA256"
+    url: "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/fgs/art/2023/art_26ca8fe29e184edd899fa0a7a060d935.html"
+    tenant_id: 1
+    kb_id: 1
+    title: "法规"
+    category: "公共规则"
+    text_sha256: "填写解析原文的64位SHA256"
+  - path: "raw/平台规则.pdf"
+    text: "raw/平台规则.md"
+    sha256: "填写原件的64位SHA256"
+    url: "https://rulechannel.jd.com/"
+    tenant_id: 1
+    kb_id: 1
+    title: "平台规则"
+    category: "平台规则"
+    text_sha256: "填写解析原文的64位SHA256"
+  - path: "raw/运动相机A.pdf"
+    text: "raw/运动相机A.md"
+    sha256: "填写原件的64位SHA256"
+    url: "https://www.dji.com/cn/downloads/products/osmo-action-4"
+    tenant_id: 2
+    kb_id: 2
+    title: "运动相机A"
+    category: "产品说明"
+    text_sha256: "填写解析原文的64位SHA256"
+  - path: "raw/运动相机B.pdf"
+    text: "raw/运动相机B.md"
+    sha256: "填写原件的64位SHA256"
+    url: "https://www.dji.com/cn/downloads"
+    tenant_id: 2
+    kb_id: 2
+    title: "运动相机B"
+    category: "产品说明"
+    text_sha256: "填写解析原文的64位SHA256"
+  - path: "raw/品牌三包.pdf"
+    text: "raw/品牌三包.md"
+    sha256: "填写原件的64位SHA256"
+    url: "https://www.dji.com/cn/service/policy"
+    tenant_id: 2
+    kb_id: 2
+    title: "品牌三包"
+    category: "品牌售后"
+    text_sha256: "填写解析原文的64位SHA256"
+  - path: "raw/洗护机A.pdf"
+    text: "raw/洗护机A.md"
+    sha256: "填写原件的64位SHA256"
+    url: "https://www.haier.com/support/fwztcx/detail.shtml"
+    tenant_id: 3
+    kb_id: 3
+    title: "洗护机A"
+    category: "产品说明"
+    text_sha256: "填写解析原文的64位SHA256"
+  - path: "raw/洗护机B.pdf"
+    text: "raw/洗护机B.md"
+    sha256: "填写原件的64位SHA256"
+    url: "https://www.haier.com/support/fwztcx/detail.shtml"
+    tenant_id: 3
+    kb_id: 3
+    title: "洗护机B"
+    category: "产品说明"
+    text_sha256: "填写解析原文的64位SHA256"

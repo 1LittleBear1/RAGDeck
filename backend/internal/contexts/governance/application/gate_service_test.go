@@ -79,25 +79,22 @@ func TestGateServiceEvaluatePhase4Acceptance(t *testing.T) {
 	}
 }
 
-func TestGateServiceEvaluatePhase4AcceptanceIgnoresError(t *testing.T) {
+func TestGateServiceEvaluatePhase4AcceptanceRejectsCollectionError(t *testing.T) {
 	collector := &mockGateDataCollector{
 		input: domain.GateInput{
-			CostPer1KQueries:        10,
-			CostDataAvailable:       domain.DataAvailable,
-			AuditCoverageRate:       0.8,
-			AuditDataAvailable:      domain.DataAvailable,
-			CollectionHealthScore:   0.7,
-			IndexDataAvailable:      domain.DataAvailable,
+			CostPer1KQueries:      10,
+			CostDataAvailable:     domain.DataAvailable,
+			AuditCoverageRate:     0.8,
+			AuditDataAvailable:    domain.DataAvailable,
+			CollectionHealthScore: 0.7,
+			IndexDataAvailable:    domain.DataAvailable,
 		},
 		err: errors.New("partial failure"),
 	}
 	svc := NewGateService(collector)
 	result, err := svc.EvaluatePhase4Acceptance(context.Background(), time.Now().Add(-24*time.Hour), time.Now())
-	if err != nil {
-		t.Fatalf("phase4 mode should ignore DAO error, got: %v", err)
-	}
-	if !result.Passed {
-		t.Fatalf("expected gate passed in phase4 mode despite partial error, risks=%v", result.Risks)
+	if !errors.Is(err, collector.err) || result.Passed {
+		t.Fatalf("采集异常时门禁必须失败: %+v, %v", result, err)
 	}
 }
 

@@ -289,7 +289,12 @@ func SwitchVectorCollection(ctx context.Context, c *app.RequestContext) {
 	}
 
 	var req switchVectorCollectionRequest
-	_ = c.BindAndValidate(&req)
+	if len(c.Request.Body()) > 0 {
+		if err := c.BindAndValidate(&req); err != nil {
+			response.BadRequest(ctx, c, "无效的请求参数")
+			return
+		}
+	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = getOperationReason(c)
@@ -345,7 +350,12 @@ func RollbackVectorCollection(ctx context.Context, c *app.RequestContext) {
 	}
 
 	var req rollbackVectorCollectionRequest
-	_ = c.BindAndValidate(&req)
+	if len(c.Request.Body()) > 0 {
+		if err := c.BindAndValidate(&req); err != nil {
+			response.BadRequest(ctx, c, "无效的请求参数")
+			return
+		}
+	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = getOperationReason(c)

@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -39,7 +40,10 @@ func TestDerivedGovernanceAlertsIncludeCompensationTasks(t *testing.T) {
 	q := governanceinfra.DefaultCompensationQueue()
 	q.Reset()
 	q.Enqueue("audit_event", "trace-1", "req-1", "persist_failed", nil)
-	alerts := deriveGovernanceAlerts()
+	alerts, err := deriveGovernanceAlerts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	found := false
 	for _, item := range alerts {
 		if item.ID == "governance-comp-1" {
@@ -52,4 +56,3 @@ func TestDerivedGovernanceAlertsIncludeCompensationTasks(t *testing.T) {
 	}
 	q.Reset()
 }
-

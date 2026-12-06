@@ -8,6 +8,13 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+func TestCanceledRerankerDoesNotStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (&ConfigurableReranker{}).Rerank(ctx, "售后", nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
 func TestJaccardRerankerAnnotatesSourceContract(t *testing.T) {
 	reranker := NewJaccardReranker(&JaccardRerankerConfig{
 		OriginalScoreWeight: 0.7,

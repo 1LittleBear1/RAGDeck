@@ -169,12 +169,16 @@ function handleUnauthorizedFailure() {
  * 3. 非鉴权接口（登录/注册/刷新自身的 401 不刷新）
  * 4. 本地存在 refresh_token
  */
+function isPublicShare(url?: string) {
+  return /(?:^|\/)public\/shares\//.test(url ?? '');
+}
+
 function shouldRefresh(error: unknown, config?: RetriableConfig): boolean {
   const normalized = normalizeAPIError(error);
   if (normalized.status !== 401) {
     return false;
   }
-  if (!config || config._retry || isAuthEndpoint(config.url)) {
+  if (!config || config._retry || isAuthEndpoint(config.url) || isPublicShare(config.url)) {
     return false;
   }
   return Boolean(getRefreshToken());
@@ -243,7 +247,7 @@ apiClient.interceptors.request.use(
 
     // 注入 access_token，若调用方已显式设置 Authorization 则不覆盖
     const accessToken = getAccessToken();
-    if (accessToken && !headers.has('Authorization')) {
+    if (accessToken && !headers.has('Authorization') && !isPublicShare(config.url)) {
       headers.set('Authorization', `Bearer ${accessToken}`);
     }
 
@@ -284,7 +288,7 @@ apiClient.interceptors.response.use(
 
     const normalized = normalizeAPIError(error);
     // 非鉴权接口的 401（不满足刷新条件，如刷新接口自身 401）：清理会话并跳转登录
-    if (normalized.status === 401 && !isAuthEndpoint(config?.url)) {
+    if (normalized.status === 401 && !isAuthEndpoint(config?.url) && !isPublicShare(config?.url)) {
       handleUnauthorizedFailure();
     }
 

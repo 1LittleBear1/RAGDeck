@@ -162,3 +162,8 @@ export function useAuth(): AuthContextValue {
   }
   return context;
 }
+
+/** 可选认证上下文读取：在预览页或独立单元测试未包裹 AuthProvider 时安全返回 null。 */
+export function useOptionalAuth(): AuthContextValue | null {
+  return useContext(AuthContext);
+}

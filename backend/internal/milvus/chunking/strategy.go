@@ -15,9 +15,32 @@ type Request struct {
 	Document       *documentparser.NormalizedDocument
 	BaseMeta       map[string]interface{}
 	NormalizedPath string
+	Profile        string
+	MaxChunkRunes  int
 }
 
 // Strategy 切分策略接口，将归一化文档转换为可索引的 schema 文档切片。
 type Strategy interface {
 	Split(ctx context.Context, req Request) ([]*schema.Document, error)
+}
+
+func (r Request) chunkLimit() int {
+	if r.MaxChunkRunes > 0 {
+		return r.MaxChunkRunes
+	}
+	switch r.Profile {
+	case "strict_policy":
+		return 500
+	case "tech_doc":
+		return 1000
+	default:
+		return 800
+	}
+}
+
+func (r Request) codeLimit() int {
+	if r.Profile == "tech_doc" && r.MaxChunkRunes <= 0 {
+		return 1600
+	}
+	return r.chunkLimit()
 }

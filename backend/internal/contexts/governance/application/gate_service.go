@@ -29,10 +29,12 @@ func (s *GateService) Evaluate(ctx context.Context, since, until time.Time) (dom
 }
 
 // EvaluatePhase4Acceptance phase4 兼容模式：只检查 cost/audit/index 门。
-// experiment 和 release 门标记为 DataEmpty（默认通过），DAO 错误降级为 DataError。
-// 与历史 gateRecorder.compute 行为一致。
+// 采集错误直接返回，缺少可靠证据时不得通过验收。
 func (s *GateService) EvaluatePhase4Acceptance(ctx context.Context, since, until time.Time) (domain.GateResult, error) {
-	input, _ := s.dataCollector.CollectGateInput(ctx, since, until)
+	input, err := s.dataCollector.CollectGateInput(ctx, since, until)
+	if err != nil {
+		return domain.GateResult{}, err
+	}
 	if input.GeneratedAt.IsZero() {
 		input.GeneratedAt = time.Now().UTC()
 	}

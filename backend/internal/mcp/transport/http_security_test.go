@@ -140,6 +140,16 @@ func TestHTTPTransportLogsRedactedAuthorization(t *testing.T) {
 	defer upstream.Close()
 
 	var buf bytes.Buffer
+	// 先注册断言，等测试服务器关闭、所有请求日志写完后再读取。
+	t.Cleanup(func() {
+		logOutput := buf.String()
+		if strings.Contains(logOutput, "rag_secret_token") {
+			t.Fatalf("log leaked token: %s", logOutput)
+		}
+		if !strings.Contains(logOutput, "auth=sha256:") {
+			t.Fatalf("log missing redacted fingerprint: %s", logOutput)
+		}
+	})
 	logger := log.New(&buf, "", 0)
 	session := connectHTTPTestClient(t, internalmcp.Config{
 		Enabled:        true,
@@ -165,13 +175,7 @@ func TestHTTPTransportLogsRedactedAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CallTool() error = %v", err)
 	}
-	logOutput := buf.String()
-	if strings.Contains(logOutput, "rag_secret_token") {
-		t.Fatalf("log leaked token: %s", logOutput)
-	}
-	if !strings.Contains(logOutput, "auth=sha256:") {
-		t.Fatalf("log missing redacted fingerprint: %s", logOutput)
-	}
+
 }
 
 func TestHTTPTransportConcurrentCallsDoNotMixAuthorization(t *testing.T) {

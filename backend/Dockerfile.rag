@@ -10,7 +10,7 @@ ENV GOTOOLCHAIN=auto
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -installsuffix cgo -o rag-server ./cmd/rag-server/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -installsuffix cgo -o rag-server ./cmd/rag-server
 
 FROM alpine:3.18
 RUN apk add --no-cache ca-certificates tzdata curl
@@ -23,7 +23,7 @@ COPY --from=builder /app/rag-server .
 COPY config.yaml .
 COPY go.mod .
 
-RUN mkdir -p logs && chown -R appuser:appuser /app
+RUN mkdir -p logs uploads && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8899

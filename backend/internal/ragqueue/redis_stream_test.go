@@ -1,6 +1,9 @@
 package ragqueue
 
 import (
+	"context"
+	"errors"
+	"github.com/alicebob/miniredis/v2"
 	"testing"
 	"time"
 
@@ -102,5 +105,134 @@ func TestNewRedisStreamQueuePoolRecoversPanic(t *testing.T) {
 		// 协程池在 panic 后仍正常执行后续任务，PanicHandler 生效
 	case <-time.After(3 * time.Second):
 		t.Fatalf("正常任务未执行，panic 可能未被恢复")
+	}
+}
+
+func TestStreamRecovery(t *testing.T) {
+	for _, name := range []string{"提交失败", "重新投递", "死信", "死信写入失败", "处理失败"} {
+		t.Run(name, func(t *testing.T) {
+			server := miniredis.RunT(t)
+			now := time.Now()
+			server.SetTime(now)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			q := NewRedisStreamQueue(client, "g", "worker")
+			t.Cleanup(func() {
+				if err := q.Close(); err != nil {
+					t.Error(err)
+				}
+				if err := client.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			ctx := context.Background()
+			stream := q.streamKeys()[0]
+			if err := q.createConsumerGroup(ctx, stream); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.Publish(ctx, &Message{Type: MessageTypeKnowledgeIngest, Payload: map[string]any{"key": "value"}}); err != nil {
+				t.Fatal(err)
+			}
+			batch, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "g", Consumer: "old", Streams: []string{stream, ">"}, Count: 1}).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := batch[0].Messages[0]
+			ran := make(chan bool, 1)
+			q.handlers = []MessageHandler{func(ctx context.Context, m *Message) error {
+				ran <- true
+				if name == "处理失败" {
+					return errors.New("未落库")
+				}
+				return nil
+			}}
+			want := int64(1)
+			if name == "提交失败" {
+				q.pool.Release()
+				q.dispatch(ctx, stream, msg)
+			} else {
+				if name == "死信" || name == "死信写入失败" {
+					for i := 0; i < 2; i++ {
+						if err := client.XClaim(ctx, &redis.XClaimArgs{Stream: stream, Group: "g", Consumer: "old", Messages: []string{msg.ID}}).Err(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if name == "死信写入失败" {
+					if err := client.Set(ctx, deadLetterStreamKey, "占用", 0).Err(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				server.SetTime(now.Add(time.Hour))
+				err := q.recoverPending(ctx, stream)
+				if (err != nil) != (name == "死信写入失败") {
+					t.Fatal(err)
+				}
+				switch name {
+				case "死信":
+					dlq, e := client.XRange(ctx, deadLetterStreamKey, "-", "+").Result()
+					if e != nil || len(dlq) != 1 {
+						t.Fatal(dlq, e)
+					}
+					f := dlq[0].Values
+					if f["stream"] != stream || f["msg_id"] != msg.ID || f["delivery_count"] != "3" || f["payload"] != msg.Values["payload"] || f["reason"] == "" {
+						t.Fatal(f)
+					}
+					want = 0
+				case "重新投递", "处理失败":
+					select {
+					case <-ran:
+					case <-time.After(2 * time.Second):
+						t.Fatal("未重新投递")
+					}
+					if name == "重新投递" {
+						want = 0
+					}
+				}
+			}
+			deadline := time.Now().Add(time.Second)
+			for {
+				pending, e := client.XPending(ctx, stream, "g").Result()
+				if e != nil {
+					t.Fatal(e)
+				}
+				if pending.Count == want {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("PEL=%d want=%d", pending.Count, want)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}
+
+func TestRetentionPreservesUnreadAndPending(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := context.Background()
+	if err := client.XGroupCreateMkStream(ctx, "s", "g", "0").Err(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := client.XAdd(ctx, &redis.XAddArgs{Stream: "s", Values: map[string]any{"k": "v"}}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "g", Consumer: "test", Streams: []string{"s", ">"}, Count: 1}).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trimAcknowledged.Run(ctx, client, []string{"s"}, 2).Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := client.XRange(ctx, "s", "-", "+").Result()
+	if err != nil || len(rows) != 5 || rows[0].ID != batch[0].Messages[0].ID {
+		t.Fatal(rows, err)
 	}
 }

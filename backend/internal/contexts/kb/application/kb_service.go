@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"interview-agents/internal/cache/semantic"
 	"log"
 
 	"interview-agents/internal/contexts/kb/domain"
@@ -122,15 +123,15 @@ func (s *KBService) GetForActor(ctx context.Context, kbID uint64, scope domain.A
 
 // Delete 删除知识库。
 // 与 handler.DeleteKnowledgeBase 保持一致的副作用顺序：
-//   1. 获取 KB 并检查 actor 访问权限。
-//   2. 确保 collection assigned（用于后续 drop collection）。
-//   3. 检查 active jobs，有活跃任务时拒绝删除。
-//   4. 加载所有 docs（用于清理源文件）。
-//   5. 加载所有 job IDs（用于清理 operation logs）。
-//   6. 事务内：删除 operation logs、删除 jobs、软删 docs、删除 KB。
-//   7. 清理源文件（非事务，失败仅记录日志）。
-//   8. drop collection（若 RAG 启用，失败仅记录日志）。
-//   9. 记录审计事件。
+//  1. 获取 KB 并检查 actor 访问权限。
+//  2. 确保 collection assigned（用于后续 drop collection）。
+//  3. 检查 active jobs，有活跃任务时拒绝删除。
+//  4. 加载所有 docs（用于清理源文件）。
+//  5. 加载所有 job IDs（用于清理 operation logs）。
+//  6. 事务内：删除 operation logs、删除 jobs、软删 docs、删除 KB。
+//  7. 清理源文件（非事务，失败仅记录日志）。
+//  8. drop collection（若 RAG 启用，失败仅记录日志）。
+//  9. 记录审计事件。
 func (s *KBService) Delete(ctx context.Context, kbID uint64, scope domain.ActorScope, reason string) (DeleteKBResult, error) {
 	kb, err := s.GetForActor(ctx, kbID, scope)
 	if err != nil {
@@ -192,6 +193,9 @@ func (s *KBService) Delete(ctx context.Context, kbID uint64, scope domain.ActorS
 		AfterData:    fmt.Sprintf(`{"vector_collection":"%s"}`, collection),
 	})
 
+	if err := semantic.InvalidateKnowledgeBase(ctx, kb.TenantID, kb.ID); err != nil {
+		return DeleteKBResult{}, fmt.Errorf("知识库已删除，缓存失效失败: %w", err)
+	}
 	return DeleteKBResult{
 		KBID:             kbID,
 		VectorCollection: collection,

@@ -49,7 +49,11 @@ func CheckGovernanceGates(ctx context.Context, c *app.RequestContext) {
 	now := time.Now().UTC()
 	since := now.Add(-24 * time.Hour)
 	gateSvc := governanceinfra.NewGateService()
-	gateResult, _ := gateSvc.EvaluatePhase4Acceptance(ctx, since, now)
+	gateResult, err := gateSvc.EvaluatePhase4Acceptance(ctx, since, now)
+	if err != nil {
+		response.InternalServerError(ctx, c, "无法读取治理验收数据")
+		return
+	}
 	summary := govinterfaces.ToGateResponse(gateResult)
 
 	response.Success(ctx, c, governanceGateCheckResponse{

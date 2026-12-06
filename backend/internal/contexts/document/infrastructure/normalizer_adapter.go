@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"interview-agents/internal/cleaner"
 	"interview-agents/internal/config"
 	"interview-agents/internal/contexts/document/domain"
 	"interview-agents/internal/documentparser"
@@ -15,7 +16,7 @@ import (
 )
 
 // NormalizerAdapter 包装现有 documentparser 的 DocumentNormalizer 适配器。
-// 复用 consumer 中 extractNormalizedKnowledgeDocument 的解析逻辑，不改变行为。
+// 在保存 sidecar 前完成清洗和规范化。
 type NormalizerAdapter struct{}
 
 // NewNormalizerAdapter 创建规范化适配器
@@ -32,7 +33,7 @@ func (a *NormalizerAdapter) Normalize(ctx context.Context, filePath, fileType, f
 	return normalizedDocumentToView(doc), sidecarPath, nil
 }
 
-// extractNormalizedDocument 复用 consumer 中的解析逻辑，行为完全一致
+// extractNormalizedDocument 解析源文件，按配置清洗并保存归一化结果。
 func extractNormalizedDocument(ctx context.Context, filePath, fileType, fileName string) (*documentparser.NormalizedDocument, string, error) {
 	if strings.TrimSpace(filePath) == "" {
 		return nil, "", fmt.Errorf("file path is empty")
@@ -63,8 +64,7 @@ func extractNormalizedDocument(ctx context.Context, filePath, fileType, fileName
 			Timeout:  timeout,
 		})
 		if providerErr != nil {
-			_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(providerErr))
-			return nil, "", providerErr
+			return nil, "", recordParseError(ctx, filePath, providerErr)
 		}
 		options := map[string]interface{}{
 			"engine":      config.Global.RAG.DocumentParser.Engine,
@@ -88,13 +88,28 @@ func extractNormalizedDocument(ctx context.Context, filePath, fileType, fileName
 		return nil, "", fmt.Errorf("unsupported file type: %s", normalizedType)
 	}
 	if err != nil {
-		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
-		return nil, "", err
+		return nil, "", recordParseError(ctx, filePath, err)
+	}
+	if config.Global.RAG.FeatureFlags.EnableCleaning {
+		cfg := config.Global.RAG.Cleaner
+		opts := cleaner.DefaultCleanOptions()
+		opts.RemoveHeaderFooter = cfg.RemoveHeaderFooter
+		opts.MergeBrokenLines = cfg.MergeBrokenLines
+		opts.StripHTML = cfg.StripHTML
+		opts.StripFrontMatter = cfg.StripFrontMatter
+		opts.MaxConsecutiveBlankLines = cfg.MaxConsecutiveBlankLines
+		opts.MinValidCharRatio = cfg.MinValidCharRatio
+		opts.EnableDedup = cfg.EnableDedup
+		opts.SimHashThreshold = cfg.SimHashThreshold
+		opts.EnablePIIRedaction = cfg.EnablePIIRedaction
+		opts.Verbose = cfg.Verbose
+		if err := cleaner.CleanParsedDocument(ctx, doc, cleaner.NewPipeline(opts, true)); err != nil {
+			return nil, "", recordParseError(ctx, filePath, err)
+		}
 	}
 	doc, err = canonical.Normalize(doc)
 	if err != nil {
-		_, _ = documentparser.SaveErrorSidecar(ctx, filePath, buildParseErrorSidecar(err))
-		return nil, "", err
+		return nil, "", recordParseError(ctx, filePath, err)
 	}
 
 	sidecarPath, err := documentparser.SaveNormalizedSidecar(ctx, filePath, doc)
@@ -102,6 +117,13 @@ func extractNormalizedDocument(ctx context.Context, filePath, fileType, fileName
 		return nil, "", err
 	}
 	return doc, sidecarPath, nil
+}
+
+func recordParseError(ctx context.Context, path string, cause error) error {
+	if _, err := documentparser.SaveErrorSidecar(ctx, path, buildParseErrorSidecar(cause)); err != nil {
+		return errors.Join(cause, fmt.Errorf("save parse error sidecar: %w", err))
+	}
+	return cause
 }
 
 // buildParseErrorSidecar 构建解析错误 sidecar

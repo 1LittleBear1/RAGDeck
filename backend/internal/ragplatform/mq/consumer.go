@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 
+	"interview-agents/internal/cache/semantic"
 	"interview-agents/internal/ragqueue"
 )
 
@@ -32,5 +33,5 @@ func (c *RAGConsumer) handleMessage(ctx context.Context, message *ragqueue.Messa
 	}
 
 	log.Printf("[RAG-Consumer] Processing knowledge_ingest message")
-	return ragqueue.HandleKnowledgeIngest(ctx, message)
+	return ragqueue.HandleKnowledgeIngest(ctx, message, semantic.InvalidateKnowledgeBase)
 }

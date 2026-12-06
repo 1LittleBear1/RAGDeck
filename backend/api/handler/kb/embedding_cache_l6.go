@@ -67,8 +67,8 @@ func GetEmbeddingCacheReport(ctx context.Context, c *app.RequestContext) {
 
 func buildEmbeddingCacheReport(now time.Time) embeddingCacheReportResponse {
 	since := now.Add(-24 * time.Hour)
-	retrieveLogs, _ := listEmbeddingCacheRetrieveLogs(since, now, nil)
-	gate := computeEmbeddingCacheGate(now)
+	retrieveLogs, err := listEmbeddingCacheRetrieveLogs(since, now, nil)
+	gate := evaluateEmbeddingCacheGate(now, retrieveLogs, err)
 	releaseSummary := buildReleaseSummary(24*60, since, retrieveLogs)
 	accepted := gate.Passed && !releaseSummary.RollbackRecommended
 

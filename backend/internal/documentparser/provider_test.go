@@ -1,6 +1,7 @@
 package documentparser
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -34,5 +35,15 @@ func TestNewProviderRejectsUnsupportedProvider(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unsupported parser provider") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestLiteProviderError(t *testing.T) {
+	for _, name := range []string{"local", "none", "disabled", "http"} {
+		_, err := NewProvider(ProviderConfig{Provider: name})
+		var e *ProviderError
+		if !errors.As(err, &e) || e.Code != "PARSER_NOT_CONFIGURED" || e.Retryable || !strings.Contains(e.Message, "--profile parser") || !strings.Contains(e.Message, ".md/.txt") {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/cloudwego/eino/schema"
@@ -15,14 +16,14 @@ import (
 )
 
 const (
-	defaultStructuredChunkBytes = 1000  // 默认结构化块字节数上限
-	defaultMaxChunkContentBytes = 4096  // 默认最大块内容字节数
+	defaultStructuredChunkBytes = 1000 // 默认结构化块字节数上限
+	defaultMaxChunkContentBytes = 4096 // 默认最大块内容字节数
 
-	chunkingParentChildMetadataVersion = "phase3-parent-child-v1"  // 父子元数据版本
-	parentStrategyHeading              = "heading_section"          // 父策略：标题章节
-	parentStrategyTable                = "table"                    // 父策略：表格
-	parentStrategyDocument             = "paragraph_window"         // 父策略：段落窗口
-	defaultSectionTitle                = "Document"                 // 默认章节标题
+	chunkingParentChildMetadataVersion = "phase3-parent-child-v1" // 父子元数据版本
+	parentStrategyHeading              = "heading_section"        // 父策略：标题章节
+	parentStrategyTable                = "table"                  // 父策略：表格
+	parentStrategyDocument             = "paragraph_window"       // 父策略：段落窗口
+	defaultSectionTitle                = "Document"               // 默认章节标题
 )
 
 // span 文本区间，表示在文档内容中的起止偏移量。
@@ -206,6 +207,15 @@ func finalizeChunks(req Request, chunks []*schema.Document) {
 			chunk.ID = chunkID
 		}
 
+		chunk.MetaData["content_type"] = markdownContentType(chunk.Content)
+		if chunk.MetaData["chunking_unit"] == "table" {
+			chunk.MetaData["content_type"] = "table"
+		}
+		chunk.MetaData["section_path"] = readStringMetadata(chunk.MetaData, "hierarchy_path")
+		if page := readIntMetadata(chunk.MetaData, "page_start"); page > 0 {
+			chunk.MetaData["page_number"] = page
+		}
+		chunk.MetaData["estimated_tokens"] = approximateTokenCount(chunk.Content)
 		parent := resolveChunkParentContext(content, chunk.MetaData, child, sections, documentKey)
 		if parent.id == "" {
 			chunk.MetaData["parent_child_available"] = false
@@ -225,6 +235,7 @@ func finalizeChunks(req Request, chunks []*schema.Document) {
 		}
 		if parent.hierarchyPath != "" {
 			chunk.MetaData["hierarchy_path"] = parent.hierarchyPath
+			chunk.MetaData["section_path"] = parent.hierarchyPath
 		}
 	}
 }
@@ -393,15 +404,24 @@ func shortHash(input string) string {
 }
 
 func approximateTokenCount(content string) int {
-	trimmed := strings.TrimSpace(content)
-	if trimmed == "" {
-		return 0
+	cjk, other, words := 0, 0, 0
+	inWord := false
+	for _, r := range content {
+		switch {
+		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul):
+			cjk++
+			inWord = false
+		case unicode.IsSpace(r):
+			inWord = false
+		default:
+			if !inWord {
+				words++
+			}
+			inWord = true
+			other++
+		}
 	}
-	fields := strings.Fields(trimmed)
-	if len(fields) > 1 {
-		return len(fields)
-	}
-	return maxInt(1, int(math.Ceil(float64(len([]rune(trimmed)))/4.0)))
+	return cjk + maxInt(words, (other+3)/4)
 }
 
 func minInt(a, b int) int {
@@ -472,71 +492,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func splitContentByByteLimit(content string, limit int) []string {
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return nil
-	}
-	if limit <= 0 || len(content) <= limit {
-		return []string{content}
-	}
-
-	segments := make([]string, 0)
-	var builder strings.Builder
-	flush := func() {
-		segment := strings.TrimSpace(builder.String())
-		if segment != "" {
-			segments = append(segments, segment)
-		}
-		builder.Reset()
-	}
-
-	for _, line := range strings.SplitAfter(content, "\n") {
-		if len(line) > limit {
-			flush()
-			segments = append(segments, splitLongLineByByteLimit(line, limit)...)
-			continue
-		}
-		if builder.Len() > 0 && builder.Len()+len(line) > limit {
-			flush()
-		}
-		builder.WriteString(line)
-	}
-	flush()
-	return segments
-}
-
-func splitLongLineByByteLimit(line string, limit int) []string {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return nil
-	}
-	if limit <= 0 || len(line) <= limit {
-		return []string{line}
-	}
-
-	segments := make([]string, 0)
-	var builder strings.Builder
-	flush := func() {
-		segment := strings.TrimSpace(builder.String())
-		if segment != "" {
-			segments = append(segments, segment)
-		}
-		builder.Reset()
-	}
-
-	for _, r := range line {
-		runeLen := utf8.RuneLen(r)
-		if runeLen < 0 {
-			runeLen = len(string(r))
-		}
-		if builder.Len() > 0 && builder.Len()+runeLen > limit {
-			flush()
-		}
-		builder.WriteRune(r)
-	}
-	flush()
-	return segments
 }

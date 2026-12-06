@@ -34,11 +34,11 @@ func RenderMarkdownReport(report *Report) string {
 	buf.WriteString("\n")
 
 	buf.WriteString("## Metrics\n\n")
-	buf.WriteString("| Strategy | Fusion | Recall@K | MRR | nDCG | Citation Target Recall | Chunk Purity | Self-contained | Parent Fill | Context Gain | P50(ms) | P95(ms) |\n")
-	buf.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	buf.WriteString("| Strategy | Fusion | Recall@K | MRR | nDCG | Citation Target Recall | Chunk Purity | Self-contained | Parent Fill | Context Gain | P50(ms) | P95(ms) | Refusal Accuracy | False Refusal Rate |\n")
+	buf.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, result := range report.Results {
 		buf.WriteString(fmt.Sprintf(
-			"| %s | %s | %.4f | %.4f | %.4f | %.4f | %.4f | %.4f | %.4f | %.4f | %.2f | %.2f |\n",
+			"| %s | %s | %.4f | %.4f | %.4f | %.4f | %.4f | %.4f | %.4f | %.4f | %.2f | %.2f | %.4f | %.4f |\n",
 			result.Strategy.Name,
 			formatFusionStrategy(result.Strategy),
 			result.Metrics.RecallAtK,
@@ -50,7 +50,7 @@ func RenderMarkdownReport(report *Report) string {
 			result.Metrics.ParentFillGain,
 			result.Metrics.ContextualRecallGain,
 			result.Metrics.P50LatencyMS,
-			result.Metrics.P95LatencyMS,
+			result.Metrics.P95LatencyMS, result.Metrics.RefusalAccuracy, result.Metrics.FalseRefusalRate,
 		))
 	}
 
@@ -129,6 +129,7 @@ func RenderMarkdownReport(report *Report) string {
 		}
 	}
 
+	buf.WriteString(renderBuckets(report.Results))
 	buf.WriteString("\n## Gate\n\n")
 	buf.WriteString(fmt.Sprintf("- Passed: `%t`\n", report.Gate.Passed))
 	for _, check := range report.Gate.Checks {

@@ -42,6 +42,8 @@ func ToDocumentDTO(doc *domain.Document) *DocumentDTO {
 		return nil
 	}
 	return &DocumentDTO{
+		SourceType:       doc.SourceType,
+		SourceURL:        doc.SourceURL,
 		ID:               doc.ID,
 		TenantID:         doc.TenantID,
 		KbID:             doc.KbID,

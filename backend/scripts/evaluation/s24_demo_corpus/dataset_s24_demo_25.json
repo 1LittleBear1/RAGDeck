@@ -1,0 +1,450 @@
+{
+  "dataset_version": "s24-demo-v1",
+  "cases": [
+    {
+      "id": "s24-01",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "exact_term",
+      "query": "X1 报 C12 先做什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X1.md",
+          "quote": "X1 显示 C12 时先重插存储卡"
+        }
+      ]
+    },
+    {
+      "id": "s24-02",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "exact_term",
+      "query": "X2 录像卡容量上限是多少？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X2.md",
+          "quote": "X2 录像槽最高支持 256 GB"
+        }
+      ]
+    },
+    {
+      "id": "s24-03",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "H8 的 E4 代表什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "云屿H8.md",
+          "quote": "H8 的 E4 表示滤网压差过高"
+        }
+      ]
+    },
+    {
+      "id": "s24-04",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "exact_term",
+      "query": "H10 额定干衣容量是多少？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "云屿H10.md",
+          "quote": "H10 的额定干衣容量为 10 千克"
+        }
+      ]
+    },
+    {
+      "id": "s24-05",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "exact_term",
+      "query": "星岚云台保修几个月？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚三包表.md",
+          "quote": "云台模组|X1、X2|十八个月"
+        }
+      ]
+    },
+    {
+      "id": "s24-06",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "光看我拆了盒子就能判机器坏了吗？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "消费退货与平台受理.md",
+          "quote": "查验包装不能单独决定机器是否完好"
+        }
+      ]
+    },
+    {
+      "id": "s24-07",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "拍完就拿卡走，应该等到什么时候？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X1.md",
+          "quote": "录像停止后要等写入灯熄灭才可取卡"
+        }
+      ]
+    },
+    {
+      "id": "s24-08",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "相机不稳，屏幕跳出 C21，第一步咋弄？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X2.md",
+          "quote": "X2 显示 C21 时先重新校准云台"
+        }
+      ]
+    },
+    {
+      "id": "s24-09",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "我塞了一大条吸水浴巾，衣服怎么放才稳？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "云屿H8.md",
+          "quote": "将吸水性强的织物分批放入滚筒"
+        }
+      ]
+    },
+    {
+      "id": "s24-10",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "semantic_paraphrase",
+      "query": "云台老是晃，客服让我先发点啥？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚三包表.md",
+          "quote": "云台晃动先上传水平校准录像"
+        }
+      ]
+    },
+    {
+      "id": "s24-11",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "cross_section_detail",
+      "query": "电池保多久，发现电池仓腐蚀要先查什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚三包表.md",
+          "quote": "星岚电池按签收日起保十二个月"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "星岚三包表.md",
+          "quote": "电池仓腐蚀须先检测液体侵入原因"
+        }
+      ]
+    },
+    {
+      "id": "s24-12",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "cross_section_detail",
+      "query": "X1 卡容量上限和转接套拔卡限制分别是什么？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X1.md",
+          "quote": "X1 录像槽最高支持 128 GB"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "星岚X1.md",
+          "quote": "X1 使用转接套时不支持热拔卡"
+        }
+      ]
+    },
+    {
+      "id": "s24-13",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_detail",
+      "query": "H8 报 E4 是什么原因，清理后多久恢复？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "云屿H8.md",
+          "quote": "H8 的 E4 表示滤网压差过高"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "云屿H8.md",
+          "quote": "H8 清网后需等待 3 分钟"
+        }
+      ]
+    },
+    {
+      "id": "s24-14",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "cross_section_detail",
+      "query": "H10 滤网报警怎么识别，清网后何时重启？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "云屿H10.md",
+          "quote": "H10 的 E4 表示滤网压差过高"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "云屿H10.md",
+          "quote": "H10 清网后需等待 5 分钟"
+        }
+      ]
+    },
+    {
+      "id": "s24-15",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "cross_section_detail",
+      "query": "受理时间依据什么，两份签收记录不一致怎么办？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "消费退货与平台受理.md",
+          "quote": "平台工单以订单签收凭证作为收件时间证据"
+        }
+      ],
+      "cross_chunk_anchors": [
+        {
+          "file_name": "消费退货与平台受理.md",
+          "quote": "签收记录冲突时须转人工核对物流回执"
+        }
+      ]
+    },
+    {
+      "id": "s24-16",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "multi_doc_filter",
+      "query": "只查 X1 手册，巡检单段续航是多少？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X1.md",
+          "quote": "X1 单段巡检续航标称 80 分钟"
+        }
+      ],
+      "metadata_filter": {
+        "document_id": 3
+      }
+    },
+    {
+      "id": "s24-17",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "multi_doc_filter",
+      "query": "只查 X2 手册，室内巡检续航多久？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚X2.md",
+          "quote": "X2 单段巡检续航标称 110 分钟"
+        }
+      ],
+      "metadata_filter": {
+        "document_id": 4
+      }
+    },
+    {
+      "id": "s24-18",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_filter",
+      "query": "限定 H10 手册，驱动电机保多久？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "云屿H10.md",
+          "quote": "H10 驱动电机保修三十六个月"
+        }
+      ],
+      "metadata_filter": {
+        "document_id": 6
+      }
+    },
+    {
+      "id": "s24-19",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "multi_doc_filter",
+      "query": "限定 H8 手册，额定干衣容量多少？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "云屿H8.md",
+          "quote": "H8 的额定干衣容量为 8 千克"
+        }
+      ],
+      "metadata_filter": {
+        "document_id": 5
+      }
+    },
+    {
+      "id": "s24-20",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "multi_doc_filter",
+      "query": "只依据品牌售后表，电池从哪一天起保？",
+      "top_k": 5,
+      "expected_behavior": "answer",
+      "anchor_quotes": [
+        {
+          "file_name": "星岚三包表.md",
+          "quote": "星岚电池按签收日起保十二个月"
+        }
+      ],
+      "metadata_filter": {
+        "document_id": 2
+      }
+    },
+    {
+      "id": "s24-21",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "X1 能否连接卫星电话拨号？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": []
+    },
+    {
+      "id": "s24-22",
+      "tenant_id": 2,
+      "kb_ids": [
+        2
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "X2 有没有水下声呐测距授权？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": []
+    },
+    {
+      "id": "s24-23",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "H8 换购竞品冰箱补贴多少？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": []
+    },
+    {
+      "id": "s24-24",
+      "tenant_id": 3,
+      "kb_ids": [
+        3
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "H10 是否支持远程开通付费烘干包？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": []
+    },
+    {
+      "id": "s24-25",
+      "tenant_id": 1,
+      "kb_ids": [
+        1
+      ],
+      "bucket": "out_of_domain_refusal",
+      "query": "平台积分现在能换多少航空里程？",
+      "top_k": 5,
+      "expected_behavior": "refuse",
+      "anchor_quotes": []
+    }
+  ]
+}

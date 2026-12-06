@@ -25,7 +25,7 @@ export function OnboardingSteps({ progress, chatAvailable }: OnboardingStepsProp
         <Title className="mb-1" id="onboarding-title" level={4}>
           从资料到应用
         </Title>
-        <Text type="secondary">按四步完成知识库准备；当前只标记真实完成状态。</Text>
+        <Text type="secondary">四步快速上手，把文档变成可溯源的 AI 知识库。</Text>
       </div>
       <Steps
         direction="vertical"

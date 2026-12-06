@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -30,8 +31,13 @@ type KnowledgeBaseRepository interface {
 	CountActiveJobsByKB(ctx context.Context, kbID uint64) (int64, error)
 }
 
+var ErrDocumentNotFound = errors.New("document not found")
+
 // DocumentRepository 文档仓储接口。
 type DocumentRepository interface {
+	FailEnqueue(ctx context.Context, job *IngestJob, expected JobStatus, detail string) error
+	StageUpload(ctx context.Context, targetID uint64, doc *Document, job *IngestJob) (UploadReservation, error)
+	SetUploadState(ctx context.Context, id uint64, version uint32, status DocumentStatus, detail string) error
 	// GetByID 根据 ID 获取文档（仅未软删）。
 	GetByID(ctx context.Context, id uint64) (*Document, error)
 	// GetByFileHash 按 KB 和文件哈希查找文档（用于上传去重）。
@@ -104,7 +110,14 @@ type TenantPermissionGrant interface {
 // === 外部服务端口 ===
 
 // IngestPayload 入库消息载荷，与 ragqueue.KnowledgeIngestPayload 对应的 domain 镜像。
+type UploadReservation struct {
+	DocumentID, JobID uint64
+	Version           uint32
+	Updated, Reused   bool
+	Status            string
+}
 type IngestPayload struct {
+	SnapshotVersion uint32
 	UserID          uint
 	OperatorAdminID uint
 	KBID            uint64

@@ -2,6 +2,40 @@ package domain
 
 import "context"
 
+type AgenticPlanRequest struct {
+	Query                   string
+	Evidence                []AgenticEvidence
+	History, AllowedActions []string
+	RemainingHops           int
+}
+type AgenticEvidence struct {
+	Summary    string
+	DocumentID uint64
+	ChunkIndex int
+	Score      float64
+}
+type AgenticPlanDecision struct {
+	Action           string   `json:"action"`
+	Reason           string   `json:"reason"`
+	SubQueries       []string `json:"sub_queries"`
+	RewriteQuery     string   `json:"rewrite_query"`
+	TargetDocID      uint64   `json:"target_doc_id"`
+	TargetChunkIndex int      `json:"target_chunk_index"`
+}
+
+type AgenticPlannerPort interface {
+	Plan(context.Context, AgenticPlanRequest) (AgenticPlanDecision, error)
+}
+type ChunkWindowExpandRequest struct {
+	TenantID, DocumentID      uint64
+	AllowedKBIDs              []uint64
+	MetadataFilter            CompiledMetadataFilter
+	ChunkIndex, Before, After int
+}
+type ChunkWindowExpanderPort interface {
+	Expand(context.Context, ChunkWindowExpandRequest) ([]CandidateDoc, error)
+}
+
 // RetrieverPort 定义密集检索器端口接口。
 // 由 infrastructure 层实现，application 层通过此接口执行向量检索。
 // 第一轮不替换现有 RetrieverService，仅建立接口边界。
@@ -40,23 +74,6 @@ type RewriteResult struct {
 type RerankerPort interface {
 	// Rerank 对候选文档进行重排，返回重排后的候选和元数据。
 	Rerank(ctx context.Context, query string, candidates []CandidateDoc) ([]CandidateDoc, RerankMeta, error)
-}
-
-// CachePort 定义语义缓存端口接口。
-// 由 infrastructure 层实现，用于检索前短路和检索后回填。
-// 第一轮不改变 semantic cache 外层短路位置，此接口仅供 application 层设计使用。
-type CachePort interface {
-	// Lookup 查找语义缓存，返回命中结果和是否命中。
-	Lookup(ctx context.Context, query string, intent RetrieveIntent) (CacheHit, bool, error)
-	// Backfill 回填语义缓存。注意：refusal 结果不回填。
-	Backfill(ctx context.Context, query string, intent RetrieveIntent, outcome RetrieveOutcome) error
-}
-
-// CacheHit 表示缓存命中结果。
-type CacheHit struct {
-	Candidates []CandidateDoc
-	EntryID    string
-	Similarity float64
 }
 
 // ParentChildPort 定义父子文档补全端口接口。
@@ -105,4 +122,37 @@ type CitationCheckResult struct {
 	Version           string
 	LatencyMs         int64
 	Error             string
+}
+
+type TreeNavigateRequest struct {
+	TenantID                                                                      uint64
+	AllowedKBIDs                                                                  []uint64
+	Query                                                                         string
+	MetadataFilter                                                                CompiledMetadataFilter
+	MaxDocs, MaxNodesInPrompt, MaxSelectedNodes, MaxChunksPerNode, MaxTotalChunks int
+}
+type TreeSelectedNode struct {
+	DocID   uint64 `json:"doc_id"`
+	NodeKey string `json:"node_key"`
+	Title   string `json:"title"`
+	Reason  string `json:"reason"`
+}
+type TreeNavigateResult struct {
+	Candidates                         []CandidateDoc
+	SelectedNodes                      []TreeSelectedNode
+	CandidateDocCount, PromptNodeCount int
+	LatencyMs                          int64
+	Status, DegradeReason              string
+}
+type TreeNavigatorPort interface {
+	Navigate(context.Context, TreeNavigateRequest) (TreeNavigateResult, error)
+}
+type TreeNavMetrics struct {
+	TreeNavEnabled       bool               `json:"tree_nav_enabled"`
+	TreeNavStatus        string             `json:"tree_nav_status"`
+	TreeNavDegradeReason string             `json:"tree_nav_degrade_reason"`
+	TreeNavLatencyMs     int64              `json:"tree_nav_latency_ms"`
+	TreeNavCandidateDocs int                `json:"tree_nav_candidate_docs"`
+	TreeNavHits          int                `json:"tree_nav_hits"`
+	TreeNavSelectedNodes []TreeSelectedNode `json:"tree_nav_selected_nodes"`
 }

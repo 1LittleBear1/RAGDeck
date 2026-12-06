@@ -11,24 +11,19 @@ export function GuestOnly({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (status === 'authenticated') {
-      router.replace('/dashboard');
+      router.replace('/chat');
     }
   }, [router, status]);
 
   if (status === 'loading') {
-    return (
-      <AuthStatusScreen
-        title="正在检查登录状态"
-        description="请稍候，我们正在确认当前会话。"
-      />
-    );
+    return <AuthStatusScreen title="正在检查登录状态" description="请稍候，正在确认你的会话。" />;
   }
 
   if (status === 'authenticated') {
     return (
       <AuthStatusScreen
-        title="正在进入管理台"
-        description="已检测到有效会话，正在为你跳转到控制台。"
+        title="正在进入 RAGDeck"
+        description="已检测到登录状态，正在为你打开对话问答。"
       />
     );
   }

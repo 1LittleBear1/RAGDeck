@@ -24,6 +24,8 @@ func PrepareChunks(chunks []DocumentChunk, opts ContextOptions) {
 
 		embeddingContent, prefix := BuildEmbeddingContent(chunk.Content, chunk.Metadata, opts)
 		chunk.Metadata[KeyEmbeddingContent] = embeddingContent
+		chunk.Metadata[KeyContentHash] = ComputeContentHash(chunk.Content)
+		chunk.Metadata[KeyEmbeddingHash] = ComputeEmbeddingHash(embeddingContent)
 		chunk.Metadata[KeyEmbeddingContentHash] = shortHash(embeddingContent)
 		if prefix != "" {
 			chunk.Metadata[KeyContextPrefix] = prefix
@@ -63,7 +65,7 @@ func BuildEmbeddingContent(raw string, metadata map[string]any, opts ContextOpti
 
 	prefix := strings.Join(lines, "\n")
 	prefix = truncateRunes(prefix, opts.MaxPrefixChars)
-	content := truncateRunes(raw, opts.MaxContentChars)
+	content := truncateRunes(normalizeNewlines(raw), opts.MaxContentChars)
 	if prefix == "" {
 		return content, ""
 	}

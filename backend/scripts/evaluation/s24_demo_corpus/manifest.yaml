@@ -1,0 +1,53 @@
+{
+  "kind": "demo",
+  "sources": [
+    {
+      "path": "01_public_rules/消费退货与平台受理.md",
+      "title": "消费退货与平台受理",
+      "category": "公共规则",
+      "tenant_id": 1,
+      "kb_id": 1,
+      "sha256": "2cac4772ff9c311415da98ef7abdb6f18c235e999e786dd922dc112fb86f7c03"
+    },
+    {
+      "path": "02_tenant_3c_hardware/星岚三包表.md",
+      "title": "星岚三包表",
+      "category": "品牌售后",
+      "tenant_id": 2,
+      "kb_id": 2,
+      "sha256": "0aa31a0884de172c2eebd9da54af5a7d3dc2565e95d1a94177aa58a9e67450ba"
+    },
+    {
+      "path": "02_tenant_3c_hardware/星岚X1.md",
+      "title": "星岚X1",
+      "category": "产品说明",
+      "tenant_id": 2,
+      "kb_id": 2,
+      "sha256": "957c854a4192c96d1a5b2694f9fdb0d88d81d3c42d32980f7a1c0d73cc2fe5ae"
+    },
+    {
+      "path": "02_tenant_3c_hardware/星岚X2.md",
+      "title": "星岚X2",
+      "category": "产品说明",
+      "tenant_id": 2,
+      "kb_id": 2,
+      "sha256": "a085e0fd56c146b603f0b740ab88d75e72c14da4b43f37da2083ae3c0d993e91"
+    },
+    {
+      "path": "03_tenant_home_appliance/云屿H8.md",
+      "title": "云屿H8",
+      "category": "产品说明",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "2f82d0854ac59514ac4977b7ae8b1672079f805ecd18c7393a3d0ce95e612486"
+    },
+    {
+      "path": "03_tenant_home_appliance/云屿H10.md",
+      "title": "云屿H10",
+      "category": "产品说明",
+      "tenant_id": 3,
+      "kb_id": 3,
+      "sha256": "54b799f0bc104bb723328becd91e0d0906bd16afbac2440f9b35dc7c94ff7341"
+    }
+  ]
+}

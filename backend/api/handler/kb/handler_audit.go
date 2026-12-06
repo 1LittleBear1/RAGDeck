@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"interview-agents/api/response"
+	obs "interview-agents/internal/contexts/governance/application/observability"
 	govdomain "interview-agents/internal/contexts/governance/domain"
 	myerrors "interview-agents/internal/errors"
 	"interview-agents/internal/middleware"
 	"interview-agents/internal/model"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"gorm.io/gorm"
 )
 
 // auditEventListResponse 审计事件分页列表响应。
@@ -64,16 +64,16 @@ type auditEventExportRequest struct {
 
 // auditEventExportResponse 审计事件导出响应体。
 type auditEventExportResponse struct {
-	ExportedAt   time.Time             `json:"exported_at"`           // 导出时间
-	ExportReason string                `json:"export_reason"`         // 导出原因
-	Items        []*auditEventResponse `json:"items"`                 // 导出的审计事件列表
+	ExportedAt   time.Time             `json:"exported_at"`             // 导出时间
+	ExportReason string                `json:"export_reason"`           // 导出原因
+	Items        []*auditEventResponse `json:"items"`                   // 导出的审计事件列表
 	ContractGaps []string              `json:"contract_gaps,omitempty"` // 契约缺口标记
 }
 
 // ListAuditEvents 处理分页列出审计事件的请求。
 // 请求：需管理员权限，支持 action/resource_type/actor_id/kb_id/request_id/document_id/
 // start_time/end_time 过滤，page、page_size 经 getPagination 规范化。
-// 调用 model.KBAuditEventDao.ListWithFilter 查询，返回 auditEventListResponse。
+// 调用 obs.AuditEvents 查询，返回 auditEventListResponse。
 func ListAuditEvents(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
 		return
@@ -88,7 +88,7 @@ func ListAuditEvents(ctx context.Context, c *app.RequestContext) {
 	filter.Page = page
 	filter.PageSize = pageSize
 
-	items, total, err := model.KBAuditEventDao.ListWithFilter(filter)
+	items, total, err := obs.AuditEvents(filter)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to list audit events", err))
 		return
@@ -102,7 +102,7 @@ func ListAuditEvents(ctx context.Context, c *app.RequestContext) {
 }
 
 // GetAuditEventDetail 处理查询单条审计事件详情的请求。
-// 请求：需管理员权限，路径参数 event_id；调用 model.KBAuditEventDao.GetByID，
+// 请求：需管理员权限，路径参数 event_id；调用 obs.AuditEvent，
 // 事件不存在返回 404，成功返回脱敏后的 auditEventResponse。
 func GetAuditEventDetail(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
@@ -114,9 +114,9 @@ func GetAuditEventDetail(ctx context.Context, c *app.RequestContext) {
 		response.BadRequest(ctx, c, err.Error())
 		return
 	}
-	item, err := model.KBAuditEventDao.GetByID(eventID)
+	item, err := obs.AuditEvent(eventID)
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
+		if obs.IsNotFound(err) {
 			response.NotFound(ctx, c, "audit event not found")
 			return
 		}
@@ -133,7 +133,7 @@ func GetAuditEventDetail(ctx context.Context, c *app.RequestContext) {
 
 // ExportAuditEvents 处理导出审计事件的请求。
 // 请求：需管理员权限，POST body 含过滤条件和必填 reason 字段；
-// 调用 model.KBAuditEventDao.ListWithFilter 查询（上限 500 条），记录导出审计事件，
+// 调用 obs.AuditEvents 查询（上限 500 条），记录导出审计事件，
 // 返回 auditEventExportResponse。
 func ExportAuditEvents(ctx context.Context, c *app.RequestContext) {
 	if !requireAdmin(ctx, c) {
@@ -158,7 +158,7 @@ func ExportAuditEvents(ctx context.Context, c *app.RequestContext) {
 	filter.Page = 1
 	filter.PageSize = 500
 
-	items, _, err := model.KBAuditEventDao.ListWithFilter(filter)
+	items, _, err := obs.AuditEvents(filter)
 	if err != nil {
 		response.ErrorFromErr(ctx, c, myerrors.NewDBError("failed to export audit events", err))
 		return

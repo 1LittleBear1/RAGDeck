@@ -5,18 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	retrievaldomain "interview-agents/internal/contexts/retrieval/domain"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	ragclient "interview-agents/internal/mcp/client"
 	internalmetrics "interview-agents/internal/mcp/metrics"
+	"interview-agents/internal/mcp/tools"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
-	defaultTopK            = 5
 	maxTopK                = 20
 	maxQueryRunes          = 2000
 	maxKBIDs               = 100
@@ -43,12 +44,12 @@ func (f RetrieverFactoryFunc) RetrieverFor(req *mcp.CallToolRequest) (Retriever,
 
 // RetrieveKnowledgeInput retrieve_knowledge 工具的入参，包含查询文本、知识库 ID、TopK、策略档案和元数据过滤器。
 type RetrieveKnowledgeInput struct {
-	Query           string                 `json:"query"`
-	KBIDs           []uint64               `json:"kb_ids,omitempty"`
-	KBID            uint64                 `json:"kb_id,omitempty"`
-	TopK            int                    `json:"top_k,omitempty"`
-	StrategyProfile string                 `json:"strategy_profile,omitempty"`
-	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
+	Query           string                              `json:"query"`
+	KBIDs           []uint64                            `json:"kb_ids,omitempty"`
+	KBID            uint64                              `json:"kb_id,omitempty"`
+	TopK            int                                 `json:"top_k,omitempty"`
+	StrategyProfile string                              `json:"strategy_profile,omitempty"`
+	MetadataFilter  retrievaldomain.MetadataFilterInput `json:"metadata_filter,omitempty"`
 }
 
 // RetrieveKnowledgeOutput retrieve_knowledge 工具的结构化输出，包含检索结果和策略元数据。
@@ -82,6 +83,14 @@ func (h *RetrieveHandler) Handle(
 	input RetrieveKnowledgeInput,
 ) (*mcp.CallToolResult, RetrieveKnowledgeOutput, error) {
 	startedAt := time.Now()
+	// SDK 会先将参数解为浮点数再编码。从原始报文读取整数，保留 KB 与文档 ID 精度。
+	if request != nil && request.Params != nil && len(request.Params.Arguments) > 0 {
+		var exact RetrieveKnowledgeInput
+		if err := json.Unmarshal(request.Params.Arguments, &exact); err != nil {
+			return invalidCall(tools.RetrieveKnowledgeName, startedAt, err), RetrieveKnowledgeOutput{}, nil
+		}
+		input = exact
+	}
 	normalized, err := normalizeInput(input)
 	if err != nil {
 		internalmetrics.ObserveToolCall("retrieve_knowledge", "invalid_request", "invalid_request", durationMs(startedAt), 0)
@@ -97,7 +106,7 @@ func (h *RetrieveHandler) Handle(
 
 	response, err := retriever.Retrieve(ctx, normalized)
 	if err != nil {
-		return mapToolError(err, startedAt), RetrieveKnowledgeOutput{}, nil
+		return mapToolError(tools.RetrieveKnowledgeName, err, startedAt), RetrieveKnowledgeOutput{}, nil
 	}
 
 	output := RetrieveKnowledgeOutput{
@@ -116,7 +125,59 @@ func (h *RetrieveHandler) Handle(
 			&mcp.TextContent{Text: formatReadableResult(response)},
 		},
 	}
+	seen := make(map[uint64]bool)
+	for _, item := range response.Items {
+		id := item.Citation.DocumentID
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		result.Content = append(result.Content, &mcp.ResourceLink{URI: fmt.Sprintf("rag://docs/%d/outline", id), Name: outlineResource, MIMEType: resourceMIME})
+		if len(seen) == 5 {
+			break
+		}
+	}
 	return result, output, nil
+}
+
+// NormalizeRetrieveProfile 在 SDK 的枚举校验前归一化档位，并保留其余参数的原始 JSON。
+func NormalizeRetrieveProfile(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+		params, ok := request.GetParams().(*mcp.CallToolParamsRaw)
+		if method != "tools/call" || !ok || params.Name != tools.RetrieveKnowledgeName || len(params.Arguments) == 0 {
+			return next(ctx, method, request)
+		}
+		started := time.Now()
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return invalidCall(tools.RetrieveKnowledgeName, started, err), nil
+		}
+		if raw, exists := args["strategy_profile"]; exists {
+			var requested string
+			if err := json.Unmarshal(raw, &requested); err != nil {
+				return invalidCall(tools.RetrieveKnowledgeName, started, err), nil
+			}
+			profile, err := retrievaldomain.ResolveStrategyProfile(requested)
+			if err != nil {
+				return invalidCall(tools.RetrieveKnowledgeName, started, err), nil
+			}
+			if profile.Source != "request" {
+				delete(args, "strategy_profile")
+			} else if requested != profile.Name {
+				args["strategy_profile"], err = json.Marshal(profile.Name)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				return next(ctx, method, request)
+			}
+			params.Arguments, err = json.Marshal(args)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return next(ctx, method, request)
+	}
 }
 
 // normalizeInput 校验并标准化工具输入，包括查询非空、长度限制、KB ID 去重、TopK 范围和元数据过滤器校验。
@@ -154,16 +215,17 @@ func normalizeInput(input RetrieveKnowledgeInput) (ragclient.RetrieveRequest, er
 	}
 
 	topK := input.TopK
-	if topK == 0 {
-		topK = defaultTopK
-	}
-	if topK < 1 || topK > maxTopK {
+
+	if topK < 0 || topK > maxTopK {
 		return ragclient.RetrieveRequest{}, fmt.Errorf("invalid_request: top_k must be between 1 and %d", maxTopK)
 	}
 	if err := validateMetadataFilter(input.MetadataFilter); err != nil {
 		return ragclient.RetrieveRequest{}, err
 	}
 
+	if _, _, err := retrievaldomain.ResolveSearchPolicy(input.StrategyProfile, input.MetadataFilter); err != nil {
+		return ragclient.RetrieveRequest{}, fmt.Errorf("invalid_request: %w", err)
+	}
 	return ragclient.RetrieveRequest{
 		Query:           query,
 		KBIDs:           kbIDs,
@@ -240,43 +302,6 @@ func formatReadableResult(response *ragclient.RetrieveResponse) string {
 	return builder.String()
 }
 
-// mapToolError 将上游错误映射为 MCP 工具调用错误结果，同时上报对应指标。
-func mapToolError(err error, startedAt time.Time) *mcp.CallToolResult {
-	upstreamErr, ok := err.(*ragclient.UpstreamError)
-	if !ok {
-		internalmetrics.ObserveToolCall("retrieve_knowledge", "error", "backend_error", durationMs(startedAt), 0)
-		return toolErrorResult(fmt.Errorf("backend_error: %s", err.Error()))
-	}
-
-	switch upstreamErr.Code {
-	case "unauthorized":
-		internalmetrics.IncAuthMissing()
-	case "forbidden":
-		internalmetrics.IncForbidden()
-	case "backend_timeout":
-		internalmetrics.IncBackendTimeout()
-	}
-	internalmetrics.IncUpstreamError(upstreamErr.Code)
-	internalmetrics.ObserveToolCall("retrieve_knowledge", "error", upstreamErr.Code, durationMs(startedAt), 0)
-
-	payload := map[string]interface{}{
-		"code":      upstreamErr.Code,
-		"message":   upstreamErr.Message,
-		"retryable": upstreamErr.Retryable,
-	}
-	if upstreamErr.RequestID != "" {
-		payload["request_id"] = upstreamErr.RequestID
-	}
-	body, _ := json.Marshal(payload)
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{
-			&mcp.TextContent{Text: string(body)},
-		},
-		StructuredContent: payload,
-		IsError:           true,
-	}
-}
-
 // toolErrorResult 将输入校验错误转换为 MCP 工具调用错误结果。
 func toolErrorResult(err error) *mcp.CallToolResult {
 	message := strings.TrimSpace(err.Error())
@@ -286,14 +311,7 @@ func toolErrorResult(err error) *mcp.CallToolResult {
 		"message":   detail,
 		"retryable": false,
 	}
-	body, _ := json.Marshal(payload)
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{
-			&mcp.TextContent{Text: string(body)},
-		},
-		StructuredContent: payload,
-		IsError:           true,
-	}
+	return errorPayload(payload)
 }
 
 func splitErrorCode(message string) (string, string) {

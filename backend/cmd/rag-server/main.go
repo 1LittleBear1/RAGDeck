@@ -5,24 +5,32 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	authhandler "interview-agents/api/handler/auth"
 	kbhandler "interview-agents/api/handler/kb"
 	"interview-agents/api/ragrouter"
 	"interview-agents/internal/alert"
 	"interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	answerapp "interview-agents/internal/contexts/answer/application"
 	answerinfra "interview-agents/internal/contexts/answer/infrastructure"
 	evalapp "interview-agents/internal/contexts/evaluation/application"
 	evalinfra "interview-agents/internal/contexts/evaluation/infrastructure"
 	evalpersistence "interview-agents/internal/contexts/evaluation/infrastructure/persistence"
+	kbapp "interview-agents/internal/contexts/kb/application"
+	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
+	gw "interview-agents/internal/contexts/modelgateway/application"
+	gi "interview-agents/internal/contexts/modelgateway/infrastructure"
 	appMiddleware "interview-agents/internal/middleware"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/retrieval"
@@ -40,9 +48,21 @@ import (
 )
 
 const (
-	ragServerReadTimeout  = 3 * time.Second
-	ragServerWriteTimeout = 120 * time.Second
+	ragServerReadTimeout            = 3 * time.Second
+	ragServerWriteTimeout           = 120 * time.Second
+	devBypassDefaultTenantID uint64 = 1
+	devBypassDefaultUserID   uint   = 1
 )
+
+// buildDevAdminBypassIdentity 构造本地回环开发旁路的默认管理员身份，确保租户 ID 非零。
+func buildDevAdminBypassIdentity() *auth.Identity {
+	return &auth.Identity{
+		AuthType: auth.AuthTypeDevAdminBypass,
+		TenantID: devBypassDefaultTenantID,
+		UserID:   devBypassDefaultUserID,
+		Role:     "admin",
+	}
+}
 
 func main() {
 	log.Println("[RAG-Server] Starting RAG Platform server...")
@@ -50,7 +70,7 @@ func main() {
 	envPath := findEnvFile()
 	if envPath != "" {
 		if err := godotenv.Load(envPath); err != nil {
-			log.Printf("[RAG-Server] Warning: Could not load .env file at %s: %v", envPath, err)
+			log.Printf("[RAG-Server] 无法解析环境配置文件 %s", envPath)
 		} else {
 			log.Printf("[RAG-Server] Loaded .env file: %s", envPath)
 		}
@@ -59,7 +79,7 @@ func main() {
 	configPath := findConfigFile()
 	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
-		log.Fatalf("[RAG-Server] Failed to load config: %v", err)
+		log.Fatalf("[RAG-Server] 无法加载配置文件 %s，请检查格式及环境变量", configPath)
 	}
 	if err := cfg.ValidateRAGPrerequisites(); err != nil {
 		log.Fatalf("[RAG-Server] Invalid RAG configuration: %v", err)
@@ -76,6 +96,13 @@ func main() {
 		RefreshTTL: cfg.RAG.Auth.GetRefreshTokenTTL(),
 	})
 
+	diagnostics, err := startPprof(cfg.Observability)
+	if err != nil {
+		log.Fatalf("诊断服务启动失败: %v", err)
+	}
+	if cfg.Benchmark.StubMode {
+		log.Printf("已启用查询压测桩 embed_ms=%d rerank_ms=%d", cfg.Benchmark.EmbedMS, cfg.Benchmark.RerankMS)
+	}
 	log.Println("[RAG-Server] Initializing database...")
 	if err := repository.InitDatabaseOnly(cfg.Database); err != nil {
 		log.Fatalf("[RAG-Server] Failed to init database: %v", err)
@@ -99,29 +126,28 @@ func main() {
 	var messageQueue ragqueue.MessageQueue
 	var consumerCtx context.Context
 	var cancelConsumer context.CancelFunc
-	redisClient := repository.GetRedis()
-	if redisClient != nil {
-		log.Println("[RAG-Server] Initializing MQ...")
-		messageQueue = ragqueue.NewRedisStreamQueue(redisClient, "rag-consumer-group", fmt.Sprintf("rag-consumer-%s", cfg.Host))
-		ragqueue.InitMessageQueue(messageQueue)
 
-		ragConsumer := ragmq.NewRAGConsumer(messageQueue)
-		consumerCtx, cancelConsumer = context.WithCancel(context.Background())
-		go func() {
-			if err := ragConsumer.Start(consumerCtx); err != nil {
-				log.Printf("[RAG-Server] RAG consumer stopped: %v", err)
-			}
-		}()
-		log.Println("[RAG-Server] RAG MQ consumer started")
-	} else {
-		log.Println("[RAG-Server] Warning: Redis client not available, skipping MQ initialization")
+	modelCipher, err := service.NewModelCredentialCipher([]byte(os.Getenv("MODEL_CREDENTIAL_ENCRYPTION_KEY")))
+	if err != nil {
+		log.Fatalf("[RAG-Server] Failed to initialize model credential cipher: %v", err)
 	}
+	modelCenter := service.NewModelCenterService(repository.GetDB(), modelCipher)
+	usageRepo := gi.UsageRepository{DB: repository.GetDB()}
+	gateway := gi.NewProductionGateway(cfg, modelCenter.GetRuntimeConfigContext, usageRepo)
+	authhandler.InitModelUsageHandler(&gw.UsageQueryService{Repo: usageRepo})
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := gateway.Close(flushCtx); err != nil {
+			log.Printf("网关用量刷盘未完成: %v", err)
+		}
+	}()
 
 	var milvusManager *milvus.MilvusManager
 	if cfg.RAG.Enabled {
 		log.Println("[RAG-Server] Initializing Milvus Manager...")
 		milvusCtx := context.Background()
-		milvusManager, err = milvus.InitMilvusManager(milvusCtx, cfg)
+		milvusManager, err = milvus.InitMilvusManagerWithGateway(milvusCtx, cfg, gateway)
 		if err != nil {
 			log.Fatalf("[RAG-Server] Failed to init Milvus Manager: %v", err)
 		}
@@ -133,18 +159,39 @@ func main() {
 		log.Println("[RAG-Server] RAG disabled, skipping Milvus initialization")
 	}
 
+	redisClient := repository.GetRedis()
+	if redisClient != nil {
+		log.Println("[RAG-Server] Initializing MQ...")
+		streamQueue := ragqueue.NewRedisStreamQueue(redisClient, "rag-consumer-group", "")
+		messageQueue = streamQueue
+		ragqueue.InitMessageQueue(messageQueue)
+
+		ragConsumer := ragmq.NewRAGConsumer(messageQueue)
+		consumerCtx, cancelConsumer = context.WithCancel(context.Background())
+		go ragqueue.StartRetryCompensator(consumerCtx)
+		go streamQueue.StartPendingRecovery(consumerCtx)
+		go func() {
+			if err := ragConsumer.Start(consumerCtx); err != nil {
+				log.Printf("[RAG-Server] RAG consumer stopped: %v", err)
+			}
+		}()
+		log.Println("[RAG-Server] RAG MQ consumer started")
+	} else {
+		log.Println("[RAG-Server] Warning: Redis client not available, skipping MQ initialization")
+	}
+
 	// 初始化 Auth Handler 依赖
 	ragrouter.InitAuthHandler(repository.GetDB(), cfg)
 	ragrouter.SetJWTManager(jwtMgr)
 	// 检索诊断接口的 Repository、审计适配器和应用服务只在组合根创建。
 	ragrouter.InitRetrievalDiagnosisHandler(repository.GetDB())
+	ragrouter.InitMCPPublicAPIHandler(repository.GetDB(), messageQueue != nil)
 	// 生产适配器只在组合根创建，Handler 仅持有应用服务接口。
-	modelCipher, err := service.NewModelCredentialCipher([]byte(os.Getenv("MODEL_CREDENTIAL_ENCRYPTION_KEY")))
-	if err != nil {
-		log.Fatalf("[RAG-Server] Failed to initialize model credential cipher: %v", err)
-	}
-	modelCenter := service.NewModelCenterService(repository.GetDB(), modelCipher)
-	kbhandler.InitAnswerHandler(answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{
+	trajectoryRepo := answerinfra.NewTrajectoryRepository(repository.GetDB())
+	kbhandler.InitTrajectoryHandler(trajectoryRepo)
+	sessions := answerapp.NewChatSessionService(answerinfra.NewSessionRepository(repository.GetDB()))
+	kbhandler.InitChatSessionHandler(sessions)
+	answers := answerinfra.NewProductionUseCase(answerinfra.ProductionOptions{AnswerStream: cfg.RAG.AnswerStream, Trajectories: trajectoryRepo,
 		RAGEnabled:                  cfg.RAG.Enabled,
 		AllowDevBypass:              cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled,
 		UserQPSLimit:                cfg.RAG.Thresholds.UserQPSLimit,
@@ -156,23 +203,9 @@ func main() {
 		KnowledgeCollection:         cfg.Milvus.GetCollection("knowledge"),
 		DefaultCollection:           cfg.Milvus.CollectionName,
 		LLM:                         cfg.LLM,
-		ResolveLLM: func(ctx context.Context, tenantID, userID uint64) (config.LLMConfig, error) {
-			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfig(tenantID, userID, "knowledge_answer")
-			if errors.Is(resolveErr, service.ErrModelCenterNotFound) {
-				return cfg.LLM, nil
-			}
-			if resolveErr != nil {
-				return config.LLMConfig{}, resolveErr
-			}
-			return config.LLMConfig{
-				APIKey:       runtimeConfig.Primary.APIKey,
-				BaseURL:      runtimeConfig.Primary.BaseURL,
-				ModelName:    runtimeConfig.Primary.ModelID,
-				ProviderName: "openai-compatible",
-			}, nil
-		},
+		Gateway:                     gateway,
 		ResolveReranker: func(ctx context.Context, tenantID, userID uint64) (retrieval.Reranker, error) {
-			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfig(tenantID, userID, "knowledge_rerank")
+			runtimeConfig, resolveErr := modelCenter.GetRuntimeConfigContext(ctx, tenantID, userID, "knowledge_rerank")
 			if errors.Is(resolveErr, service.ErrModelCenterNotFound) {
 				return nil, nil
 			}
@@ -183,16 +216,16 @@ func main() {
 			if configured, ok := runtimeConfig.Primary.Parameters["top_n"].(float64); ok && configured > 0 {
 				topN = int(configured)
 			}
-			return retrieval.NewOnlineReranker(
-				strings.TrimRight(runtimeConfig.Primary.BaseURL, "/")+"/rerank",
-				runtimeConfig.Primary.APIKey,
-				runtimeConfig.Primary.ModelID,
-				topN,
-				time.Duration(cfg.RAG.Phase2.RerankTimeoutMS)*time.Millisecond,
-			)
+			return retrieval.NewGatewayReranker(gateway, topN), nil
 		},
 		MilvusManager: milvusManager,
-	}), cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled)
+	}).WithSessionStore(sessions, cfg.RAG.Share.SessionCitationPreviewMaxRunes)
+	kbhandler.InitAnswerHandler(answers, cfg.RAG.Environment != "prod" && cfg.RAG.Auth.DevAdminBypassEnabled, time.Duration(cfg.RAG.AnswerStream.HeartbeatIntervalMS)*time.Millisecond)
+	proxies, err := cfg.RAG.Share.TrustedProxies()
+	if err != nil {
+		log.Fatal(err)
+	}
+	kbhandler.InitKBShareHandler(kbapp.NewKBShareService(kbinfra.NewShareRepository(repository.GetDB()), kbinfra.NewShareLimiter(redisClient), answerinfra.ShareAnswerAdapter{Service: answers}, cfg.RAG.Share), proxies...)
 
 	var cancelEvalScheduler context.CancelFunc
 	if cfg.RAG.FeatureFlags.EnableScheduledEvaluation {
@@ -212,9 +245,10 @@ func main() {
 		log.Printf("[RAG-Server] Scheduled evaluation worker started: owner=%s", owner)
 	}
 
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	h := server.Default(
 		server.WithHostPorts(addr),
+		server.WithSenseClientDisconnection(true),
 		server.WithReadTimeout(ragServerReadTimeout),
 		server.WithWriteTimeout(ragServerWriteTimeout),
 	)
@@ -274,17 +308,14 @@ func main() {
 			return
 		}
 
-		// dev bypass
-		ctx = auth.WithIdentity(ctx, &auth.Identity{
-			AuthType: auth.AuthTypeDevAdminBypass,
-			UserID:   1,
-			Role:     "admin",
-		})
-		c.Set("user_id", uint64(1))
-		c.Set("tenant_id", uint64(0))
-		c.Set("role", "admin")
+		// dev bypass（仅在通过启动回环校验的非生产环境生效）
+		bypassIdentity := buildDevAdminBypassIdentity()
+		ctx = auth.WithIdentity(ctx, bypassIdentity)
+		c.Set("user_id", uint64(bypassIdentity.UserID))
+		c.Set("tenant_id", bypassIdentity.TenantID)
+		c.Set("role", bypassIdentity.Role)
 		c.Set("username", "admin")
-		c.Set("auth_type", "dev_admin_bypass")
+		c.Set("auth_type", string(bypassIdentity.AuthType))
 		c.Next(ctx)
 	})
 
@@ -339,6 +370,14 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if diagnostics != nil {
+		if err := diagnostics.Shutdown(shutdownCtx); err != nil {
+			log.Printf("诊断服务关闭失败: %v", err)
+			if closeErr := diagnostics.Close(); closeErr != nil {
+				log.Printf("关闭诊断连接失败: %v", closeErr)
+			}
+		}
+	}
 	if err := h.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("[RAG-Server] Server forced to shutdown: %v", err)
 	}

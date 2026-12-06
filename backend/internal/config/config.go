@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	govdomain "interview-agents/internal/contexts/governance/domain"
 
@@ -22,30 +24,33 @@ import (
 
 // Config 应用程序全局配置结构，聚合数据库、Redis、Hertz、Eino、RAG、支付等各子系统配置。
 type Config struct {
-	Host             string             `yaml:"host"`
-	Port             int                `yaml:"port"`
-	Database         DatabaseConfig     `yaml:"database"`
-	Redis            RedisConfig        `yaml:"redis"`
-	Hertz            HertzConfig        `yaml:"hertz"`
-	Eino             EinoConfig         `yaml:"eino"`
-	Interview        InterviewConfig    `yaml:"interview"`
-	Security         SecurityConfig     `yaml:"security"`
-	GoogleSearch     GoogleConfig       `yaml:"google_search"`
-	OpenAI           OpenAIConfig       `yaml:"openai"`
-	LLM              LLMConfig          `yaml:"llm"`
-	RAG              RAGConfig          `yaml:"rag"`
-	Embedding        EmbeddingConfig    `yaml:"Embedding"`
-	Milvus           MilvusConfig       `yaml:"Milvus"`
-	DocumentSplitter SplitterConfig     `yaml:"DocumentSplitter"`
-	Wechat           WechatConfig       `yaml:"wechat"`       // 微信配置
-	GitHub           GitHubConfig       `yaml:"github"`       // GitHub OAuth 配置
-	GoogleOAuth      GoogleOAuthConfig  `yaml:"google_oauth"` // Google OAuth 配置（邮箱登录）
-	Feishu           FeishuConfig       `yaml:"feishu"`       // 飞书配置
-	Email            EmailConfig        `yaml:"email"`        // 邮件配置
-	RateLimit        LLMRateLimitConfig `yaml:"rate_limit"`   // LLM API 限流配置
-	Payment          PaymentConfig      `yaml:"payment"`
-	RAGPlatform      RAGPlatformConfig  `yaml:"rag_platform"` // RAG Platform client config
-	ConfigVersion    string             `yaml:"-"`
+	ModelGateway     ModelGatewayConfig  `yaml:"model_gateway"`
+	Observability    ObservabilityConfig `yaml:"observability"`
+	Benchmark        BenchmarkConfig     `yaml:"benchmark"`
+	Host             string              `yaml:"host"`
+	Port             int                 `yaml:"port"`
+	Database         DatabaseConfig      `yaml:"database"`
+	Redis            RedisConfig         `yaml:"redis"`
+	Hertz            HertzConfig         `yaml:"hertz"`
+	Eino             EinoConfig          `yaml:"eino"`
+	Interview        InterviewConfig     `yaml:"interview"`
+	Security         SecurityConfig      `yaml:"security"`
+	GoogleSearch     GoogleConfig        `yaml:"google_search"`
+	OpenAI           OpenAIConfig        `yaml:"openai"`
+	LLM              LLMConfig           `yaml:"llm"`
+	RAG              RAGConfig           `yaml:"rag"`
+	Embedding        EmbeddingConfig     `yaml:"Embedding"`
+	Milvus           MilvusConfig        `yaml:"Milvus"`
+	DocumentSplitter SplitterConfig      `yaml:"DocumentSplitter"`
+	Wechat           WechatConfig        `yaml:"wechat"`       // 微信配置
+	GitHub           GitHubConfig        `yaml:"github"`       // GitHub OAuth 配置
+	GoogleOAuth      GoogleOAuthConfig   `yaml:"google_oauth"` // Google OAuth 配置（邮箱登录）
+	Feishu           FeishuConfig        `yaml:"feishu"`       // 飞书配置
+	Email            EmailConfig         `yaml:"email"`        // 邮件配置
+	RateLimit        LLMRateLimitConfig  `yaml:"rate_limit"`   // LLM API 限流配置
+	Payment          PaymentConfig       `yaml:"payment"`
+	RAGPlatform      RAGPlatformConfig   `yaml:"rag_platform"` // RAG Platform client config
+	ConfigVersion    string              `yaml:"-"`
 }
 
 // RAGPlatformConfig RAG Platform client config
@@ -230,6 +235,10 @@ type AuthConfig struct {
 
 // RAGConfig RAG 能力总开关
 type RAGConfig struct {
+	Share          ShareConfig            `yaml:"share"`
+	AnswerStream   AnswerStreamConfig     `yaml:"answer_stream"`
+	Agentic        AgenticRetrievalConfig `yaml:"agentic"`
+	PageIndex      PageIndexConfig        `yaml:"pageindex"`
 	Enabled        bool                   `yaml:"enabled"`
 	Environment    string                 `yaml:"environment"`
 	Auth           AuthConfig             `yaml:"auth"`
@@ -309,6 +318,7 @@ type RAGFeatureFlags struct {
 }
 
 // RAGSemanticCacheConfig 语义缓存配置，用于缓存相似查询的检索结果以降低延迟
+// RAGSemanticCacheConfig 保留旧配置名，C0 精确命中不使用相似度或候选数。
 type RAGSemanticCacheConfig struct {
 	SimilarityThreshold float64 `yaml:"similarity_threshold"`
 	TTLSeconds          int     `yaml:"ttl_seconds"`
@@ -533,7 +543,7 @@ func LoadConfig(configPath string) (*Config, error) {
 
 	expanded := expandEnvInBytes(data)
 
-	var cfg Config
+	cfg := Config{Milvus: MilvusConfig{BM25: DefaultBM25Config()}, RAG: RAGConfig{Share: DefaultShareConfig(), AnswerStream: DefaultAnswerStreamConfig(), Agentic: DefaultAgenticRetrievalConfig(), PageIndex: DefaultPageIndexConfig()}, Benchmark: BenchmarkConfig{EmbedMS: 25, RerankMS: 40}}
 	if err = yaml.Unmarshal(expanded, &cfg); err != nil {
 		return nil, err
 	}
@@ -570,9 +580,27 @@ func LoadConfig(configPath string) (*Config, error) {
 	if err := cfg.applyRAGEnvOverrides(); err != nil {
 		return nil, err
 	}
+	if err := cfg.configureDiagnostics(); err != nil {
+		return nil, err
+	}
 	cfg.applyEmbeddingEnvOverrides()
 	cfg.RAG.FeatureFlags.normalizePhase4Aliases()
 	cfg.applyRAGDefaults()
+	if err := cfg.Milvus.BM25.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.RAG.Share.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.RAG.AnswerStream.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.RAG.Agentic.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.RAG.PageIndex.validate(); err != nil {
+		return nil, err
+	}
 	if err := cfg.applyDocumentParserEnvOverrides(); err != nil {
 		return nil, err
 	}
@@ -607,6 +635,26 @@ func (c *Config) ValidateRAGPrerequisites() error {
 		return nil
 	}
 
+	if c.RAG.Share != (ShareConfig{}) {
+		if err := c.RAG.Share.validate(); err != nil {
+			return err
+		}
+	}
+	if c.RAG.AnswerStream != (AnswerStreamConfig{}) {
+		if err := c.RAG.AnswerStream.validate(); err != nil {
+			return err
+		}
+	}
+	if c.RAG.Agentic != (AgenticRetrievalConfig{}) {
+		if err := c.RAG.Agentic.validate(); err != nil {
+			return err
+		}
+	}
+	if c.RAG.PageIndex != (PageIndexConfig{}) {
+		if err := c.RAG.PageIndex.validate(); err != nil {
+			return err
+		}
+	}
 	if !isValidRAGEnv(c.RAG.Environment) {
 		return fmt.Errorf("rag environment must be one of dev/staging/prod, got: %q", c.RAG.Environment)
 	}
@@ -1017,6 +1065,9 @@ func (c *Config) applyRAGDefaults() {
 }
 
 func (c *Config) applyRAGEnvOverrides() error {
+	if host := strings.TrimSpace(os.Getenv("RAG_LISTEN_HOST")); host != "" {
+		c.Host = host
+	}
 	if c == nil {
 		return fmt.Errorf("config is nil")
 	}
@@ -1378,6 +1429,7 @@ func (c *Config) applyRAGEnvOverrides() error {
 	}
 	if value, ok := os.LookupEnv("JWT_SECRET"); ok {
 		c.RAG.Auth.JWTSecret = strings.TrimSpace(value)
+		c.Security.JWTSecret = c.RAG.Auth.JWTSecret
 	}
 	if value, ok := os.LookupEnv("ACCESS_TOKEN_TTL"); ok {
 		c.RAG.Auth.AccessTokenTTL = strings.TrimSpace(value)
@@ -1499,17 +1551,28 @@ func (c *Config) ValidateAuthProductionSafety() error {
 	if c == nil {
 		return fmt.Errorf("config is nil")
 	}
-	if c.RAG.Environment != "prod" {
-		return nil
-	}
-	if c.RAG.Auth.DevAdminBypassEnabled {
-		return fmt.Errorf("[FATAL] Dev admin bypass cannot be enabled in production")
-	}
-	if c.RAG.Auth.JWTSecret == "" || c.RAG.Auth.JWTSecret == "your-jwt-secret-key-here" {
-		return fmt.Errorf("[FATAL] JWT secret must be set in production")
+	prod := normalizeRAGEnv(c.RAG.Environment) == "prod"
+	host := strings.TrimSpace(c.Host)
+	if c.RAG.Auth.DevAdminBypassEnabled && (prod || !(strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback())) {
+		return fmt.Errorf("开发旁路仅允许非生产环境的回环监听")
 	}
 	if c.RAG.Auth.BootstrapEnabled {
-		return fmt.Errorf("[FATAL] Bootstrap cannot be enabled in production")
+		if prod {
+			return fmt.Errorf("生产环境禁止 bootstrap")
+		}
+		password := strings.TrimSpace(c.RAG.Auth.BootstrapAdminPassword)
+		classes := 0
+		for _, match := range []func(rune) bool{unicode.IsUpper, unicode.IsLower, unicode.IsDigit, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }} {
+			if strings.IndexFunc(password, match) >= 0 {
+				classes++
+			}
+		}
+		if len(password) < 12 || len(password) > 72 || classes < 3 || strings.Contains(strings.ToLower(password), "password") || strings.EqualFold(password, "Admin@123456") {
+			return fmt.Errorf("bootstrap 需要 12 至 72 字节且至少含三类字符的独立强口令")
+		}
+	}
+	if len(strings.TrimSpace(c.RAG.Auth.JWTSecret)) < 32 {
+		return fmt.Errorf("JWT 签名密钥须至少 32 字节")
 	}
 	return nil
 }
@@ -1748,7 +1811,7 @@ func (c *Config) buildRAGStrategyDigest() string {
 // SemanticCacheContract 返回语义缓存的默认契约定义
 func (c *Config) SemanticCacheContract() RAGSemanticCacheContract {
 	return RAGSemanticCacheContract{
-		ScopeDimensions: []string{"tenant_id", "kb_ids", "strategy_version", "query_type"},
+		ScopeDimensions: []string{"tenant_id", "kb_ids", "strategy_version", "query_type", "collection_version", "strategy_profile", "metadata_filter_digest", "permission_digest"},
 		BypassReasons:   []string{"empty_query", "debug_request", "authorization_abnormal", "high_risk_experiment"},
 		ResultPayload:   "retrieve_result_only",
 		TopKPolicy:      "exact_topk_only",
@@ -2179,8 +2242,42 @@ type EmbeddingConfig struct {
 	User       string        `yaml:"User"`       // 用户标识
 }
 
+// BM25Config 控制新集合的索引、旧集合的回退和写后可见性。
+type BM25Config struct {
+	Enabled               bool    `yaml:"enabled"`
+	FallbackToLegacyLike  bool    `yaml:"fallback_to_legacy_like"`
+	AnalyzerType          string  `yaml:"analyzer_type"`
+	K1                    float64 `yaml:"k1"`
+	B                     float64 `yaml:"b"`
+	DropRatioBuild        float64 `yaml:"drop_ratio_build"`
+	DropRatioSearch       float64 `yaml:"drop_ratio_search"`
+	CapabilityCacheTTLSec int     `yaml:"capability_cache_ttl_sec"`
+	ContentMaxLength      int     `yaml:"content_max_length"`
+	FlushAfterWrite       bool    `yaml:"flush_after_write"`
+}
+
+func (cfg BM25Config) Validate() error {
+	if !(cfg.K1 > 0 && cfg.K1 <= 3 && cfg.B >= 0 && cfg.B <= 1 && cfg.DropRatioBuild >= 0 && cfg.DropRatioBuild < 1 && cfg.DropRatioSearch >= 0 && cfg.DropRatioSearch < 1) {
+		return fmt.Errorf("BM25 参数越界，k1 应在 (0,3]，b 在 [0,1]，裁剪比例在 [0,1)")
+	}
+	if cfg.CapabilityCacheTTLSec <= 0 || cfg.ContentMaxLength <= 0 || cfg.ContentMaxLength > 65535 {
+		return fmt.Errorf("集合缓存时间或正文字节上限无效")
+	}
+	switch cfg.AnalyzerType {
+	case "jieba_lowercase", "chinese", "standard":
+		return nil
+	default:
+		return fmt.Errorf("未知分词配置 %q", cfg.AnalyzerType)
+	}
+}
+
+func DefaultBM25Config() BM25Config {
+	return BM25Config{Enabled: true, FallbackToLegacyLike: true, AnalyzerType: "jieba_lowercase", K1: 1.2, B: 0.75, CapabilityCacheTTLSec: 300, ContentMaxLength: 65535, FlushAfterWrite: true}
+}
+
 // MilvusConfig Milvus 向量数据库配置
 type MilvusConfig struct {
+	BM25 BM25Config `yaml:"bm25"`
 	// 连接配置
 	Address        string `yaml:"Address"`        // Milvus 服务地址
 	Username       string `yaml:"Username"`       // 用户名（可选）

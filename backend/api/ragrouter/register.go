@@ -14,6 +14,7 @@ import (
 	rag "interview-agents/api/handler/rag"
 	authpkg "interview-agents/internal/auth"
 	"interview-agents/internal/config"
+	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
 	retrievalinfra "interview-agents/internal/contexts/retrieval/infrastructure"
 	"interview-agents/internal/middleware"
@@ -58,6 +59,10 @@ func Register(h *server.Hertz, adminGroup *route.RouterGroup) {
 		protectedAuth.PUT("/password", authhandler.ChangePassword)
 		protectedAuth.POST("/agent-token", rag.IssueInternalAgentToken)
 	}
+	usageGroup := h.Group("/api/auth/model-center/usage")
+	usageGroup.Use(middleware.JWTAuth(jwtManager))
+	usageGroup.GET("/summary", authhandler.ModelUsageSummary)
+	usageGroup.GET("/logs", authhandler.ModelUsageLogs)
 	modelCenterGroup := h.Group("/v1/me")
 	modelCenterGroup.Use(middleware.JWTAuth(jwtManager))
 	{
@@ -108,17 +113,34 @@ func Register(h *server.Hertz, adminGroup *route.RouterGroup) {
 	log.Println("[RAG] Registering knowledge base routes")
 	registerKBGroup(h.Group("/api/kb"), false)
 	registerKBGroup(adminGroup.Group("/kb"), true)
+	adminGroup.GET("/answer/trajectories", kb.ListAnswerTrajectories)
+	adminGroup.GET("/answer/trajectories/:request_id", kb.GetAnswerTrajectory)
 
 	log.Println("[RAG] Registering v1 public RAG routes")
+	sessions := h.Group("/api/v1/chat/sessions", middleware.JWTAuth(jwtManager))
+	sessions.GET("", kb.ChatSessions)
+	sessions.POST("", kb.ChatSessions)
+	sessions.GET("/:id", kb.ChatSessions)
+	sessions.PATCH("/:id", kb.ChatSessions)
+	sessions.DELETE("/:id", kb.ChatSessions)
+	publicShares := h.Group("/api/public/shares")
+	publicShares.GET("/:token", kb.PublicKBShare)
+	publicShares.POST("/:token/answer", kb.PublicKBShare)
+	h.POST("/api/v1/answer/stream", middleware.JWTAuth(jwtManager), kb.AnswerStream)
 	registerRAGPublicRoutes(h.Group(""))
 }
 
 func registerRAGPublicRoutes(r *route.RouterGroup) {
 	v1 := r.Group("/v1")
 	{
-		// /v1/retrieve 支持多种认证：API Key > JWT > Legacy app_id
-		// 使用 OptionalAuth 中间件，不强制认证，让 handler 内部判断
+		// 全局中间件注入已验证的 JWT 身份，检索入口还支持 API Key 和短期 Agent 凭证。
 		v1.POST("/retrieve", rag.Retrieve)
+		v1.GET("/knowledge-bases", rag.ListKnowledgeBases)
+		v1.GET("/docs/:doc_id/outline", rag.GetDocumentOutline)
+		v1.GET("/docs/:doc_id/chunks/window", rag.GetDocumentChunkWindow)
+		v1.GET("/ingest-jobs/:job_id", rag.GetIngestJob)
+		v1.POST("/ingest-jobs/:job_id/cancel", rag.CancelIngestJob)
+		v1.POST("/knowledge-bases/:kb_id/ingest", rag.IngestDocument)
 		// 只读检索诊断接口，仅支持 API Key 认证，且要求 diagnosis:read 权限
 		v1.GET("/retrieve/:request_id/diagnosis", rag.GetRetrieveDiagnosis)
 	}
@@ -132,6 +154,25 @@ func InitAuthHandler(db *gorm.DB, cfg *config.Config) {
 	if err := authhandler.InitModelCenterHandler(db); err != nil {
 		log.Printf("[RAG] model center disabled: %v", err)
 	}
+}
+
+// InitMCPPublicAPIHandler 将 API Key 认证和共享 KB 服务装配到外部接口。
+func InitMCPPublicAPIHandler(db *gorm.DB, ingestQueueReady bool) {
+	if db != nil {
+		factory, err := kbinfra.SharedFactory()
+		if err == nil {
+			authenticator := service.NewAPIKeyAuthServiceFromDB(db)
+			if ingestQueueReady {
+				rag.InitMCPPublicAPIHandler(authenticator, factory.KBService(), factory.DocumentReadService(), factory.URLImportService(), factory.DocumentCommandService())
+			} else {
+				rag.InitMCPPublicAPIHandler(authenticator, factory.KBService(), factory.DocumentReadService(), nil, nil)
+			}
+			rag.InitMCPPublicTaskHandler(factory.JobService())
+			return
+		}
+		log.Printf("外部知识库服务初始化失败：%v", err)
+	}
+	rag.InitMCPPublicAPIHandler(nil, nil, nil, nil, nil)
 }
 
 // InitRetrievalDiagnosisHandler 组装检索诊断接口依赖，是该接口的组合根。
@@ -155,7 +196,13 @@ func registerKBGroup(group *route.RouterGroup, adminOnly bool) {
 	group.GET("/bases", kb.ListKnowledgeBases)
 	group.DELETE("/bases/:kb_id", kb.DeleteKnowledgeBase)
 	group.POST("/documents/upload", kb.UploadDocument)
+	group.POST("/:kb_id/docs/import-url", kb.ImportURLDocument)
 	group.GET("/documents", kb.ListDocuments)
+	group.GET("/docs/:doc_id/outline", kb.GetDocumentOutline)
+	if adminOnly {
+		group.POST("/docs/:doc_id/outline/summarize", kb.SummarizeDocumentOutline)
+	}
+	group.GET("/docs/:doc_id/chunks/window", kb.GetDocumentChunkWindow)
 	group.GET("/jobs", kb.ListJobs)
 	group.GET("/jobs/:job_id", kb.GetJob)
 	group.POST("/jobs/:job_id/retry", kb.RetryJob)
@@ -173,6 +220,9 @@ func registerKBGroup(group *route.RouterGroup, adminOnly bool) {
 	group.POST("/ingest/resume", kb.ResumeIngest)
 	group.GET("/ingest/status", kb.GetIngestStatus)
 	if adminOnly {
+		group.POST("/:kb_id/shares", kb.ManageKBShares)
+		group.GET("/:kb_id/shares", kb.ManageKBShares)
+		group.DELETE("/:kb_id/shares/:share_id", kb.ManageKBShares)
 		group.POST("/answers/stream", kb.AnswerStream)
 		group.GET("/eval/datasets", kb.ListEvalDatasets)
 		group.POST("/eval/datasets", kb.CreateEvalDataset)

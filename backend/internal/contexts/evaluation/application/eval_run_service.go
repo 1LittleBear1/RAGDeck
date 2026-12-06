@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -132,18 +133,23 @@ func (s *EvalRunService) ExecuteRun(ctx context.Context, runID string) {
 
 	run, err := s.runRepo.GetByRunID(ctx, runID)
 	if err != nil {
+		log.Printf("读取评估 %s 失败: %v", runID, err)
 		return
 	}
 
 	startedAt := time.Now()
 	if err := s.runRepo.MarkRunning(ctx, runID, startedAt); err != nil {
+		log.Printf("启动评估 %s 失败: %v", runID, err)
 		return
 	}
-	_ = s.runRepo.UpdateProgress(ctx, runID, domain.EvalRunProgress{
+	if err := s.runRepo.UpdateProgress(ctx, runID, domain.EvalRunProgress{
 		Progress:     1,
 		CaseTotal:    run.CaseTotal,
 		CaseFinished: 0,
-	})
+	}); err != nil {
+		s.failRun(ctx, runID, fmt.Errorf("更新初始进度: %w", err))
+		return
+	}
 
 	cases, err := s.caseRepo.ListAllByDatasetID(ctx, run.DatasetID)
 	if err != nil {
@@ -174,12 +180,18 @@ func (s *EvalRunService) ExecuteRun(ctx context.Context, runID string) {
 		return
 	}
 
-	_ = s.runRepo.MarkSucceeded(ctx, runID, reportPath, time.Now())
+	if err := s.runRepo.MarkSucceeded(ctx, runID, reportPath, time.Now()); err != nil {
+		log.Printf("保存评估 %s 完成状态失败: %v", runID, err)
+	}
 }
 
 // failRun 将评估运行标记为失败。
 func (s *EvalRunService) failRun(ctx context.Context, runID string, err error) {
-	_ = s.runRepo.MarkFailed(ctx, runID, err.Error(), time.Now())
+	stateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if updateErr := s.runRepo.MarkFailed(stateCtx, runID, err.Error(), time.Now()); updateErr != nil {
+		log.Printf("评估 %s 失败: %v；保存失败状态: %v", runID, err, updateErr)
+	}
 }
 
 // resolveRunProfileName 解析基线或候选策略名称。

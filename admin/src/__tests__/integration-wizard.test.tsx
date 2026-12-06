@@ -65,29 +65,17 @@ const mockedListKeys = vi.mocked(listIntegrationAPIKeys);
 const mockedRotateKey = vi.mocked(rotateIntegrationAPIKey);
 const mockedConnection = vi.mocked(testIntegrationConnection);
 
-async function chooseMethodAndKnowledgeBase(method = 'HTTP') {
+async function selectFirstKnowledgeBase() {
   const user = userEvent.setup();
-  await user.click(screen.getByRole('radio', { name: new RegExp(`^${method}`) }));
-  await user.click(screen.getByRole('button', { name: /下一步/ }));
-
   const selector = screen.getByRole('combobox', { name: '选择 Agent 可访问知识库' });
   fireEvent.mouseDown(selector);
   await user.click(
     await screen.findByText('产品知识库', { selector: '.ant-select-item-option-content' })
   );
-  await user.click(screen.getByRole('button', { name: /下一步/ }));
+  return user;
 }
 
-async function createKeyAndOpenStepFour() {
-  const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: /创建 scoped API Key/ }));
-  await waitFor(() => expect(mockedCreateKey).toHaveBeenCalledTimes(1));
-  await user.click(screen.getByRole('button', { name: /下一步/ }));
-  await user.type(screen.getByLabelText('Public HTTP Base URL'), 'https://rag.example.com');
-  await user.type(screen.getByLabelText('MCP URL'), 'https://mcp.example.com/mcp');
-}
-
-describe('IntegrationWizard', () => {
+describe('IntegrationWizard 一屏式外部 AI 接入台', () => {
   beforeEach(() => {
     mockedCreateKey.mockReset();
     mockedListKeys.mockReset();
@@ -111,26 +99,27 @@ describe('IntegrationWizard', () => {
     mockedConnection.mockResolvedValue(successResult);
   });
 
-  it('未选择方式或知识库时不允许前进', async () => {
-    const user = userEvent.setup();
+  it('未选择资料库时禁用生成密钥，并一屏展示 5 个标准 MCP 工具卡片与多客户端 Tab', () => {
     render(<IntegrationWizard />);
 
-    await user.click(screen.getByRole('button', { name: /下一步/ }));
-    expect(screen.getByText('1. 选择接入方式')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('radio', { name: /^MCP/ }));
-    await user.click(screen.getByRole('button', { name: /下一步/ }));
-    expect(screen.getByText('2. 选择可访问知识库')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /下一步/ }));
-    expect(screen.getByText('2. 选择可访问知识库')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '连接外部 AI' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /生成专属密钥/ })).toBeDisabled();
+    expect(screen.getByText('list_knowledge_bases')).toBeInTheDocument();
+    expect(screen.getByText('retrieve_knowledge')).toBeInTheDocument();
+    expect(screen.getByText('get_document_outline')).toBeInTheDocument();
+    expect(screen.getByText('read_chunk_context')).toBeInTheDocument();
+    expect(screen.getByText('ingest_note_or_url')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Cursor' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Claude Desktop' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Cherry Studio' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'HTTP API (curl)' })).toBeInTheDocument();
   });
 
-  it('创建 scoped Key 只执行一次，返回上一步不会二次创建', async () => {
-    const user = userEvent.setup();
+  it('选择资料库后生成专属密钥，自动填充右侧配置且不会重复创建', async () => {
     render(<IntegrationWizard />);
-    await chooseMethodAndKnowledgeBase();
+    const user = await selectFirstKnowledgeBase();
 
-    await user.click(screen.getByRole('button', { name: /创建 scoped API Key/ }));
+    await user.click(screen.getByRole('button', { name: /生成专属密钥/ }));
     await waitFor(() => expect(mockedCreateKey).toHaveBeenCalledTimes(1));
     expect(mockedCreateKey).toHaveBeenCalledWith({
       name: 'ragdeck-agent',
@@ -140,17 +129,14 @@ describe('IntegrationWizard', () => {
       expires_in: 2592000,
     });
 
-    await user.click(screen.getByRole('button', { name: /下一步/ }));
-    await user.click(screen.getByRole('button', { name: /上一步/ }));
-    expect(screen.getByText('已取得一次性完整 API Key')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /创建 scoped API Key/ })).not.toBeInTheDocument();
-    expect(mockedCreateKey).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('专属密钥已生成，右侧配置已自动填入')).toBeInTheDocument();
+    expect(screen.getByTestId('integration-config-preview')).toHaveTextContent('rag_memory_secret');
+    expect(screen.queryByRole('button', { name: /生成专属密钥/ })).not.toBeInTheDocument();
   });
 
   it('已有 Key 只有确认失效提示后才执行轮换', async () => {
-    const user = userEvent.setup();
     render(<IntegrationWizard />);
-    await chooseMethodAndKnowledgeBase();
+    const user = await selectFirstKnowledgeBase();
     await waitFor(() => expect(mockedListKeys).toHaveBeenCalled());
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择已有 API Key' }));
@@ -159,42 +145,51 @@ describe('IntegrationWizard', () => {
         selector: '.ant-select-item-option-content',
       })
     );
-    await user.click(screen.getByRole('button', { name: /轮换并获取一次性明文/ }));
+    await user.click(screen.getByRole('button', { name: /轮换密钥/ }));
 
     expect(screen.getByText(/轮换会立即使旧 Key 失效/)).toBeInTheDocument();
     expect(mockedRotateKey).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: '确认轮换' }));
     await waitFor(() => expect(mockedRotateKey).toHaveBeenCalledWith(9));
-    expect(screen.getByText('已取得一次性完整 API Key')).toBeInTheDocument();
+    expect(screen.getByTestId('integration-config-preview')).toHaveTextContent(
+      'rag_rotated_secret'
+    );
   });
 
   it('完整 Key 不写入 storage 或 URL，重置后配置和结果消失', async () => {
-    const user = userEvent.setup();
     const storageSpy = vi.spyOn(Storage.prototype, 'setItem');
     render(<IntegrationWizard />);
-    await chooseMethodAndKnowledgeBase();
-    await createKeyAndOpenStepFour();
+    const user = await selectFirstKnowledgeBase();
+
+    await user.click(screen.getByRole('button', { name: /生成专属密钥/ }));
+    await waitFor(() => expect(mockedCreateKey).toHaveBeenCalledTimes(1));
 
     expect(screen.getByTestId('integration-config-preview')).toHaveTextContent('rag_memory_secret');
     expect(storageSpy).not.toHaveBeenCalled();
     expect(window.location.href).not.toContain('rag_memory_secret');
 
-    await user.click(screen.getByRole('button', { name: '执行真实连通测试' }));
+    await user.click(screen.getByRole('button', { name: /测试连通/ }));
     await screen.findByTestId('connection-result');
     await user.click(screen.getByRole('button', { name: '重置并清除 Key' }));
 
-    expect(screen.getByText('1. 选择接入方式')).toBeInTheDocument();
     expect(screen.queryByText('rag_memory_secret')).not.toBeInTheDocument();
     expect(screen.queryByTestId('connection-result')).not.toBeInTheDocument();
   });
 
-  it('真实测试展示 request_id、可访问 KB 和 Trace 深链', async () => {
+  it('支持切换多客户端配置 Tab 并执行真实连通测试展示 request_id 和 Trace 深链', async () => {
+    render(<IntegrationWizard initialKnowledgeBaseId={1} />);
     const user = userEvent.setup();
-    render(<IntegrationWizard />);
-    await chooseMethodAndKnowledgeBase('Python');
-    await createKeyAndOpenStepFour();
 
-    await user.click(screen.getByRole('button', { name: '执行真实连通测试' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /生成专属密钥/ })).not.toBeDisabled()
+    );
+    await user.click(screen.getByRole('button', { name: /生成专属密钥/ }));
+    await waitFor(() => expect(mockedCreateKey).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('tab', { name: 'Cherry Studio' }));
+    expect(screen.getByTestId('integration-config-preview')).toHaveTextContent('streamableHttp');
+
+    await user.click(screen.getByRole('button', { name: /测试连通/ }));
     const result = await screen.findByTestId('connection-result');
     expect(within(result).getByText('request-123')).toBeInTheDocument();
     expect(within(result).getByText('1')).toBeInTheDocument();

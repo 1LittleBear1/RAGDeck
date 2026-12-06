@@ -69,12 +69,14 @@ func (s *APIKeyScopeService) Validate(tenantID uint64, permissions []string, kbI
 // 外部 API Key 允许的权限白名单。
 // diagnosis:read 用于只读检索诊断接口；创建 Key 时仍必须包含 retrieve。
 const (
+	APIKeyPermissionIngest        = "ingest"
 	APIKeyPermissionRetrieve      = "retrieve"
 	APIKeyPermissionDiagnosisRead = "diagnosis:read"
 )
 
 // allowedAPIKeyPermissions 外部 API Key 允许的权限集合。
 var allowedAPIKeyPermissions = map[string]struct{}{
+	APIKeyPermissionIngest:        {},
 	APIKeyPermissionRetrieve:      {},
 	APIKeyPermissionDiagnosisRead: {},
 }

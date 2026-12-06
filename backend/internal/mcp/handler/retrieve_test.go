@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -36,8 +37,8 @@ func TestNormalizeInputTrimsMergesAndDefaults(t *testing.T) {
 	if got, want := req.KBIDs, []uint64{1, 2, 3}; !equalUint64s(got, want) {
 		t.Fatalf("KBIDs = %v, want %v", got, want)
 	}
-	if req.TopK != defaultTopK {
-		t.Fatalf("TopK = %d, want %d", req.TopK, defaultTopK)
+	if req.TopK != 0 {
+		t.Fatalf("TopK = %d, want %d", req.TopK, 0)
 	}
 }
 
@@ -115,8 +116,8 @@ func TestRetrieveHandlerReturnsReadableTextAndStructuredOutput(t *testing.T) {
 	if got, want := output.AccessibleKBIDs, []uint64{1}; !equalUint64s(got, want) {
 		t.Fatalf("AccessibleKBIDs = %v, want %v", got, want)
 	}
-	if len(result.Content) != 1 {
-		t.Fatalf("Content length = %d, want 1", len(result.Content))
+	if len(result.Content) != 2 {
+		t.Fatalf("Content length = %d, want 2", len(result.Content))
 	}
 	text, ok := result.Content[0].(*mcp.TextContent)
 	if !ok {
@@ -148,4 +149,48 @@ func nestedFilter(depth int) map[string]interface{} {
 		current = next
 	}
 	return root
+}
+
+func TestToolRejectsInvalidPolicyAndPreservesDefaultTopK(t *testing.T) {
+	h := NewRetrieveHandler(nil)
+	for _, tc := range []struct {
+		input RetrieveKnowledgeInput
+		want  string
+	}{
+		{RetrieveKnowledgeInput{Query: "q", KBID: 1, StrategyProfile: "strict_polcy"}, "standard, strict_policy, deep_study"},
+		{RetrieveKnowledgeInput{Query: "q", KBID: 1, MetadataFilter: map[string]any{"tenant_id": 3}}, "tenant_id"},
+	} {
+		result, _, err := h.Handle(context.Background(), nil, tc.input)
+		if err != nil || !result.IsError || len(result.Content) != 1 {
+			t.Fatal(result, err)
+		}
+		message := result.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(message, "invalid_request") || !strings.Contains(message, tc.want) {
+			t.Fatal(message)
+		}
+	}
+	for _, p := range []string{"strict_policy", "deep_study"} {
+		req, err := normalizeInput(RetrieveKnowledgeInput{Query: "q", KBID: 1, StrategyProfile: p})
+		if err != nil || req.TopK != 0 || req.StrategyProfile != p {
+			t.Fatal(req, err)
+		}
+	}
+}
+
+func TestRetrieveLinksFirstFiveDistinctDocuments(t *testing.T) {
+	resp := &ragclient.RetrieveResponse{}
+	for _, id := range []uint64{0, 7, 7, 1, 9, 5, 2, 3} {
+		resp.Items = append(resp.Items, ragclient.RetrieveItem{Citation: ragclient.Citation{DocumentID: id}})
+	}
+	h := NewRetrieveHandler(RetrieverFactoryFunc(func(*mcp.CallToolRequest) (Retriever, error) { return &fakeRetriever{resp: resp}, nil }))
+	res, _, err := h.Handle(t.Context(), nil, RetrieveKnowledgeInput{Query: "合规", KBID: 1})
+	if err != nil || res.IsError || len(res.Content) != 6 {
+		t.Fatal(res, err)
+	}
+	for i, id := range []uint64{7, 1, 9, 5, 2} {
+		link, ok := res.Content[i+1].(*mcp.ResourceLink)
+		if !ok || link.URI != fmt.Sprintf("rag://docs/%d/outline", id) {
+			t.Fatal(res.Content)
+		}
+	}
 }

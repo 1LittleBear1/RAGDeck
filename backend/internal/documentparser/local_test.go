@@ -118,3 +118,18 @@ func TestNormalizeLocalRejectsEmptyContent(t *testing.T) {
 		t.Fatalf("empty content should return error")
 	}
 }
+
+func TestNormalizeLocalSkipsTablesInsideFences(t *testing.T) {
+	code := "````md\n```\n|fake|\n|---|\n|keep|\n````\n~~~txt\n|fake2|\n|---|\n~~~"
+	doc, err := NormalizeLocal(context.Background(), LocalRequest{FileName: "guide.md", FileType: "md", Content: []byte(code + "\n\n|real|\n|---|\n|yes|")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(doc.ContentMarkdown, code) || len(doc.Tables) != 1 {
+		t.Fatalf("%+v", doc)
+	}
+	table := doc.Tables[0]
+	if got := doc.ContentMarkdown[table.MarkdownStart:table.MarkdownEnd]; got != "| real |\n| --- |\n| yes |" {
+		t.Fatal(got)
+	}
+}

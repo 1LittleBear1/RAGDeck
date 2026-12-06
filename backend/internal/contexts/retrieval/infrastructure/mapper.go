@@ -2,8 +2,8 @@ package infrastructure
 
 import (
 	"fmt"
-	"strings"
 	"strconv"
+	"strings"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -95,6 +95,7 @@ func IntentToOptions(intent domain.RetrieveIntent) *retrieval.RetrieveOptions {
 		Collection:       intent.Collection,
 		RequestID:        intent.RequestID,
 		KBScope:          intent.KBScope,
+		AllowedKBIDs:     append([]uint64(nil), intent.KBIDs...),
 		ActiveGlobalKBID: intent.ActiveGlobalKBID,
 		Expr:             intent.Expr,
 		OriginalQuery:    intent.OriginalQuery,

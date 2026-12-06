@@ -57,3 +57,13 @@ func (a *IndexerAdapter) StoreForCollection(ctx context.Context, collection stri
 	}
 	return len(chunks), nil
 }
+
+func (a *IndexerAdapter) DeleteByIDs(ctx context.Context, collection string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if a.manager == nil || a.manager.GetIndexerService() == nil {
+		return fmt.Errorf("索引器未初始化")
+	}
+	return a.manager.GetIndexerService().DeleteByIDs(ctx, collection, ids)
+}
