@@ -48,8 +48,12 @@ import (
 )
 
 const (
-	ragServerReadTimeout            = 3 * time.Second
-	ragServerWriteTimeout           = 120 * time.Second
+	// ragServerReadTimeout 请求读取超时，覆盖大文件（最高 50MB）上传读取耗时。
+	ragServerReadTimeout = 30 * time.Second
+	// ragServerWriteTimeout 响应写出超时，保障知识问答 SSE 流式输出不中断。
+	ragServerWriteTimeout = 120 * time.Second
+	// ragServerMaxRequestBodySize 网关单次请求体上限（60MB），为 50MB 文档上传预留 multipart 边界开销。
+	ragServerMaxRequestBodySize     = 60 * 1024 * 1024
 	devBypassDefaultTenantID uint64 = 1
 	devBypassDefaultUserID   uint   = 1
 )
@@ -251,6 +255,7 @@ func main() {
 		server.WithSenseClientDisconnection(true),
 		server.WithReadTimeout(ragServerReadTimeout),
 		server.WithWriteTimeout(ragServerWriteTimeout),
+		server.WithMaxRequestBodySize(ragServerMaxRequestBodySize),
 	)
 
 	// 全局中间件：优先解析真实 JWT，注入统一身份上下文

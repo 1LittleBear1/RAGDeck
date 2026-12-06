@@ -107,3 +107,36 @@ func TestUploadDocumentVersionResponse(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateKnowledgeFileSizeLimit50MB 验证知识文档校验允许 50MB 内的大 PDF 并拒绝超过 50MB 的文件。
+func TestValidateKnowledgeFileSizeLimit50MB(t *testing.T) {
+	t.Parallel()
+
+	okHeader := &multipart.FileHeader{
+		Filename: "DJI_Mini_4_Pro_User_Manual_chs.pdf",
+		Size:     28 * 1024 * 1024,
+	}
+	ext, err := validateKnowledgeFile(okHeader)
+	if err != nil {
+		t.Fatalf("28MB PDF 应当通过校验，实际失败: %v", err)
+	}
+	if ext != "pdf" {
+		t.Fatalf("ext = %q, want pdf", ext)
+	}
+
+	limitHeader := &multipart.FileHeader{
+		Filename: "exact_50mb.pdf",
+		Size:     maxKnowledgeFileSize,
+	}
+	if _, err := validateKnowledgeFile(limitHeader); err != nil {
+		t.Fatalf("恰好 50MB 文件应当通过校验，实际失败: %v", err)
+	}
+
+	tooLargeHeader := &multipart.FileHeader{
+		Filename: "too_large.pdf",
+		Size:     maxKnowledgeFileSize + 1,
+	}
+	if _, err := validateKnowledgeFile(tooLargeHeader); err == nil {
+		t.Fatalf("超过 50MB 的文件应当被拒绝")
+	}
+}

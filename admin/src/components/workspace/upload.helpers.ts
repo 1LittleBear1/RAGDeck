@@ -8,7 +8,8 @@ export const SUPPORTED_UPLOAD_EXTENSIONS = [
   'htm',
 ] as const;
 
-export const MAX_UPLOAD_FILE_SIZE_BYTES = 20 * 1024 * 1024;
+// 单文件上传上限（50MB），与后端知识库上传接口和解析服务对齐。
+export const MAX_UPLOAD_FILE_SIZE_BYTES = 50 * 1024 * 1024;
 
 export const UPLOAD_FILE_ACCEPT = SUPPORTED_UPLOAD_EXTENSIONS.map(
   (extension) => `.${extension}`
@@ -50,7 +51,7 @@ export function validateUploadFile(file?: File | null): UploadValidationResult {
     return {
       valid: false,
       code: 'file_too_large',
-      message: '文件不能超过 20MB。',
+      message: '文件不能超过 50MB。',
     };
   }
 

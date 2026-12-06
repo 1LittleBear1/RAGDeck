@@ -69,7 +69,21 @@ describe('UploadDocumentWizard', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('超过 20MB 的文件不能提交', async () => {
+  it('允许上传 28MB 的大 PDF 文档', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    renderWizard({ onSubmit });
+    const input = getFileInput();
+    const file = new File(['large-manual'], 'DJI_Mini_4_Pro_User_Manual.pdf');
+    Object.defineProperty(file, 'size', { value: 28 * 1024 * 1024 });
+
+    await user.upload(input, file);
+    expect(screen.getByText('文件校验通过，可以提交处理。')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '提交处理' }));
+    expect(onSubmit).toHaveBeenCalledWith(file);
+  });
+
+  it('超过 50MB 的文件不能提交', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
     renderWizard({ onSubmit });
@@ -78,7 +92,7 @@ describe('UploadDocumentWizard', () => {
     Object.defineProperty(file, 'size', { value: MAX_UPLOAD_FILE_SIZE_BYTES + 1 });
 
     await user.upload(input, file);
-    expect(screen.getByText('文件不能超过 20MB。')).toBeInTheDocument();
+    expect(screen.getByText('文件不能超过 50MB。')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '提交处理' }));
     expect(onSubmit).not.toHaveBeenCalled();
   });

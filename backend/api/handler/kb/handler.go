@@ -38,7 +38,8 @@ const (
 	// 超过该值的 page_size 会被 clampPageSize 截断为该值（FUNC-02）。
 	maxKBPageSize                = 100
 	defaultRetrieveTimeout       = 3 * time.Second
-	maxKnowledgeFileSize         = 20 * 1024 * 1024
+	// maxKnowledgeFileSize 单个知识文档上传上限（50MB），与 parser-provider 保持一致。
+	maxKnowledgeFileSize         = 50 * 1024 * 1024
 	knowledgeUploadFormKey       = "file"
 	defaultReleaseSummaryMinutes = 60
 	maxReleaseSummaryMinutes     = 7 * 24 * 60
@@ -728,7 +729,7 @@ func validateKnowledgeFile(fileHeader *multipart.FileHeader) (string, error) {
 		return "", fmt.Errorf("file is required")
 	}
 	if fileHeader.Size > maxKnowledgeFileSize {
-		return "", fmt.Errorf("file size cannot exceed 20MB")
+		return "", fmt.Errorf("file size cannot exceed 50MB")
 	}
 
 	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
@@ -771,7 +772,7 @@ func readKnowledgeFile(fileHeader *multipart.FileHeader) ([]byte, string, error)
 		return nil, "", fmt.Errorf("uploaded file is empty")
 	}
 	if len(content) > maxKnowledgeFileSize {
-		return nil, "", fmt.Errorf("file size cannot exceed 20MB")
+		return nil, "", fmt.Errorf("file size cannot exceed 50MB")
 	}
 
 	sum := sha256.Sum256(content)
