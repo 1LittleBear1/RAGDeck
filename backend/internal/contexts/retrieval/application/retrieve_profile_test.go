@@ -19,7 +19,7 @@ func TestTargetProfileOptionsAndTrace(t *testing.T) {
 	target := RetrieveTargetSpec{KBIDs: []uint64{3, 4}, Collection: "chunks"}
 	base := DynamicTopKConfig{Enabled: true, StrategicEnabled: true, StrategicBudgetRatio: .8}
 	opts := RetrieveOptionsFromApp(targetRetrieveOptions(params, target, base))
-	if opts.TenantID != 9 || !reflect.DeepEqual(opts.AllowedKBIDs, target.KBIDs) || opts.TopK != 6 || opts.CandidateTopK != 30 || opts.MetadataFilterExpr != f.Expr || opts.EvidenceGateOverride.MinRerankScore != .6 || opts.DynamicTopKOverride.TokenBudget != 1800 || opts.DynamicTopKOverride.StrategicBudgetRatio != .8 {
+	if opts.TenantID != 9 || !reflect.DeepEqual(opts.AllowedKBIDs, target.KBIDs) || opts.TopK != 8 || opts.CandidateTopK != 30 || opts.MetadataFilterExpr != f.Expr || opts.EvidenceGateOverride.MinRerankScore != .45 || opts.DynamicTopKOverride.TokenBudget != 2600 || opts.DynamicTopKOverride.StrategicBudgetRatio != .8 {
 		t.Fatalf("%+v", opts)
 	}
 	params.ExperimentDecision.Matched = true

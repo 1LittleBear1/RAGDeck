@@ -40,7 +40,8 @@ type TimeoutPolicy struct {
 }
 
 func DefaultPolicy(c Capability) TimeoutPolicy {
-	p := TimeoutPolicy{TotalTimeout: 90 * time.Second, TTFTTimeout: 8 * time.Second, IdleChunkTimeout: 15 * time.Second, MaxRetries: 1, BaseRetryBackoff: 250 * time.Millisecond}
+	// 对话默认首字超时放宽至 25s，避免长上下文未命中上游前缀缓存时误触发首字超时。
+	p := TimeoutPolicy{TotalTimeout: 90 * time.Second, TTFTTimeout: 25 * time.Second, IdleChunkTimeout: 15 * time.Second, MaxRetries: 1, BaseRetryBackoff: 250 * time.Millisecond}
 	switch c {
 	case CapabilityEmbedding:
 		p.TotalTimeout = 4 * time.Second

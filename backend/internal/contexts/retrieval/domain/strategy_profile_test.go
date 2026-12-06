@@ -24,10 +24,10 @@ func TestProfileResolution(t *testing.T) {
 		score, density, coverage float64
 		study                    bool
 	}{
-		{"", "standard", "system_default", .55, .45, 24, 5, 1, 10, 2400, .35, .30, .35, false},
-		{"  ", "standard", "system_default", .55, .45, 24, 5, 1, 10, 2400, .35, .30, .35, false},
-		{" Standard ", "standard", "request", .55, .45, 24, 5, 1, 10, 2400, .35, .30, .35, false},
-		{" STRICT_POLICY ", "strict_policy", "request", .35, .65, 30, 4, 1, 6, 1800, .60, .50, .65, false},
+		{"", "standard", "system_default", .55, .45, 24, 8, 1, 10, 3600, .35, .30, .35, false},
+		{"  ", "standard", "system_default", .55, .45, 24, 8, 1, 10, 3600, .35, .30, .35, false},
+		{" Standard ", "standard", "request", .55, .45, 24, 8, 1, 10, 3600, .35, .30, .35, false},
+		{" STRICT_POLICY ", "strict_policy", "request", .35, .65, 30, 6, 1, 8, 2600, .45, .35, .45, false},
 		{" DEEP_study ", "deep_study", "request", .60, .40, 48, 10, 2, 16, 4800, .15, .10, .15, true},
 	} {
 		p, err := ResolveStrategyProfile(tc.input)

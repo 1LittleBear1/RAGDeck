@@ -26,7 +26,8 @@ import Link from 'next/link';
 
 import type { ChatMessage as ChatMessageView } from '@/types/chat';
 
-import { numberChatCitations, splitCitationText, type ChatCitation } from './citation.helpers';
+import { numberChatCitations, type ChatCitation } from './citation.helpers';
+import { MarkdownContent } from './markdown-content';
 
 const { Text } = Typography;
 
@@ -149,43 +150,18 @@ export function ChatMessage({
         ) : null}
 
         {/* 正文与行内引用角标 */}
-        <div className="whitespace-pre-wrap break-words text-[15px] leading-7">
-          {isUser
-            ? message.content
-            : splitCitationText(message.content).map((segment, index) => {
-                if (segment.kind === 'citation' && onCitationClick) {
-                  const matched = citationByNumber.get(segment.number);
-                  if (matched) {
-                    const preview =
-                      matched.content.length > 80
-                        ? `${matched.content.slice(0, 80)}…`
-                        : matched.content;
-                    return (
-                      <Tooltip
-                        key={`${segment.value}-${index}`}
-                        title={
-                          <div className="max-w-xs space-y-1">
-                            <div className="font-medium">{matched.file_name}</div>
-                            <div className="text-xs opacity-90">{preview}</div>
-                          </div>
-                        }
-                      >
-                        <button
-                          type="button"
-                          aria-label={`查看引用 ${segment.number}`}
-                          className="mx-0.5 inline-flex cursor-pointer items-center rounded bg-blue-500/15 px-1.5 py-0.5 text-xs font-semibold text-blue-600 transition-colors hover:bg-blue-500/25"
-                          onClick={() => onCitationClick(segment.number, numberedCitations)}
-                        >
-                          {segment.value}
-                        </button>
-                      </Tooltip>
-                    );
-                  }
-                }
-
-                return <span key={`${segment.value}-${index}`}>{segment.value}</span>;
-              })}
-        </div>
+        {isUser ? (
+          <div className="whitespace-pre-wrap break-words text-[15px] leading-7">
+            {message.content}
+          </div>
+        ) : (
+          <MarkdownContent
+            citationByNumber={citationByNumber}
+            content={message.content}
+            numberedCitations={numberedCitations}
+            onCitationClick={onCitationClick}
+          />
+        )}
 
         {/* 助手消息底部操作栏与来源列表 */}
         {!isUser && !isStreaming ? (

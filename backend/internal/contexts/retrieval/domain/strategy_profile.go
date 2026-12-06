@@ -58,8 +58,8 @@ var presets = map[string]StrategyProfileSpec{
 		DefaultRetrievalMode: RetrievalModeFast, MaxAgenticHops: 0,
 		Name:        StrategyProfileStandard,
 		DenseWeight: 0.55, SparseWeight: 0.45,
-		CandidateTopK: 24, DefaultTopK: 5, MinTopK: 1, MaxTopK: 10,
-		TokenBudget: 2400, EvidenceGateEnabled: true,
+		CandidateTopK: 24, DefaultTopK: 8, MinTopK: 1, MaxTopK: 10,
+		TokenBudget: 3600, EvidenceGateEnabled: true,
 		EvidenceMinRerankScore: 0.35, EvidenceMinDensity: 0.3, EvidenceMinCitationCoverage: 0.35,
 	},
 	StrategyProfileStrictPolicy: {
@@ -67,9 +67,9 @@ var presets = map[string]StrategyProfileSpec{
 		Name:                StrategyProfileStrictPolicy,
 		AllowTreeNavigation: true,
 		DenseWeight:         0.35, SparseWeight: 0.65,
-		CandidateTopK: 30, DefaultTopK: 4, MinTopK: 1, MaxTopK: 6,
-		TokenBudget: 1800, EvidenceGateEnabled: true,
-		EvidenceMinRerankScore: 0.6, EvidenceMinDensity: 0.5, EvidenceMinCitationCoverage: 0.65,
+		CandidateTopK: 30, DefaultTopK: 6, MinTopK: 1, MaxTopK: 8,
+		TokenBudget: 2600, EvidenceGateEnabled: true,
+		EvidenceMinRerankScore: 0.45, EvidenceMinDensity: 0.35, EvidenceMinCitationCoverage: 0.45,
 	},
 	StrategyProfileDeepStudy: {
 		DefaultRetrievalMode: RetrievalModeAgentic, MaxAgenticHops: 2,

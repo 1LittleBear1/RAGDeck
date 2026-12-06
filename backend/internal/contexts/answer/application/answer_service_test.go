@@ -430,7 +430,7 @@ func TestAnswerPassesCompiledSearchPolicyToRetriever(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := retriever.request
-	if req.Profile.Name != "strict_policy" || req.Profile.DefaultTopK != 4 || !req.CompiledFilter.Applied || req.CompiledFilter.Digest == "" {
+	if req.Profile.Name != "strict_policy" || req.Profile.DefaultTopK != 6 || !req.CompiledFilter.Applied || req.CompiledFilter.Digest == "" {
 		t.Fatal(req)
 	}
 	if len(sink.events) != 2 || sink.events[1].status != AnswerStatusInsufficientEvidence {

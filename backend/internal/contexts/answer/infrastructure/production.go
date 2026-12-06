@@ -18,8 +18,10 @@ import (
 	kbinfra "interview-agents/internal/contexts/kb/infrastructure"
 	gw "interview-agents/internal/contexts/modelgateway/application"
 	retrievalapp "interview-agents/internal/contexts/retrieval/application"
+	record "interview-agents/internal/contexts/retrieval/infrastructure/record"
 	"interview-agents/internal/milvus"
 	"interview-agents/internal/milvus/retrieval"
+	"interview-agents/internal/model"
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/google/uuid"
@@ -195,8 +197,9 @@ func (r *answerEvidenceRetriever) Retrieve(ctx context.Context, req answerapp.Re
 		return answerapp.Evidence{}, answerapp.NewAnswerError(answerapp.ErrorCodeUnauthorized, "无法解析检索租户", nil)
 	}
 	useHybrid := r.options.EnableHybridRetrieval && manager.GetHybridRetriever() != nil
+	startedAt := time.Now()
 	result, err := retrievalapp.NewRetrieveExecutor(manager, retriever).ExecuteSearch(ctx, retrievalapp.ExecuteSearchParams{
-		AuthorizedKBIDs: req.KBIDs, ReleaseVersion: "answer_v1", StepObserver: req.StepObserver, RetrievalMode: req.RetrievalMode, Query: req.Query, TenantID: identity.TenantID, Profile: req.Profile, MetadataFilter: req.CompiledFilter, TopK: req.Profile.DefaultTopK, RequestID: req.RequestID, QueryType: "general",
+		AuthorizedKBIDs: req.KBIDs, ReleaseVersion: "answer_v1", Debug: true, StepObserver: req.StepObserver, RetrievalMode: req.RetrievalMode, Query: req.Query, TenantID: identity.TenantID, Profile: req.Profile, MetadataFilter: req.CompiledFilter, TopK: req.Profile.DefaultTopK, RequestID: req.RequestID, QueryType: "general",
 		UseHybrid: useHybrid, Targets: executorTargets, Collection: collection,
 	})
 	evidence := answerapp.Evidence{RequestID: req.RequestID}
@@ -251,7 +254,125 @@ func (r *answerEvidenceRetriever) Retrieve(ctx context.Context, req answerapp.Re
 	evidence.Citations = citations
 	evidence.Insufficient = outcome.Refused() || len(citations) == 0
 	result.ConfirmVisibleEvidence(!evidence.Insufficient && len(citations) == len(result.Documents))
+	// 同步写入检索审计日志与调试追踪，确保聊天页「查看检索过程」跳转可查。
+	if strings.TrimSpace(req.RequestID) != "" {
+		retrieveLog := buildAnswerRetrieveLog(req, identity, collection, useHybrid, result, citations, outcome, time.Since(startedAt))
+		record.PersistRetrieveLog(retrieveLog, record.DefaultLogTimeout)
+	}
 	return evidence, nil
+}
+
+// buildAnswerRetrieveLog 将知识问答阶段的检索结果组装为标准 KBRetrieveLog（含 DebugTrace）。
+func buildAnswerRetrieveLog(
+	req answerapp.Request,
+	identity *authpkg.Identity,
+	collection string,
+	useHybrid bool,
+	result *retrievalapp.SearchResult,
+	citations []answerapp.Citation,
+	outcome retrievalapp.EvidenceGateOutcome,
+	elapsed time.Duration,
+) *model.KBRetrieveLog {
+	metrics := result.Metrics
+	if outcome.Refused() {
+		metrics.EvidenceGateResult = "refused"
+		if strings.TrimSpace(outcome.RefusalReason) != "" {
+			metrics.RefusalReason = outcome.RefusalReason
+		}
+	} else if strings.TrimSpace(metrics.EvidenceGateResult) == "" {
+		metrics.EvidenceGateResult = "pass"
+	}
+
+	resultStatus := model.RetrieveResultStatusSuccess
+	if len(citations) == 0 {
+		resultStatus = model.RetrieveResultStatusNoResult
+	}
+
+	routes := "dense"
+	if useHybrid {
+		routes = "dense+sparse"
+	}
+
+	kbParts := make([]string, 0, len(req.KBIDs))
+	for _, id := range req.KBIDs {
+		kbParts = append(kbParts, strconv.FormatUint(id, 10))
+	}
+
+	durationMs := elapsed.Milliseconds()
+
+	retrieveLog := &model.KBRetrieveLog{
+		RequestID:             req.RequestID,
+		TenantID:              identity.TenantID,
+		UserID:                identity.UserID,
+		AuthType:              string(identity.AuthType),
+		PermissionResult:      "allowed",
+		SourceAPI:             "knowledge_answer",
+		FusionStrategy:        metrics.FusionStrategy,
+		RRFK:                  metrics.RRFK,
+		KBIDs:                 strings.Join(kbParts, ","),
+		Query:                 req.Query,
+		FinalQuery:            firstNonEmpty(metrics.FinalQuery, req.Query),
+		TopK:                  req.Profile.DefaultTopK,
+		CandidateTopK:         metrics.CandidateTopK,
+		FinalTopK:             metrics.FinalTopK,
+		TokenBudget:           metrics.TokenBudget,
+		ContextTokens:         metrics.ContextTokens,
+		QueryType:             "general",
+		TruncateReason:        metrics.TruncateReason,
+		Rewrite:               metrics.RewriteQuery,
+		RewriteStrategy:       metrics.RewriteStrategy,
+		RewriteApplied:        metrics.RewriteApplied,
+		Strategy:              firstNonEmpty(metrics.Strategy, req.Profile.Name),
+		Routes:                routes,
+		Collection:            collection,
+		RetrieverVersion:      metrics.RetrieverVersion,
+		EmptyReason:           metrics.EmptyReason,
+		ParentChildEnabled:    metrics.ParentChildEnabled,
+		ParentFillStrategy:    metrics.ParentFillStrategy,
+		ParentFillCount:       metrics.ParentFillCount,
+		ParentFillFallback:    metrics.ParentFillFallback,
+		ParentFillTokens:      metrics.ParentFillTokens,
+		TopKDecisionReason:    metrics.TopKDecisionReason,
+		FinalCount:            len(citations),
+		TruncatedCount:        metrics.TruncatedCount,
+		DenseHits:             metrics.DenseHits,
+		SparseHits:            metrics.SparseHits,
+		DenseParticipation:    metrics.DenseParticipation,
+		SparseParticipation:   metrics.SparseParticipation,
+		PrimaryDenseCount:     metrics.PrimaryDenseCount,
+		PrimarySparseCount:    metrics.PrimarySparseCount,
+		DualRouteFinalCount:   metrics.DualRouteFinalCount,
+		DenseContribution:     metrics.DenseContribution,
+		SparseContribution:    metrics.SparseContribution,
+		SparseCandidateBefore: metrics.SparseCandidateBefore,
+		SparseCandidateAfter:  metrics.SparseCandidateAfter,
+		EvidenceGateResult:    metrics.EvidenceGateResult,
+		RefusalReason:         metrics.RefusalReason,
+		CitationSupported:     metrics.CitationSupported,
+		CitationSupportScore:  metrics.CitationSupportScore,
+		UnsupportedClaimCount: metrics.UnsupportedClaimCount,
+		ResultStatus:          resultStatus,
+		EmbeddingMs:           metrics.EmbeddingMs,
+		SearchMs:              metrics.SearchMs,
+		PostprocessMs:         metrics.PostprocessMs,
+		RerankMs:              metrics.RerankMs,
+		RerankModel:           metrics.RerankModel,
+		DurationMs:            durationMs,
+	}
+
+	thresholds := retrievalapp.DebugTraceThresholds{
+		MinRerankScore:      req.Profile.EvidenceMinRerankScore,
+		MinDensity:          req.Profile.EvidenceMinDensity,
+		MinCitationCoverage: req.Profile.EvidenceMinCitationCoverage,
+	}
+	retrieveLog.DebugTrace = retrievalapp.EncodeDebugTraceResponse(retrievalapp.BuildDebugTraceResponse(
+		retrievalapp.BuildDebugTraceLogInput(retrieveLog),
+		metrics,
+		citations,
+		result.Debug,
+		thresholds,
+	))
+	return retrieveLog
 }
 
 func (r *answerEvidenceRetriever) buildCitations(ctx context.Context, docs []*schema.Document, kbIDs []uint64) []answerapp.Citation {
