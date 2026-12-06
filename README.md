@@ -122,7 +122,7 @@ Resources 支持 `rag://knowledge-bases`、`rag://docs/{doc_id}/outline`、`rag:
 
 ## 演进专栏与代码导航
 
-[实战演进手册](docs/06-RAGDeck实战演进手册/README.md)按文档治理、MCP 与评测、检索策略和底座收口组织。[文档中心](docs/README.md)保留历史设计与部署说明。
+[实战演进手册](docs/06-RAGDeck实战演进手册/README.md)按文档治理、MCP 与评测、检索策略和底座收口组织。[文档中心](docs/README.md)提供技术选型、演进路线图与实战手册的完整索引。
 
 | 目录 | 从这里开始 |
 |---|---|

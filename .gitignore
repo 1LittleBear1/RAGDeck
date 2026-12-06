@@ -96,3 +96,25 @@ testFile/
 /tmp/s44-acceptance/
 /backend/runtime/s44/
 !/backend/cmd/retrieval-eval/s44_test.go
+
+# 本地保留但对外隐藏的个人文档、历史存量文档与临时验收产物
+/docs/02-求职调研与标杆简历-2026-11/
+/docs/求职与简历优化-2026-11/
+/docs/面试文档-各功能面试题和参考答案/
+/docs/03-使用与部署指南-历史文档/
+/docs/04-架构设计与功能开发-历史文档/
+/docs/05-早期规划调研与分享稿-历史文档/
+/bearDocs/
+/gaoerDocs/
+/admin/docs/
+/backend/docs/
+/ADMIN_TEST_GUIDE.md
+/CODE_WIKI.md
+/CODE_WIKI_V2.md
+/VALIDATION_CHECKLIST.md
+/debug-rag-server-unhealthy.md
+/phase2-test-report.md
+/codex.py
+/.env_bak
+/tmp/
+
